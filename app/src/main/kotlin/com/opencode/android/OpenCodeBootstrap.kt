@@ -2117,26 +2117,32 @@ object OpenCodeBootstrap {
         }
 
         /**
-         * Write a bionic shell launcher for `opencode`. It prefers the fixed native launcher
-         * binary (extracted from the APK) and otherwise falls back to an inline shell
-         * implementation that runs the installed build through the glibc loader with path-map
-         * preload. In all cases the managed binary is resolved from [LINK_PATH] at run time, so it
-         * survives updates and downgrades without per-binary patching.
+         * Write a bionic shell launcher for `opencode`. It runs the installed build through the
+         * APK's glibc loader with path-map preload, which is executable even when the shell has no
+         * bionic exec shim. The extracted launcher in app data is only a last resort for a build
+         * that has no APK loader at all. The managed binary is always resolved from [LINK_PATH] at
+         * run time, so it survives updates and downgrades without per-binary patching.
          */
         private fun installLauncherScript(file: File) {
             val script = buildString {
                 append("#!/system/bin/sh\n")
                 append("# Managed by the OpenCode for Android app. Runs the installed OpenCode build\n")
-                append("# through the glibc loader with path translation; safe to update/downgrade.\n")
+                append("# through the APK glibc loader with path translation; safe to update/downgrade.\n")
                 append("set -e\n")
-                append("LAUNCHER=\"").append(LAUNCHER_PATH).append("\"\n")
-                append("if [ -x \"\$LAUNCHER\" ]; then exec \"\$LAUNCHER\" \"\$@\"; fi\n")
                 append("PREFIX=\"\${PREFIX:-").append(PREFIX).append("}\"\n")
                 append("HOME_DIR=\"\${HOME:-").append(HOME).append("}\"\n")
                 append("LINK=\"").append(LINK_PATH).append("\"\n")
                 append("LOADER=\"").append(nativeGlibcLoader(context).orEmpty()).append("\"\n")
-                append("if [ -z \"\$LOADER\" ]; then for f in \"\$PREFIX\"/glibc/lib/ld-linux*.so.*; do if [ -x \"\$f\" ]; then LOADER=\"\$f\"; break; fi; done; fi\n")
-                append("if [ -z \"\$LOADER\" ]; then echo \"opencode: glibc loader not found in \$PREFIX/glibc/lib\" >&2; exit 127; fi\n")
+                // The extracted launcher lives in app data, so a shell without the bionic
+                // exec shim gets EACCES from targetSdk 36. The APK loader is apk_data_file
+                // and is always executable; use it first and keep the launcher only for an
+                // app that has no APK loader at all.
+                append("if [ -z \"\$LOADER\" ] || [ ! -x \"\$LOADER\" ]; then\n")
+                append("  LAUNCHER=\"").append(LAUNCHER_PATH).append("\"\n")
+                append("  if [ -x \"\$LAUNCHER\" ]; then exec \"\$LAUNCHER\" \"\$@\"; fi\n")
+                append("  echo \"opencode: glibc loader not found; open the app to repair the runtime\" >&2\n")
+                append("  exit 127\n")
+                append("fi\n")
                 append("REAL=\"\$(/system/bin/readlink -f \"\$LINK\" 2>/dev/null || true)\"\n")
                 append("if [ -z \"\$REAL\" ] || [ ! -f \"\$REAL\" ]; then echo \"opencode: not installed (\$LINK missing). Open the app to install it.\" >&2; exit 127; fi\n")
                 append("export OC_REAL_EXE=\"\$REAL\"\n")

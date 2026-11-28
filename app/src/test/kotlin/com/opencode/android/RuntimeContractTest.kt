@@ -132,6 +132,8 @@ class RuntimeContractTest {
 
         val script = RuntimeShellScript.render(contract)
         assertTrue(script.contains("/system/bin/ln -sf \"\$OC_EXEC_WRAPPER_BIN\""))
+        assertTrue(script.contains("/system/bin/rm -f \"\$OC_EXEC_WRAPPER_DIR/opencode\""))
+        assertTrue(script.contains("oc-run|opencode|rg|liboc_*"))
         assertTrue(script.contains("[ \"\$OC_PREFIX/bin\" -nt \"\$OC_EXEC_WRAPPER_DIR/.stamp\" ]"))
         assertTrue(script.contains("LD_LIBRARY_PATH= command pkg"))
 

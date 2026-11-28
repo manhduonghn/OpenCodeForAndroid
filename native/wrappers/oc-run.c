@@ -23,7 +23,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+
+extern char **environ;
 
 #define DEFAULT_PREFIX "/data/data/com.opencode.android/files/usr"
 #define DEFAULT_HOME "/data/data/com.opencode.android/files/home"
@@ -176,7 +179,15 @@ int main(int argc, char **argv) {
         next[k++] = (char *)command;
         for (int i = first_arg; i < argc; i++) next[k++] = argv[i];
         next[k] = NULL;
-        execv(patcher, next);
+        /*
+         * Call the kernel directly instead of execv(): a live LD_PRELOAD shim
+         * intercepts execv() and, for this static patcher, fails the exec. The
+         * wrapper then fell through to linker64, which handed a shell script to
+         * the Android linker and produced "bad ELF magic". The patcher is static,
+         * so it does not need the shim; its children inherit LD_PRELOAD from the
+         * unchanged environ and keep the normal routing.
+         */
+        syscall(SYS_execve, patcher, next, environ);
         /* A failed patcher run is not fatal: the command may still work. */
         free(next);
     }
@@ -190,7 +201,7 @@ int main(int argc, char **argv) {
     next[k++] = (char *)command;
     for (int i = first_arg; i < argc; i++) next[k++] = argv[i];
     next[k] = NULL;
-    execv(SYSTEM_LINKER, next);
+    syscall(SYS_execve, SYSTEM_LINKER, next, environ);
     free(next);
 
     /* Host tests (and devices without the linker) still need a normal exec. */
@@ -201,7 +212,7 @@ int main(int argc, char **argv) {
         if (fallback == NULL) return 125;
         fallback[0] = (char *)command;
         for (int i = 1; i < argc; i++) fallback[i] = argv[i];
-        execv(command, fallback);
+        syscall(SYS_execve, command, fallback, environ);
         free(fallback);
     } else {
         execvp(argv[1], argv + 1);

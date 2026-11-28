@@ -56,12 +56,17 @@ object RuntimeShellScript {
         // wrapper directory in RuntimeContract; this block only materialises the symlinks.
         append("if [ -n \"\${OC_EXEC_WRAPPER_BIN:-}\" ] && [ -x \"\$OC_EXEC_WRAPPER_BIN\" ]; then\n")
         append("  [ -d \"\$OC_EXEC_WRAPPER_DIR\" ] || /system/bin/mkdir -p \"\$OC_EXEC_WRAPPER_DIR\" 2>/dev/null\n")
+        // `opencode` is not a prefix ELF: it is a managed script that starts the APK's
+        // glibc loader. Routing it through oc-run made the patcher hand its shebang to
+        // linker64, which rejected it as "bad ELF magic". Remove a stale link from an
+        // older shell profile even when the wrapper directory is otherwise up to date.
+        append("  [ -n \"\${OC_EXEC_WRAPPER_DIR:-}\" ] && /system/bin/rm -f \"\$OC_EXEC_WRAPPER_DIR/opencode\" 2>/dev/null || true\n")
         append("  if [ -d \"\$OC_EXEC_WRAPPER_DIR\" ] && { [ ! -f \"\$OC_EXEC_WRAPPER_DIR/.stamp\" ] || [ \"\$OC_PREFIX/bin\" -nt \"\$OC_EXEC_WRAPPER_DIR/.stamp\" ]; }; then\n")
         append("    for _oc_exec in \"\$OC_PREFIX\"/bin/*; do\n")
         append("      [ -e \"\$_oc_exec\" ] && [ -x \"\$_oc_exec\" ] || continue\n")
         append("      [ -L \"\$_oc_exec\" ] && continue\n")
         append("      _oc_name=\${_oc_exec##*/}\n")
-        append("      case \"\$_oc_name\" in oc-run|rg|liboc_*) continue ;; esac\n")
+        append("      case \"\$_oc_name\" in oc-run|opencode|rg|liboc_*) continue ;; esac\n")
         append("      /system/bin/ln -sf \"\$OC_EXEC_WRAPPER_BIN\" \"\$OC_EXEC_WRAPPER_DIR/\$_oc_name\" 2>/dev/null || true\n")
         append("    done\n")
         append("    : > \"\$OC_EXEC_WRAPPER_DIR/.stamp\" 2>/dev/null || true\n")
