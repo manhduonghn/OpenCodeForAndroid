@@ -1302,6 +1302,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /** Create a session in [directory] so the project appears in the web UI, then show it. */
     private fun openProject(directory: File) {
         if (::filesScreen.isInitialized) filesScreen.hide()
+        val workspaceChanged = OpenCodeSettings.setWorkspaceDir(this, directory.absolutePath)
         showSnack(
             getString(R.string.opencode_picker_opening, directory.absolutePath),
             Snackbar.LENGTH_SHORT,
@@ -1313,6 +1314,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 if (destroyed) return@post
                 if (status in 200..299) {
                     closeSettings()
+                    if (workspaceChanged) restartServerForWorkspace()
                     if (pageLoaded) {
                         webView.loadUrl("$baseUrl/")
                     } else {
@@ -1344,19 +1346,25 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /** Make a fresh checkout visible as a project of the local server. */
     private fun registerProject(directory: File) {
         if (!directory.isDirectory) return
+        val workspaceChanged = OpenCodeSettings.setWorkspaceDir(this, directory.absolutePath)
         val secret = OpenCodeBootstrap.getServerPassword(this)
         backgroundExecutor.execute {
             OpenCodeApi.createSession(PORT, secret, directory.absolutePath)
+            // The server was spawned with the old cwd; respawn it so exec and the agent see the
+            // same checkout. The session list lives in HOME and survives the restart.
+            if (workspaceChanged) handler.post { restartServerForWorkspace() }
         }
     }
 
-    private fun restartServerForGitHub() {
+    private fun restartServerForGitHub() = restartServerForWorkspace()
+
+    private fun restartServerForWorkspace() {
         try {
             val intent = Intent(this, OpenCodeService::class.java)
                 .putExtra("action", OpenCodeService.ACTION_RESTART)
             startForegroundService(intent)
         } catch (e: Exception) {
-            Log.w(TAG, "Could not restart the server after the GitHub login", e)
+            Log.w(TAG, "Could not restart the server for the new workspace", e)
         }
     }
 

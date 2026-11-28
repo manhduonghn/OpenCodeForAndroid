@@ -148,6 +148,20 @@ object OpenCodePackages {
     )
 
     /**
+     * Proof packages that must be checked even when the install marker lost their entry.
+     *
+     * `.packages-installed` is rewritten after every install and can end up truncated when a run
+     * is interrupted. The proof of `bash` only names `bin/bash`, not the shared objects it needs,
+     * so a missing `lib/libandroid-support.so` left a prefix that every check called healthy while
+     * the shell died inside Android's linker with `library "libandroid-support.so" not found`.
+     * These are the shell and its direct runtime dependencies; their files are non-negotiable.
+     */
+    private val REQUIRED_PROOF_PACKAGES = setOf(
+        "bash", "libandroid-support", "libiconv", "ncurses", "readline",
+        "coreutils", "openssl", "ca-certificates", "zlib", "pcre2", "glibc",
+    )
+
+    /**
      * Java launcher scripts of the Android build tools. The Termux packages write the absolute
      * com.termux prefix into the script (`exec java -cp /data/data/com.termux/.../d8.jar`), which
      * the generic shebang repair does not touch. They are rewritten to a neutral shell and
@@ -588,8 +602,11 @@ object OpenCodePackages {
     /** Packages whose marker entry exists but whose proof files are gone. */
     fun brokenPackages(prefix: File): List<String> {
         val recorded = readInstalled(File(prefix, ".packages-installed"))
-        if (recorded.isEmpty()) return emptyList()
-        return recorded.filter { name ->
+        // A truncated marker must not hide a missing shell dependency. Check the required set
+        // even when it has no marker entry, so maintenance repairs it instead of treating the
+        // prefix as complete.
+        val candidates = (recorded + REQUIRED_PROOF_PACKAGES).distinct()
+        return candidates.filter { name ->
             if (name == "glibc") return@filter !hasGlibcLoader(prefix)
             // A truncated extraction leaves a cert.pem that makes every HTTPS request fail with
             // "error adding trust anchors"; the real bundle is ~200 KB.

@@ -1,6 +1,8 @@
 package com.opencode.android.terminal
 
+import android.content.Context
 import com.opencode.android.OpenCodeBootstrap
+import com.opencode.android.OpenCodeSettings
 import com.opencode.android.RuntimeEnv
 import java.io.File
 import java.io.FileOutputStream
@@ -37,8 +39,10 @@ internal object TerminalLauncher {
     /** Managed rc file of the fallback shell, read through `$ENV` by Android's `sh`. */
     private val FALLBACK_RC = File(OpenCodeBootstrap.PREFIX, "etc/opencode-terminal.sh")
 
-    fun launch(rows: Int, cols: Int): TerminalLaunch {
-        val home = File(OpenCodeBootstrap.HOME).apply { mkdirs() }
+    fun launch(context: Context, rows: Int, cols: Int): TerminalLaunch {
+        // Open the shell in the project folder of the active session. Starting it in HOME made
+        // commands edit files outside the cloned repository, invisible to the agent session.
+        val home = File(OpenCodeSettings.workspaceDir(context)).apply { mkdirs() }
         File(OpenCodeBootstrap.PREFIX, "tmp").mkdirs()
         // One contract for every layer. This is the same map that spawned the server and
         // rendered etc/opencode-env.sh: PATH, HOME, TMPDIR, LD_LIBRARY_PATH, OC_SEMAPHORE_DIR,

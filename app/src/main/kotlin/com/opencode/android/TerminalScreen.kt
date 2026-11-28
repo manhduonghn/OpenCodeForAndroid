@@ -365,9 +365,9 @@ class TerminalScreen(
         executor.execute {
             val result = runCatching {
                 if (restart) {
-                    TerminalSessions.restart()
+                    TerminalSessions.restart(activity)
                 } else {
-                    TerminalSessions.start(rows, cols, widthPx, heightPx)
+                    TerminalSessions.start(activity, rows, cols, widthPx, heightPx)
                 }
             }
             activity.runOnUiThread {

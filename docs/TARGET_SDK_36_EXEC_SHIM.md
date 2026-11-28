@@ -101,6 +101,9 @@ terminal: echo $LD_PRELOAD
 oc-run jq --version
 # server spawn: git phải thấy thay đổi, không trả []
 curl -s -u "opencode:$PASSWORD" "http://127.0.0.1:$PORT/api/vcs/status"
+# cwd của server phải trùng location.directory của session đang active
+curl -s -u "opencode:$PASSWORD" "http://127.0.0.1:$PORT/api/session" | jq -r '.data[0].location.directory'
+ls -l "$PREFIX/lib/libandroid-support.so"
 ```
 
 Script có shebang trong prefix (như `opencode`) phải được chuyển cho interpreter

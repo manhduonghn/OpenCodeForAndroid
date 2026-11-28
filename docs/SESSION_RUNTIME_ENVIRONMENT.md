@@ -388,6 +388,9 @@ restart server đúng một lần theo contract.
 - `RuntimeEnv.build()` đưa `TERMINFO` vào contract thay vì để terminal tự tính. Vì
   `LD_LIBRARY_PATH` đã có trong env lúc `execve()` bash, Android linker tìm thấy
   `libandroid-support.so` ngay lần đầu — không cần đợi `etc/profile` source script.
+  Điều này chỉ đúng khi file tồn tại: `OpenCodePackages.REQUIRED_PROOF_PACKAGES` nay bắt
+  maintenance kiểm tra proof của `libandroid-support` (và dependency trực tiếp của bash) ngay cả
+  khi `.packages-installed` bị cụt và không còn entry của gói đó.
 - `RuntimeContract.serverProcessEnvironment()` gom luôn phần thêm shim cho `/system/bin/sh`;
   `OpenCodeService.startProcess()` không còn tự sửa `LD_PRELOAD` sau `spawnEnvironment()`.
 - `native/pty-c/opencode-pty.c::make_envp()` kế thừa **toàn bộ** env của server (vốn là contract)

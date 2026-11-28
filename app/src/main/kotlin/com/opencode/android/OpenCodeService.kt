@@ -427,7 +427,10 @@ class OpenCodeService : Service() {
         OpenCodeBootstrap.refreshResolvConf(this)
 
         val builder = ProcessBuilder("/system/bin/sh", "-c", command)
-        builder.directory(File(OpenCodeBootstrap.HOME))
+        // The CLI takes its default location (and the cwd of the shell tool) from getcwd().
+        // Starting it in HOME made exec run outside the project the session works in, so its
+        // files were invisible to the agent. Use the folder the user last opened instead.
+        builder.directory(File(OpenCodeSettings.workspaceDir(this)))
         builder.redirectErrorStream(true)
         val service = this
         val gitHubToken = System.getenv("GH_TOKEN")?.takeIf { it.isNotEmpty() }
@@ -1259,6 +1262,11 @@ class OpenCodeService : Service() {
                 sessions.firstOrNull { it.id == id }
             }
             ?: sessions.firstOrNull()
+        // The server's cwd cannot change after spawn. When the active session belongs to another
+        // checkout, respawn the server there so its default location and exec match the session.
+        active?.directory?.takeIf { it.isNotEmpty() }?.let { directory ->
+            if (OpenCodeSettings.setWorkspaceDir(this, directory)) restartServer()
+        }
         val shown = sessionsForNotification(active, sessions)
         val signature = buildString {
             // Prefix so an empty server list still differs from the initial empty signature.

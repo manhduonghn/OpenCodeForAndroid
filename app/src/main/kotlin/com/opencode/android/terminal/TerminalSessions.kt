@@ -1,5 +1,7 @@
 package com.opencode.android.terminal
 
+import android.content.Context
+
 /**
  * The single interactive shell of the app.
  *
@@ -43,14 +45,20 @@ object TerminalSessions {
      * notice.
      */
     @Synchronized
-    fun start(rows: Int, cols: Int, widthPx: Int, heightPx: Int): TerminalSession {
+    fun start(
+        context: Context,
+        rows: Int,
+        cols: Int,
+        widthPx: Int,
+        heightPx: Int,
+    ): TerminalSession {
         rememberGrid(rows, cols, widthPx, heightPx)
         current?.takeIf { it.running }?.let { running ->
             running.resize(rows, cols, widthPx, heightPx)
             return running
         }
 
-        val launch = TerminalLauncher.launch(rows, cols)
+        val launch = TerminalLauncher.launch(context, rows, cols)
         val pty = Pty.start(
             executable = launch.executable,
             argv = launch.argv,
@@ -90,11 +98,11 @@ object TerminalSessions {
 
     /** Restarts with the last known grid, so the new shell starts at the right size. */
     @Synchronized
-    fun restart(): TerminalSession {
+    fun restart(context: Context): TerminalSession {
         val old = current
         current = null
         old?.terminate()
-        return start(lastRows, lastCols, lastWidthPx, lastHeightPx)
+        return start(context, lastRows, lastCols, lastWidthPx, lastHeightPx)
     }
 
     /** Stops the shell when the app process is going away for good. */

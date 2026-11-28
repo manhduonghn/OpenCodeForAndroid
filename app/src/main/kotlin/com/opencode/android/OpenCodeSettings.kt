@@ -1,6 +1,7 @@
 package com.opencode.android
 
 import android.content.Context
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,6 +36,7 @@ object OpenCodeSettings {
     private const val KEY_BATTERY_PROMPT_LAST = "battery_prompt_last_ms"
     private const val KEY_REPO_PATHS = "repo_local_paths"
     private const val KEY_LAST_CLONE_DIR = "clone_last_dir"
+    private const val KEY_WORKSPACE_DIR = "workspace_dir"
     private const val KEY_EDITOR_FONT_SIZE = "editor_font_size"
     private const val KEY_TERMINAL_FONT_SIZE = "terminal_font_size"
     private const val KEY_EDITOR_WORD_WRAP = "editor_word_wrap"
@@ -200,6 +202,38 @@ object OpenCodeSettings {
 
     fun setLastCloneDir(context: Context, path: String) {
         prefs(context).edit().putString(KEY_LAST_CLONE_DIR, path).apply()
+    }
+
+    /**
+     * Folder used as the working directory of the server and of the shell. The CLI derives its
+     * default location from `getcwd()`, so this must match the project the web session works in;
+     * otherwise exec writes files to HOME that the session cannot see. A stale or unreadable
+     * preference falls back to the app home instead of breaking the process spawn.
+     */
+    fun workspaceDir(context: Context): String {
+        val prefs = prefs(context)
+        val candidates = listOfNotNull(
+            prefs.getString(KEY_WORKSPACE_DIR, null),
+            // Installs upgrading to this fix never recorded an explicit workspace. The Files
+            // screen already remembers the cloned project, so use it instead of silently
+            // starting the server and the shell in HOME (which hides the files from the agent).
+            lastFilesDir(context),
+        )
+        return candidates.firstNotNullOfOrNull { path ->
+            File(path).takeIf { it.isDirectory && it.canRead() }?.absolutePath
+        } ?: OpenCodeBootstrap.HOME
+    }
+
+    /** @return true when the server must be respawned because its cwd has to change. */
+    fun setWorkspaceDir(context: Context, path: String): Boolean {
+        val directory = File(path)
+        if (!directory.isDirectory || !directory.canRead()) return false
+        val normalized = directory.absolutePath
+        if (prefs(context).getString(KEY_WORKSPACE_DIR, null) == normalized) return false
+        // The foreground service can spawn the server immediately after a project is opened;
+        // commit so its ProcessBuilder cannot observe the old workspace.
+        prefs(context).edit().putString(KEY_WORKSPACE_DIR, normalized).commit()
+        return true
     }
 
     /* ------------------------------------------------------------------ editor */

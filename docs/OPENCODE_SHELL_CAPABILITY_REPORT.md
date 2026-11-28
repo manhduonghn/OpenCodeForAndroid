@@ -9,6 +9,39 @@
 
 Quy ước: `[XN]` = có bằng chứng trực tiếp (mã nguồn/log/file); `[GT]` = suy luận có cơ sở, cần thử nghiệm để chốt.
 
+## 0.1 Regression hiện tại (2026-11-28): cwd lệch và thiếu `libandroid-support.so`
+
+`GET /api/session` của server đang chạy (`127.0.0.1:49374`) trả về đúng một session, với
+`location.directory = /data/data/com.opencode.android/files/home/OpenCodeForAndroid`. Tuy nhiên
+`OpenCodeService.startProcess()` lại spawn server bằng `builder.directory(File(HOME))`. Vì CLI lấy
+default location từ `getcwd()`, các thao tác tương đối của tool `shell` rơi vào `$HOME`, không phải
+checkout đang mở — đó là lý do "thay đổi ở phiên 127.0.0.1 không thấy file của phiên đang chạy trong
+folder clone". Đồng thời `$PREFIX/lib/libandroid-support.so` không tồn tại dù `BINARY_PROOF` có
+khai báo, và `.packages-installed` đã bị cụt (15 dòng, thi cả `bash`), nên `brokenPackages()` cũ
+không phát hiện ra file bị mất. Kết quả là `bash` chết ngay trong Android linker:
+`library "libandroid-support.so" not found`.
+
+Đã sửa nguồn:
+
+- `OpenCodeSettings.workspaceDir()/setWorkspaceDir()` là nguồn cwd duy nhất. Mở project hoặc clone
+  xong thì ghi workspace, tạo session và restart server để tiến trình mới `chdir()` đúng thư mục.
+  `refreshActiveSession()` cũng đồng bộ workspace theo session đang active.
+- `OpenCodeService.startProcess()` spawn server trong workspace đó, không còn cứng `$HOME`.
+- `TerminalSessions`/`TerminalLauncher` mở shell trong cùng workspace.
+- `OpenCodePackages.REQUIRED_PROOF_PACKAGES` kiểm tra các gói proof bắt buộc ngay cả khi marker
+  mất entry, nên `libandroid-support` (và các dependency trực tiếp của bash) được tự lành dù
+  `.packages-installed` bị cụt.
+
+**Đã khôi phục runtime trên thiết bị:** dùng `POST /api/pty` với `command=/system/bin/sh` (không
+cần `libandroid-support.so`) để chạy `pkg install -y libandroid-support`. Sau đó tool `shell` chạy
+lại bình thường: `bash --version` → `5.3.20`, `pwd` → checkout clone. Marker giờ có
+`libandroid-support 29-1`.
+
+**Chưa xác nhận trên thiết bị:** các sửa Kotlin chưa được build/cài APK, nên server đang chạy vẫn
+giữ cwd `$HOME` (`GET /api/pty` vẫn báo `location.directory=.../files/home`). Cần assemble/install
+APK mới để kiểm tra cwd của server theo `location.directory` của session; nếu sửa C thì rebuild
+`liboc_pty.so`.
+
 ## 0. Cập nhật: tool `shell` đã hoạt động đầy đủ
 
 `[XN]` Bản vá nửa pipe của giao thức 9 đã vào repo và được cài trên máy:
