@@ -41,7 +41,7 @@
 | ABI | `arm64` | `$OC_HOME/runtime.json:3` |
 | Application id | `com.opencode.android` | `app/build.gradle.kts:74` |
 | `targetSdk` | 28 trong hồ sơ cũ; bản hiện tại là 36 (shim/loader trong APK) | `app/build.gradle.kts` |
-| `versionCode` / `versionName` | **31** / 1.0.30 | `app/build.gradle.kts:88-89` |
+| `versionCode` / `versionName` | **33** / 1.0.32 | `app/build.gradle.kts:98-99` |
 | `PREFIX` | `/data/data/com.opencode.android/files/usr` | `OpenCodeBootstrap.kt:81` |
 | `DATA_DIR` | `/data/data/com.opencode.android` (**31 ký tự**) | `OpenCodeBootstrap.kt:89` |
 | `HOME` | `/data/data/com.opencode.android/files/home` | `OpenCodeBootstrap.kt:98` |
@@ -50,7 +50,7 @@
 | Pathmap preload | `$PREFIX/lib/liboc-pathmap.so` | `runtime.json:18` |
 | Server port | 49374 | `runtime.json:4` |
 
-Hai con số **31 dễ nhầm**: (1) độ dài `/data/data/<applicationId>` mà relocation yêu cầu, (2) `versionCode = 31` của APK. Chúng trùng nhau nhưng **không liên quan**; không có con số 32 nào trong cơ chế prefix (32 chỉ xuất hiện ở socket name 32 hex và ngưỡng 32 phantom process).
+Độ dài **31 ký tự** của `/data/data/<applicationId>` là yêu cầu của relocation, hoàn toàn **không liên quan** tới `versionCode` của APK (hiện là 33). Con số 32 chỉ xuất hiện ở socket name 32 hex và ngưỡng 32 phantom process.
 
 ### 1.2 Gói đã cài trên máy này `[XN]`
 

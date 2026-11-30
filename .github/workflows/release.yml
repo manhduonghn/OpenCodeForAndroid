@@ -84,4 +84,4 @@ jobs:
         run: |
           gh release create "$TAG" dist/*.apk \
             --title "OpenCode for Android ${TAG#v}" \
-            --notes "Release build ${TAG} ($(git rev-parse --short HEAD)): targetSdk 36 exec shim and APK loader, All files access on Android 11+, opencode script path fixes."
+            --notes "Release build ${TAG} ($(git rev-parse --short HEAD)): opencode runs through the APK glibc loader, one unified process environment for terminal/server/shell, every prefix exec goes through the APK wrapper (fixes gh -> git), server cwd follows the active session workspace, and workspace/VCS change reporting is corrected."
