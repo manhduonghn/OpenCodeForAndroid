@@ -2105,6 +2105,13 @@ static int run_daemon(int argc, char **argv) {
  * scripts, glibc binaries) without hitting the W^X denial.
  */
 static void reexec_with_exec_shim(int argc, char **argv) {
+#ifdef OCENV_EMBED_PTY
+    /* The unified runtime is already inside a preloaded process: routing is
+     * done by oc_plan_build(), so there is nothing to re-exec into. */
+    (void)argc;
+    (void)argv;
+    return;
+#else
     const char *shim = getenv("OC_EXEC_SHIM");
     if (shim == NULL || shim[0] == '\0' || getenv("OC_PTY_SHIMMED") != NULL) return;
     if (access(shim, X_OK) != 0) return;
@@ -2135,9 +2142,14 @@ static void reexec_with_exec_shim(int argc, char **argv) {
         unsetenv("LD_PRELOAD");
     }
     free(next);
+#endif
 }
 
+#ifdef OCENV_EMBED_PTY
+int opencode_pty_main(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
+#endif
     reexec_with_exec_shim(argc, argv);
     keep_semaphore_fd();
     signal(SIGPIPE, SIG_IGN);

@@ -1,0 +1,110 @@
+name: Bionic core
+
+# Builds a pure-bionic OpenCode core (PT_INTERP=/system/bin/linker64) from
+# upstream source, so the app no longer needs a glibc loader, path-map preload
+# or per-binary patching.
+#
+# This is the bootstrap channel. The recipe it runs is the MIT-licensed
+# bd-loser/opencode-bionic delta, fetched at a pinned commit and NOT vendored
+# into this repository; see docs/UNIFIED_BIONIC_RUNTIME.md section 10.
+# The output is a build artifact, never a binary committed to git.
+#
+# Manual only: releases keep using the current core until a device-tested
+# bionic build is promoted in a separate change.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Upstream OpenCode version (release tag without v)"
+        required: true
+        default: "2.4.3"
+      web_ui:
+        description: "Embed the web UI (required by the app WebView)"
+        required: true
+        type: choice
+        options: ["1", "0"]
+        default: "1"
+      recipe_ref:
+        description: "Pinned bd-loser/opencode-bionic commit"
+        required: true
+        default: "0f6944c5e347ca7cd451943f710e0339ff6469d0"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # The container is aarch64; an arm64 runner avoids QEMU and matches the
+    # CPU the app actually ships.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build in termux-docker
+        env:
+          OPENCODE_VERSION: ${{ inputs.version }}
+          OPENCODE_WEB_UI: ${{ inputs.web_ui }}
+          RECIPE_REF: ${{ inputs.recipe_ref }}
+        run: |
+          set -euo pipefail
+          recipe="$RUNNER_TEMP/recipe"
+          curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 \
+            -o "$RUNNER_TEMP/recipe.tar.gz" \
+            "https://github.com/bd-loser/opencode-bionic/archive/${RECIPE_REF}.tar.gz"
+          mkdir -p "$recipe"
+          tar -xzf "$RUNNER_TEMP/recipe.tar.gz" -C "$recipe" --strip-components=1
+
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          chmod 0777 "$out"
+          # The container drops host environment variables; pass them through
+          # the writable /out mount, exactly like the recipe expects.
+          cat > "$out/build-env.sh" <<EOF
+          export OPENCODE_VERSION='${OPENCODE_VERSION}'
+          export OPENCODE_CHANNEL='bionic'
+          export OPENCODE_WEB_UI='${OPENCODE_WEB_UI}'
+          EOF
+          chmod 0644 "$out/build-env.sh"
+
+          docker run --rm --platform linux/arm64 \
+            -v "$recipe:/workspace" \
+            -v "$out:/out" \
+            -w /workspace \
+            termux/termux-docker:aarch64 \
+            bash /workspace/termux/ci/build-in-container.sh
+
+          test -s "$out/opencode"
+          cp "$out/opencode" "$RUNNER_TEMP/opencode"
+
+      - name: Verify the ELF is bionic
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/opencode"
+          file "$binary"
+          readelf -l "$binary" | grep -q 'Requesting program interpreter: /system/bin/linker64'
+          # Refuse a glibc interpreter, a static blob or a wrong machine.
+          ! readelf -l "$binary" | grep -q 'ld-linux'
+          python3 - "$binary" <<'PY'
+          import struct, sys
+          head = open(sys.argv[1], "rb").read(20)
+          assert head[:4] == b"\x7fELF", "not an ELF"
+          assert head[4] == 2, "not 64-bit"
+          assert head[5] == 1, "not little-endian"
+          machine = struct.unpack_from("<H", head, 18)[0]
+          assert machine == 183, f"not AArch64 (e_machine={machine})"
+          print("bionic aarch64 ELF: ok")
+          PY
+          sha256sum "$binary" | tee "$RUNNER_TEMP/opencode.sha256"
+
+      - name: Upload the bionic core
+        uses: actions/upload-artifact@v7
+        with:
+          name: opencode-bionic-${{ inputs.version }}
+          path: |
+            ${{ runner.temp }}/opencode
+            ${{ runner.temp }}/opencode.sha256
+          if-no-files-found: error
+          retention-days: 14
