@@ -21,8 +21,8 @@ class RuntimeContractTest {
         preload = "/data/data/com.opencode.android/files/usr/lib/liboc-pathmap.so",
         glibcLibDir = "/data/data/com.opencode.android/files/usr/glibc/lib",
         nativeLibraryDir = "/data/app/com.opencode.android/lib/arm64",
-        execShim = "/data/app/com.opencode.android/lib/arm64/liboc_exec.so",
-        execWrapperBin = "/data/app/com.opencode.android/lib/arm64/liboc_ocrun.so",
+        execShim = "/data/app/com.opencode.android/lib/arm64/libocenv_preload.so",
+        execWrapperBin = "/data/app/com.opencode.android/lib/arm64/libocenv.so",
         ptyBin = "/data/data/com.opencode.android/files/home/.opencode/bin/opencode-pty",
         ptySocketDir = "/data/data/com.opencode.android/files/usr/run",
         javaHome = null,
@@ -96,7 +96,7 @@ class RuntimeContractTest {
         val script = RuntimeShellScript.render(RuntimeEnv.build(inputs()))
         assertTrue(script.contains("Generated from RuntimeContract"))
         assertTrue(script.contains("OC_PREFIX="))
-        assertTrue(script.contains("LD_PRELOAD='/data/app/com.opencode.android/lib/arm64/liboc_exec.so'; export LD_PRELOAD"))
+        assertTrue(script.contains("LD_PRELOAD='/data/app/com.opencode.android/lib/arm64/libocenv_preload.so'; export LD_PRELOAD"))
         assertFalse(script.contains("unset LD_PRELOAD"))
         assertTrue(script.contains("LD_LIBRARY_PATH= command pkg"))
         assertTrue(script.contains("npm_config_cache="))
@@ -112,9 +112,10 @@ class RuntimeContractTest {
     fun execShimAndGlibcLoaderAreExportedToChildren() {
         val contract = RuntimeEnv.build(inputs())
         assertEquals(contract.execShim, contract.env["OC_EXEC_SHIM"])
+        assertEquals(contract.execShim, contract.env["OCENV_PRELOAD"])
         assertEquals(contract.loader, contract.env["OC_GLIBC_LOADER"])
         assertEquals(contract.glibcLibDir, contract.env["OC_GLIBC_LIB_DIR"])
-        assertTrue(contract.toJson().contains("liboc_exec.so"))
+        assertTrue(contract.toJson().contains("libocenv_preload.so"))
         assertFalse(contract.env.containsKey("LD_PRELOAD"))
     }
 
@@ -127,7 +128,7 @@ class RuntimeContractTest {
         assertEquals(wrapperDir, contract.env["OC_EXEC_WRAPPER_DIR"])
         assertEquals(wrapperDir, contract.env["PATH"]!!.substringBefore(':'))
         assertEquals(wrapperDir, contract.shellEnvironment()["PATH"]!!.substringBefore(':'))
-        assertTrue(contract.toJson().contains("liboc_ocrun.so"))
+        assertTrue(contract.toJson().contains("libocenv.so"))
         assertTrue(contract.toJson().contains(wrapperDir))
 
         val script = RuntimeShellScript.render(contract)
@@ -137,7 +138,7 @@ class RuntimeContractTest {
         assertTrue(script.contains("[ \"\$OC_PREFIX/bin\" -nt \"\$OC_EXEC_WRAPPER_DIR/.stamp\" ]"))
         assertTrue(script.contains("LD_LIBRARY_PATH= command pkg"))
 
-        val other = RuntimeEnv.build(inputs().copy(execWrapperBin = "/other/liboc_ocrun.so"))
+        val other = RuntimeEnv.build(inputs().copy(execWrapperBin = "/other/libocenv.so"))
         assertNotEquals(contract.contractHash(), other.contractHash())
     }
 
@@ -271,12 +272,23 @@ class RuntimeContractTest {
     }
 
     @Test
-    fun launchCommandUsesOneContract() {
+    fun launchCommandUsesOcenvWhenAvailable() {
         val contract = RuntimeEnv.build(inputs())
+        val command = contract.launchCommand("/pid")
+        assertTrue(command.contains("libocenv.so' exec"))
+        assertTrue(command.contains("OCENV_NATIVE_LIB_DIR="))
+        assertTrue(command.contains("OCENV_PRELOAD="))
+        assertTrue(command.contains("OC_GLIBC_LOADER="))
+        assertTrue(command.contains("serve --hostname 127.0.0.1 --port 49374"))
+        assertFalse(command.contains("--library-path"))
+    }
+
+    @Test
+    fun launchCommandFallsBackToLegacyLoader() {
+        val contract = RuntimeEnv.build(inputs().copy(execWrapperBin = "/data/app/lib/arm64/liboc_ocrun.so"))
         val command = contract.launchCommand("/pid")
         assertTrue(command.contains("exec '"))
         assertTrue(command.contains("--preload '"))
         assertTrue(command.contains("--library-path '"))
-        assertTrue(command.contains("serve --hostname 127.0.0.1 --port 49374"))
     }
 }

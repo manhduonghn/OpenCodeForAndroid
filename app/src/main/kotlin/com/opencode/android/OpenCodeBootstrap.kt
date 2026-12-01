@@ -2707,6 +2707,9 @@ object OpenCodeBootstrap {
     private const val NATIVE_PTY_LIB = "liboc_pty.so"
     private const val NATIVE_OCRUN_LIB = "liboc_ocrun.so"
     private const val NATIVE_RIPGREP_LIB = "liboc_rg.so"
+    // Unified runtime (ocenv). When present it replaces exec shim + oc-run wrapper.
+    private const val NATIVE_OCENV_LIB = "libocenv.so"
+    private const val NATIVE_OCENV_PRELOAD_LIB = "libocenv_preload.so"
 
     /** @return `applicationInfo.nativeLibraryDir`, where files stay executable with targetSdk 36. */
     fun nativeLibraryDir(context: Context? = appContext): String? = try {
@@ -2719,9 +2722,14 @@ object OpenCodeBootstrap {
     private fun nativeFile(name: String, context: Context? = appContext): File? =
         nativeLibraryDir(context)?.let { File(it, name).takeIf { file -> file.isFile } }
 
-    /** Bionic W^X exec shim, always loaded from the APK and never from the writable prefix. */
+    /** Bionic W^X exec shim: prefer unified ocenv preload, fall back to legacy liboc_exec. */
     fun execShim(context: Context? = appContext): String? =
-        nativeFile(NATIVE_EXEC_LIB, context)?.absolutePath
+        nativeFile(NATIVE_OCENV_PRELOAD_LIB, context)?.absolutePath
+            ?: nativeFile(NATIVE_EXEC_LIB, context)?.absolutePath
+
+    /** Unified ocenv multicall binary (exec router + PATH bridge + embedded pty). */
+    fun nativeOcenv(context: Context? = appContext): String? =
+        nativeFile(NATIVE_OCENV_LIB, context)?.takeIf { it.canExecute() }?.absolutePath
 
     /** Relocated glibc loader packaged in the APK (the prefix copy is no longer executable). */
     fun nativeGlibcLoader(context: Context? = appContext): String? =
@@ -2731,9 +2739,10 @@ object OpenCodeBootstrap {
     fun nativeGopatch(context: Context? = appContext): String? =
         nativeFile(NATIVE_GOPATCH_LIB, context)?.takeIf { it.canExecute() }?.absolutePath
 
-    /** Bionic PIE in the APK that exports the shim and calls [nativeGopatch]. */
+    /** Exec wrapper: prefer ocenv multicall, fall back to legacy oc-run PIE. */
     fun nativeOcRun(context: Context? = appContext): String? =
-        nativeFile(NATIVE_OCRUN_LIB, context)?.takeIf { it.canExecute() }?.absolutePath
+        nativeOcenv(context)
+            ?: nativeFile(NATIVE_OCRUN_LIB, context)?.takeIf { it.canExecute() }?.absolutePath
 
     /** Bionic terminal daemon packaged in the APK (spawned directly by the glibc server). */
     fun nativePty(context: Context? = appContext): String? =

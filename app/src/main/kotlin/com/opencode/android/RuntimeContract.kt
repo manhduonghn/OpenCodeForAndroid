@@ -27,9 +27,9 @@ data class RuntimeInputs(
     val glibcLibDir: String,
     /** Native library dir of the APK (apk_data_file, still executable with targetSdk 36). */
     val nativeLibraryDir: String = "",
-    /** Bionic W^X exec shim from [nativeLibraryDir], preloaded into shell processes. */
+    /** Bionic ocenv preload from [nativeLibraryDir]. The single LD_PRELOAD shim for runtime. */
     val execShim: String? = null,
-    /** APK PIE used as the target of the PATH wrappers that route every prefix executable. */
+    /** APK PIE/multicall ocenv binary used for PATH wrappers and exec routing. */
     val execWrapperBin: String? = null,
     val ptyBin: String?,
     val ptySocketDir: String,
@@ -125,12 +125,14 @@ data class RuntimeContract(
         // getcwd(): with the hint present it sees /data/data/com.termux/files/home, which does not
         // exist in this sandbox, and every location lookup fails with "Location not found".
         // HOME is still exported with the real path, and child processes get OC_USER_HOME back
-        // from oc-gopatch/oc-exec, so only the server loses the misleading translation.
+        // from ocenv/legacy wrappers, so only the server loses the misleading translation.
         result.remove("OC_USER_HOME")
         if (execShim != null) {
             result["LD_PRELOAD"] = execShim
+            result["OCENV_PRELOAD"] = execShim
         } else {
             result.remove("LD_PRELOAD")
+            result.remove("OCENV_PRELOAD")
         }
         return result
     }
@@ -152,7 +154,10 @@ data class RuntimeContract(
         val result = LinkedHashMap(env)
         result["OC_PREFIX"] = prefix
         result["OC_USER_HOME"] = home
-        execShim?.let { result["LD_PRELOAD"] = it }
+        execShim?.let {
+            result["LD_PRELOAD"] = it
+            result["OCENV_PRELOAD"] = it
+        }
         if (terminal) result["OPENCODE_TERMINAL"] = "1"
         return result
     }
@@ -174,6 +179,8 @@ data class RuntimeContract(
         result["OC_PREFIX"] = prefix
         result["OC_USER_HOME"] = home
         env["OC_EXEC_SHIM"]?.let { result["OC_EXEC_SHIM"] = it }
+        env["OCENV_PRELOAD"]?.let { result["OCENV_PRELOAD"] = it }
+        env["OCENV_NATIVE_LIB_DIR"]?.let { result["OCENV_NATIVE_LIB_DIR"] = it }
         env["OC_EXEC_WRAPPER_BIN"]?.let { result["OC_EXEC_WRAPPER_BIN"] = it }
         env["OC_EXEC_WRAPPER_DIR"]?.let { result["OC_EXEC_WRAPPER_DIR"] = it }
         result["OC_GLIBC_LOADER"] = loader
@@ -184,10 +191,26 @@ data class RuntimeContract(
 
     /** The shell command that executes the downloaded glibc binary through this prefix's loader. */
     fun launchCommand(pidFile: String): String {
-        val preloadArg = preload?.takeIf { it.isNotEmpty() }?.let { " --preload '${shellQuote(it)}'" }.orEmpty()
-        val exec = "exec '$loader'$preloadArg --library-path '${shellQuote(glibcLibDir)}'" +
-            " '${shellQuote(binaryPath)}' serve --hostname 127.0.0.1 --port $port"
-        return "echo \$\$ > '${shellQuote(pidFile)}'; $exec"
+        // Prefer unified ocenv when available. It routes bionic/static/glibc/script targets
+        // through one plan and keeps /proc/self/exe virtualization in its preload.
+        val ocenv = execWrapperBin?.takeIf { it.isNotEmpty() && it.contains("libocenv") }
+        val command = if (ocenv != null) {
+            val envPrefix = buildString {
+                append("OCENV_NATIVE_LIB_DIR='${shellQuote(nativeLibraryDir)}' ")
+                append("OCENV_PRELOAD='${shellQuote(execShim.orEmpty())}' ")
+                append("OC_GLIBC_LOADER='${shellQuote(loader)}' ")
+                append("OC_GLIBC_LIB_DIR='${shellQuote(glibcLibDir)}' ")
+                preload?.takeIf { it.isNotEmpty() }?.let {
+                    append("OC_GLIBC_PRELOAD='${shellQuote(it)}' ")
+                }
+            }
+            "${envPrefix}exec '${shellQuote(ocenv)}' exec '${shellQuote(binaryPath)}' serve --hostname 127.0.0.1 --port $port"
+        } else {
+            val preloadArg = preload?.takeIf { it.isNotEmpty() }?.let { " --preload '${shellQuote(it)}'" }.orEmpty()
+            "exec '$loader'$preloadArg --library-path '${shellQuote(glibcLibDir)}'" +
+                " '${shellQuote(binaryPath)}' serve --hostname 127.0.0.1 --port $port"
+        }
+        return "echo \$\$ > '${shellQuote(pidFile)}'; $command"
     }
 
     /**
@@ -400,13 +423,17 @@ object RuntimeEnv {
         env["DEBIAN_FRONTEND"] = "noninteractive"
         env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
         env["OC_REAL_EXE"] = inputs.binaryPath
-        // The W^X shim lives in nativeLibraryDir (apk_data_file). It is exported to shells and
-        // child processes, but every glibc route strips LD_PRELOAD before starting ld-linux.
-        inputs.execShim?.let { env["OC_EXEC_SHIM"] = it }
+        // The unified ocenv preload lives in nativeLibraryDir (apk_data_file). It is exported to
+        // shells and child processes; glibc/static routes strip it before the target starts.
+        inputs.execShim?.let {
+            env["OC_EXEC_SHIM"] = it
+            env["OCENV_PRELOAD"] = it
+        }
         inputs.execWrapperBin?.let { env["OC_EXEC_WRAPPER_BIN"] = it }
         env["OC_EXEC_WRAPPER_DIR"] = execWrapperDir
         env["OC_GLIBC_LOADER"] = inputs.loader
         env["OC_GLIBC_LIB_DIR"] = inputs.glibcLibDir
+        if (inputs.nativeLibraryDir.isNotEmpty()) env["OCENV_NATIVE_LIB_DIR"] = inputs.nativeLibraryDir
         inputs.ptyBin?.let { env["OPENCODE_PTY_BIN"] = it }
         env["OPENCODE_PTY_SOCKET_DIR"] = inputs.ptySocketDir
 

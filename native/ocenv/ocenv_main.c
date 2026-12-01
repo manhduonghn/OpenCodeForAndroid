@@ -197,6 +197,24 @@ int main(int argc, char **argv) {
     if (argc < 1 || argv[0] == NULL) return 2;
 
     const char *name = self_name(argv[0]);
+    /* Allow OPENCODE_PTY_BIN to point directly at this binary or a symlink named
+     * opencode-pty/liboc_pty.so, or invoked as "... daemon ...". */
+    if (strcmp(name, "opencode-pty") == 0 || strcmp(name, "liboc_pty.so") == 0) {
+#ifdef OCENV_EMBED_PTY
+        return opencode_pty_main(argc, argv);
+#else
+        fputs("ocenv: this build has no embedded PTY daemon\n", stderr);
+        return 2;
+#endif
+    }
+    if (argc >= 2 && strcmp(argv[1], "daemon") == 0) {
+#ifdef OCENV_EMBED_PTY
+        return opencode_pty_main(argc, argv);
+#else
+        fputs("ocenv: this build has no embedded PTY daemon\n", stderr);
+        return 2;
+#endif
+    }
     if (!is_runtime_name(name)) return multicall(argc, argv);
 
     if (argc < 2) {
