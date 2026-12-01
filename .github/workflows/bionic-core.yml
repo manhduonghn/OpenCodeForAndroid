@@ -1,16 +1,12 @@
 name: Bionic core
 
-# Builds a pure-bionic OpenCode core (PT_INTERP=/system/bin/linker64) from
-# upstream source, so the app no longer needs a glibc loader, path-map preload
-# or per-binary patching.
+# Builds and publishes a pure-bionic OpenCode core (PT_INTERP=/system/bin/linker64)
+# from upstream source. The app downloads the published asset by URL + SHA-256, so
+# no glibc loader, path-map preload or per-binary patching is needed at runtime.
 #
-# This is the bootstrap channel. The recipe it runs is the MIT-licensed
-# bd-loser/opencode-bionic delta, fetched at a pinned commit and NOT vendored
-# into this repository; see docs/UNIFIED_BIONIC_RUNTIME.md section 10.
-# The output is a build artifact, never a binary committed to git.
-#
-# Manual only: releases keep using the current core until a device-tested
-# bionic build is promoted in a separate change.
+# The recipe is the MIT-licensed bd-loser/opencode-bionic delta, fetched at a pinned
+# commit and NOT vendored into this repository; see docs/UNIFIED_BIONIC_RUNTIME.md.
+# The binary is published as a GitHub Release asset, never committed to git.
 
 on:
   workflow_dispatch:
@@ -29,9 +25,13 @@ on:
         description: "Pinned bd-loser/opencode-bionic commit"
         required: true
         default: "0f6944c5e347ca7cd451943f710e0339ff6469d0"
+      publish_tag:
+        description: "Release tag that holds the core asset"
+        required: true
+        default: "opencode-bionic-2.4.3"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -97,7 +97,51 @@ jobs:
           assert machine == 183, f"not AArch64 (e_machine={machine})"
           print("bionic aarch64 ELF: ok")
           PY
-          sha256sum "$binary" | tee "$RUNNER_TEMP/opencode.sha256"
+
+      - name: Publish the core asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          WEB_UI: ${{ inputs.web_ui }}
+          RECIPE_REF: ${{ inputs.recipe_ref }}
+          PUBLISH_TAG: ${{ inputs.publish_tag }}
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/opencode"
+          sha=$(sha256sum "$binary" | cut -d' ' -f1)
+          size=$(stat -c '%s' "$binary")
+          base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${PUBLISH_TAG}"
+          python3 - "$VERSION" "$WEB_UI" "$RECIPE_REF" "$sha" "$size" "$base" > "$RUNNER_TEMP/manifest.json" <<'PY'
+          import json, sys
+          version, web_ui, recipe, sha, size, base = sys.argv[1:]
+          print(json.dumps({
+              "schema": 1,
+              "version": version,
+              "abi": "arm64-v8a",
+              "asset": "opencode",
+              "url": base + "/opencode",
+              "sha256": sha,
+              "size": int(size),
+              "web_ui": web_ui == "1",
+              "recipe": recipe,
+          }, indent=2))
+          PY
+          cat "$RUNNER_TEMP/manifest.json"
+          printf '%s  opencode\n' "$sha" > "$RUNNER_TEMP/opencode.sha256"
+
+          # Idempotent: a re-run replaces the core asset and refreshes the manifest.
+          if gh release view "$PUBLISH_TAG" >/dev/null 2>&1; then
+            gh release upload "$PUBLISH_TAG" \
+              "$binary" "$RUNNER_TEMP/manifest.json" --clobber
+          else
+            gh release create "$PUBLISH_TAG" \
+              --title "OpenCode Bionic core ${VERSION}" \
+              --notes "Pure Bionic OpenCode core for the Android app. Built from the pinned MIT recipe ${RECIPE_REF}. SHA-256: ${sha}" \
+              --target "$GITHUB_SHA" \
+              "$binary" "$RUNNER_TEMP/manifest.json"
+          fi
+
+          curl -fsSI --retry 5 --retry-delay 5 "$base/opencode" | head -n 1
 
       - name: Upload the bionic core
         uses: actions/upload-artifact@v7
@@ -106,5 +150,6 @@ jobs:
           path: |
             ${{ runner.temp }}/opencode
             ${{ runner.temp }}/opencode.sha256
+            ${{ runner.temp }}/manifest.json
           if-no-files-found: error
           retention-days: 14
