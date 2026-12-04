@@ -15,7 +15,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
-import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.Spannable
@@ -129,6 +128,15 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /** Paints the three boot steps; the activity only reports stage transitions to it. */
     private lateinit var bootStepper: BootStepper
 
+    /** The update rows of the settings panel. */
+    private lateinit var updatesController: UpdatesController
+
+    /** Battery optimization and the keep-alive help dialog. */
+    private lateinit var batteryController: BatteryController
+
+    /** The "All files access" flow of the settings panel. */
+    private lateinit var storageAccessController: StorageAccessController
+
     /** Connection state painted into the toolbar subtitle. */
     private var connectionState = ConnectionState.STARTING
     private var subtitlePainted = false
@@ -212,8 +220,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         set(value) {
             viewModel.pendingSessionId = value
         }
-
-    private var updateChecking = false
 
     /** Guards the listeners while the switches are filled from the preferences. */
     private var suppressSettingsCallbacks = false
@@ -498,6 +504,27 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         editorWordWrapSwitch = findViewById(R.id.settings_editor_word_wrap)
         infoAppVersion = findViewById(R.id.info_app_version)
         infoOpencodeVersion = findViewById(R.id.info_opencode_version)
+
+        updatesController = UpdatesController(
+            this,
+            handler,
+            backgroundExecutor,
+            { destroyed },
+            updatesCurrent,
+            updatesStatus,
+            updatesCheck,
+            updatesUpdate,
+        )
+        batteryController = BatteryController(this, batteryOptimizationButton) { message ->
+            showSnack(message)
+        }
+        storageAccessController = StorageAccessController(
+            this,
+            { OpenCodeStorage.hasAllFilesAccess() },
+            { OpenCodeStorage.hasLegacyPermission(this) },
+            { storagePermissionLauncher.launch(StorageAccessController.LEGACY_PERMISSIONS) },
+            { message -> showSnack(message) },
+        )
     }
 
     private fun bindSettings() {
@@ -636,14 +663,14 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                     gitChangesScreen.show(root)
                 }
             },
-            { requestStorageAccess() },
+            { storageAccessController.request() },
         )
         findViewById<View>(R.id.settings_restart).setOnClickListener { confirmRestartServer() }
         findViewById<View>(R.id.settings_stop).setOnClickListener { confirmStopServer() }
         findViewById<View>(R.id.info_about).setOnClickListener { showAbout() }
 
-        updatesCheck.setOnClickListener { checkForUpdates() }
-        updatesUpdate.setOnClickListener { startUpdate() }
+        updatesCheck.setOnClickListener { updatesController.check() }
+        updatesUpdate.setOnClickListener { updatesController.startUpdate() }
         updatesAuto.setOnCheckedChangeListener { _, checked ->
             if (suppressSettingsCallbacks) return@setOnCheckedChangeListener
             OpenCodeSettings.setAutoUpdateCheck(this, checked)
@@ -656,7 +683,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 else R.string.opencode_battery_wakelock_off,
             )
         }
-        batteryOptimizationButton.setOnClickListener { requestIgnoreBatteryOptimizations() }
+        batteryOptimizationButton.setOnClickListener { batteryController.requestIgnore() }
         bootStartSwitch.setOnCheckedChangeListener { _, checked ->
             if (suppressSettingsCallbacks) return@setOnCheckedChangeListener
             OpenCodeSettings.setBootStartEnabled(this, checked)
@@ -665,7 +692,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             if (suppressSettingsCallbacks) return@setOnCheckedChangeListener
             OpenCodeWatchdog.setEnabled(this, checked)
         }
-        keepAliveHelpButton.setOnClickListener { showKeepAliveHelp() }
+        keepAliveHelpButton.setOnClickListener { batteryController.showKeepAliveHelp() }
         editorWordWrapSwitch.setOnCheckedChangeListener { _, checked ->
             if (suppressSettingsCallbacks) return@setOnCheckedChangeListener
             OpenCodeSettings.setEditorWordWrap(this, checked)
@@ -1094,19 +1121,15 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         editorWordWrapSwitch.isChecked = OpenCodeSettings.editorWordWrap(this)
         suppressSettingsCallbacks = false
 
-        val installed = OpenCodeBootstrap.getInstalledVersion().ifEmpty { "-" }
         infoAppVersion.text = BuildConfig.VERSION_NAME
         infoOpencodeVersion.text = OpenCodeBootstrap.getInstalledVersion()
             .ifEmpty { getString(R.string.opencode_about_version_unknown) }
-        updatesCurrent.text = getString(R.string.opencode_updates_current, installed)
-        updatesUpdate.visibility = View.GONE
-        updatesStatus.text = ""
-
+        updatesController.render()
         wakeLockStatus.text = getString(
             if (OpenCodeSettings.wakeLockEnabled(this)) R.string.opencode_battery_wakelock_on
             else R.string.opencode_battery_wakelock_off,
         )
-        renderBatteryOptimization()
+        batteryController.render()
     }
 
     private fun listMessage(message: String): View {
@@ -1116,125 +1139,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         view.setTextAppearance(R.style.TextAppearance_OpenCode_BodySmall)
         view.setPadding(dp(2), dp(8), dp(2), dp(4))
         return view
-    }
-
-    /* ------------------------------------------------------------------ updates */
-
-    private fun checkForUpdates() {
-        if (updateChecking) return
-        updateChecking = true
-        updatesCheck.isEnabled = false
-        updatesUpdate.visibility = View.GONE
-        updatesStatus.text = getString(R.string.opencode_updates_checking)
-        val installed = OpenCodeBootstrap.getInstalledVersion()
-        backgroundExecutor.execute {
-            val latest = OpenCodeApi.latestVersion()
-            handler.post {
-                if (destroyed) return@post
-                updateChecking = false
-                updatesCheck.isEnabled = true
-                updatesCurrent.text = getString(
-                    R.string.opencode_updates_current,
-                    installed.ifEmpty { "-" },
-                )
-                if (latest == null) {
-                    updatesStatus.text = getString(R.string.opencode_updates_failed)
-                } else if (latest == installed) {
-                    updatesStatus.text = getString(R.string.opencode_updates_uptodate)
-                } else {
-                    updatesStatus.text = getString(R.string.opencode_updates_available, latest)
-                    updatesUpdate.visibility = View.VISIBLE
-                }
-            }
-        }
-    }
-
-    private fun startUpdate() {
-        updatesUpdate.visibility = View.GONE
-        updatesStatus.text = getString(R.string.opencode_updates_installing)
-        try {
-            OpenCodeBootstrap.requestUpdate(this)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not start the update", e)
-            updatesStatus.text = getString(R.string.opencode_updates_failed)
-        }
-    }
-
-    /* ------------------------------------------------------------------ battery and wake lock */
-
-    private fun renderBatteryOptimization() {
-        val ignoring = isIgnoringBatteryOptimizations()
-        batteryOptimizationButton.text = getString(
-            if (ignoring) R.string.opencode_battery_optimization_ok
-            else R.string.opencode_battery_optimization,
-        )
-    }
-
-    private fun isIgnoringBatteryOptimizations(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
-        val manager = getSystemService(PowerManager::class.java) ?: return false
-        return manager.isIgnoringBatteryOptimizations(packageName)
-    }
-
-    private fun requestIgnoreBatteryOptimizations() {
-        if (isIgnoringBatteryOptimizations()) {
-            renderBatteryOptimization()
-            return
-        }
-        val packageUri = Uri.parse("package:$packageName")
-        val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri)
-        try {
-            startActivity(direct)
-        } catch (e: Exception) {
-            try {
-                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            } catch (e2: Exception) {
-                showSnack(getString(R.string.opencode_storage_permission_failed))
-            }
-        }
-    }
-
-    /** Explain the OEM settings and the phantom process killer that a foreground service cannot beat. */
-    private fun showKeepAliveHelp() {
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.opencode_keepalive_help_title)
-            .setMessage(R.string.opencode_keepalive_help_message)
-            .setPositiveButton(R.string.opencode_ok, null)
-            .setNeutralButton(R.string.opencode_battery_optimization) { _, _ ->
-                requestIgnoreBatteryOptimizations()
-            }
-            .show()
-    }
-
-    /* ------------------------------------------------------------------ shared storage */
-
-    private fun requestStorageAccess() {
-        // targetSdk 36 makes READ/WRITE_EXTERNAL_STORAGE useless for raw file browsing on
-        // Android 11+: WRITE is ignored and READ only covers media. Open the special "All files
-        // access" screen first, otherwise the permission dialog loops without ever granting
-        // access to /storage/emulated/0 or an SD card.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (OpenCodeStorage.hasAllFilesAccess()) return
-            val packageUri = Uri.parse("package:$packageName")
-            try {
-                startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, packageUri))
-            } catch (e: Exception) {
-                try {
-                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                } catch (e2: Exception) {
-                    showSnack(getString(R.string.opencode_storage_permission_failed))
-                }
-            }
-            return
-        }
-        if (!OpenCodeStorage.hasLegacyPermission(this)) {
-            storagePermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.READ_EXTERNAL_STORAGE,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                ),
-            )
-        }
     }
 
     /** Create a session in [directory] so the project appears in the web UI, then show it. */
@@ -1401,7 +1305,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             viewModel.nudgeWebApp()
         }
         if (::settingsPanel.isInitialized && settingsPanel.visibility == View.VISIBLE) {
-            renderBatteryOptimization()
+            batteryController.render()
         }
         if (::filesScreen.isInitialized && filesScreen.isVisible) {
             filesScreen.onStoragePermissionResult()
@@ -1489,7 +1393,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
      */
     private fun offerBatteryOptimizationOnce() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        if (isIgnoringBatteryOptimizations()) return
+        if (batteryController.isIgnoring()) return
         if (!OpenCodeSettings.batteryPromptDue(this)) return
         OpenCodeSettings.markBatteryPromptShown(this)
         val oem = Build.MANUFACTURER.equals("HONOR", ignoreCase = true) ||
@@ -1501,7 +1405,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 else R.string.opencode_battery_prompt_message,
             )
             .setPositiveButton(R.string.opencode_battery_prompt_allow) { _, _ ->
-                requestIgnoreBatteryOptimizations()
+                batteryController.requestIgnore()
             }
             .setNegativeButton(R.string.opencode_battery_prompt_later, null)
             .show()
