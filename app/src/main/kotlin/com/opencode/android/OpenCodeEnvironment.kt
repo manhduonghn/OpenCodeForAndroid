@@ -29,11 +29,11 @@ internal object OpenCodeEnvironment {
             try {
                 OpenCodeFiles.writeTextAtomically(file.canonicalFile, content)
             } catch (e: IOException) {
-                Log.w(TAG, "Could not write $path", e)
+                Log.w(OpenCodeBootstrap.LOG_TAG, "Could not write $path", e)
             }
         }
         val nameservers = content.lineSequence().filter { it.startsWith("nameserver") }.joinToString()
-        Log.i(TAG, "Resolver configuration: $nameservers")
+        Log.i(OpenCodeBootstrap.LOG_TAG, "Resolver configuration: $nameservers")
     }
 
     private fun buildResolvConf(context: Context?): String? {
@@ -63,7 +63,7 @@ internal object OpenCodeEnvironment {
                     if (host !in target) target.add(host)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Could not read the DNS servers of the active network", e)
+                Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read the DNS servers of the active network", e)
             }
         }
         val servers = ArrayList<String>()
@@ -92,7 +92,7 @@ internal object OpenCodeEnvironment {
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Could not inspect the IPv6 addresses of this device", e)
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not inspect the IPv6 addresses of this device", e)
         }
         return false
     }
@@ -273,7 +273,7 @@ internal object OpenCodeEnvironment {
         try {
             val created = File.createTempFile("cert", ".pem", parent)
             temp = created
-            FileOutputStream(created).use { output ->
+            java.io.FileOutputStream(created).use { output ->
                 output.write(data)
                 output.fd.sync()
             }
@@ -284,7 +284,7 @@ internal object OpenCodeEnvironment {
             }
             if (!created.renameTo(target)) {
                 // Some file systems refuse a rename over an existing file.
-                deleteQuietly(target)
+                OpenCodeFiles.deleteQuietly(target)
                 if (!created.renameTo(target)) {
                     throw IOException("Could not replace $target")
                 }
@@ -294,7 +294,7 @@ internal object OpenCodeEnvironment {
         } catch (e: Exception) {
             Log.w(LOG_TAG, "Could not install the CA bundle", e)
         } finally {
-            temp?.let { deleteQuietly(it) }
+            temp?.let { OpenCodeFiles.deleteQuietly(it) }
         }
     }
 

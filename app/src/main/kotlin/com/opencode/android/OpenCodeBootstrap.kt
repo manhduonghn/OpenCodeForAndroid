@@ -375,7 +375,7 @@ object OpenCodeBootstrap {
     internal val sLock = Any()
 
     /** The installer that is currently running, null when nothing is being installed. */
-    internal var sInstaller: OpenCodeInstaller? = null
+    internal var sInstaller: Installer? = null
 
     /** True while the silent maintenance of the runtime runs in the background. */
     internal var sMaintenanceRunning = false
