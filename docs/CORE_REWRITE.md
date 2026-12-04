@@ -267,7 +267,7 @@ Trạng thái thực tế sau các commit `b630357`…`181ded4` (đối chiếu 
 | Path/const tách khỏi bootstrap | ✅ | `RuntimePaths.kt`; bootstrap giữ alias `internal const val X = RuntimePaths.X` |
 | Một client release/version dùng chung | ✅ | `OpenCodeRelease.kt`; installer và `OpenCodeApi.latestVersion()` cùng đọc |
 | JSON settings (repo/editor) có version | ✅ | `VersionedJson.kt` (`schemaVersion` + đọc dữ liệu cũ) |
-| Installer/repair/entrypoints/notification | 🟡 | vẫn trong `OpenCodeBootstrap` (~2.200 dòng) |
+| Installer/repair/entrypoints/notification | ✅ | `OpenCodeInstaller.kt`; `OpenCodeBootstrap` còn ~890 dòng facade + state |
 | `OpenCodeWebActivity` controller | ❌ | vẫn ~2.313 dòng, chưa có commit nào |
 
 Đợt này đã sửa thêm một lỗi hồi quy do lần tách trước để lại: profile đăng nhập sinh ra
@@ -275,9 +275,9 @@ Trạng thái thực tế sau các commit `b630357`…`181ded4` (đối chiếu 
 shell login. Đúng phải là `HOME`, `PREFIX`, `$PREFIX/...`; cùng lỗi được sửa trong đoạn sinh
 `oc-run` của `NativeRuntime`.
 
-Việc còn lại của Đợt 5 giữ nguyên thứ tự an toàn: tách installer/repair khỏi
-`OpenCodeBootstrap` → tách activity controller. Mỗi bước giữ nguyên API công khai của
-`OpenCodeBootstrap` và chỉ di chuyển code, không đổi hành vi trong cùng commit.
+Việc còn lại của Đợt 5 giữ nguyên thứ tự an toàn: tách activity controller khỏi
+`OpenCodeWebActivity`. Mỗi bước giữ nguyên API công khai của `OpenCodeBootstrap` và chỉ di
+chuyển code, không đổi hành vi trong cùng commit.
 
 ---
 
