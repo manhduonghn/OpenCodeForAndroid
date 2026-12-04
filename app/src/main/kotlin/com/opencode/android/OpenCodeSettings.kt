@@ -18,12 +18,13 @@ internal fun shouldOfferBatteryPrompt(shown: Boolean, lastMs: Long, nowMs: Long)
 /**
  * Preferences of the settings screen.
  *
- * The values live in the same `opencode_cfg` file that the older Java implementation used, so an
- * update keeps the choice of the wake lock and the last Files directory.
+ * Every value lives in [AppPreferences], the one versioned store. The getters keep the same key
+ * names the older Java implementation used, so the one-time migration preserves the choice of the
+ * wake lock and the last Files directory.
  */
 object OpenCodeSettings {
 
-    private const val PREFS_NAME = "opencode_cfg"
+    private const val KEY_SERVER_PASSWORD = "server_password"
     private const val KEY_WAKE_LOCK = "wake_lock"
     private const val KEY_BOOT_START = "boot_start"
     private const val KEY_WATCHDOG = "watchdog"
@@ -43,8 +44,18 @@ object OpenCodeSettings {
     private const val KEY_EDITOR_RECENT = "editor_recent_files"
     private const val KEY_EDITOR_LANGUAGES = "editor_language_overrides"
 
-    private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = AppPreferences.store(context)
+
+    /**
+     * The password the local server and the WebView share. Null means the caller must generate
+     * and persist one; [OpenCodeBootstrap.getServerPassword] is the only place that does.
+     */
+    fun serverPassword(context: Context?): String? =
+        context?.let { prefs(it).getString(KEY_SERVER_PASSWORD, null) }
+
+    fun setServerPassword(context: Context, password: String) {
+        prefs(context).edit().putString(KEY_SERVER_PASSWORD, password).apply()
+    }
 
     /** Whether the foreground service keeps a PARTIAL_WAKE_LOCK while it runs. */
     fun wakeLockEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_WAKE_LOCK, true)

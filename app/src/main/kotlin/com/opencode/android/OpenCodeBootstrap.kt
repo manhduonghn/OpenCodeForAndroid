@@ -239,8 +239,10 @@ object OpenCodeBootstrap {
      */
     const val GLIBC_ETC_DIR = "$PREFIX/glibc/etc"
 
-    /** Records for which glibc build the shared objects were relocated to this sandbox. */
-    private const val GLIBC_RELOCATED_PATH = "$OC_HOME/.glibc-relocated"
+    /*
+     * `.glibc-relocated` and the 8 MB relocation limit live in GlibcRuntime, together with the
+     * rewrite that writes and reads them.
+     */
 
     /**
      * State of the prefix that the last full maintenance pass repaired. When the app, the APK,
@@ -289,13 +291,6 @@ object OpenCodeBootstrap {
     /** A real bundle is ~200 KB; anything below this is the truncated file seen after a crash. */
     private const val MIN_CA_BUNDLE_SIZE = 1024L
 
-    /**
-     * Upper bound of a glibc object that is relocated. libstdc++ (22 MB), libasan (11 MB) and the
-     * sanitizer runtimes carry only compiler paths, while everything that the resolver and the
-     * runtime read at run time stays well below this limit.
-     */
-    private const val MAX_RELOCATED_FILE_SIZE = 8L * 1024 * 1024
-
     /* ------------------------------------------------------------------ constants */
 
     /** Bumped when the bridge binary has to be extracted again, even for the same app build. */
@@ -327,7 +322,7 @@ object OpenCodeBootstrap {
     private const val MAX_DETAIL_CHARS = 900
 
     /** Prefix that the Termux packages are built for, it has the same length as [DATA_DIR]. */
-    private const val PREFIX_TERMUX = "/data/data/com.termux/files/usr"
+    internal const val PREFIX_TERMUX = "/data/data/com.termux/files/usr"
 
     /** Home directory that is baked into the Termux profile scripts. */
     private const val HOME_TERMUX = "/data/data/com.termux/files/home"
@@ -396,12 +391,6 @@ object OpenCodeBootstrap {
 
     /** The state of the installation, it is mirrored on the disk. */
     private var sState = OpenCodeInstallState()
-
-    /** Name of the shared preferences file of the app. */
-    private const val PREFERENCES_NAME = "opencode"
-
-    /** Key of the server password in the preferences. */
-    private const val PREF_SERVER_PASSWORD = "server_password"
 
     /** Cached server password, see [getServerPassword]. */
     private var sServerPassword: String? = null
@@ -760,8 +749,7 @@ object OpenCodeBootstrap {
         var password: String? = null
         if (context != null) {
             try {
-                password = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-                    .getString(PREF_SERVER_PASSWORD, null)
+                password = OpenCodeSettings.serverPassword(context)
             } catch (e: Exception) {
                 Log.w(LOG_TAG, "Could not read the server password", e)
             }
@@ -775,8 +763,7 @@ object OpenCodeBootstrap {
             }
             if (context != null) {
                 try {
-                    context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-                        .edit().putString(PREF_SERVER_PASSWORD, password).apply()
+                    OpenCodeSettings.setServerPassword(context, password)
                 } catch (e: Exception) {
                     Log.w(LOG_TAG, "Could not store the server password", e)
                 }
@@ -1022,7 +1009,7 @@ object OpenCodeBootstrap {
                 output.fd.sync()
             }
             try {
-                Os.chmod(created.absolutePath, MODE_644)
+                Os.chmod(created.absolutePath, OpenCodeFiles.MODE_644)
             } catch (e: Exception) {
                 // The prefix is private to the app; the mode is not critical.
             }
@@ -1357,7 +1344,7 @@ object OpenCodeBootstrap {
             // The login shell of the terminal and the glibc runtime both contain the com.termux
             // prefix in their read-only data. Move it to the sandbox root, which has the same
             // length, so no offset of any ELF moves.
-            ensurePathAliases()
+            GlibcRuntime.ensurePathAliases()
             patchLoginShellPaths()
 
             val loader = findGlibcLoader()
@@ -1368,7 +1355,7 @@ object OpenCodeBootstrap {
 
             // Relocate the glibc runtime up front so the loader and libc read paths of this
             // sandbox; the OpenCode binary is verified through that loader below.
-            relocateGlibc(loader)
+            GlibcRuntime.relocate(loader)
 
             val arch = getOpenCodeArch()
                 ?: throw InstallException(
@@ -1438,7 +1425,7 @@ object OpenCodeBootstrap {
          * point, the resolver or the terminal helper working after a crash.
          */
         private fun doQuickMaintenance() {
-            ensurePathAliases()
+            GlibcRuntime.ensurePathAliases()
             ensureTerminalRuntime()
             ensureRipgrepRuntime(context)
             // The env script is rewritten when its content changed, so a fix in it reaches an
@@ -1477,12 +1464,12 @@ object OpenCodeBootstrap {
             }
             // Repair the parts that a reinstall of a package or an OpenCode update may have
             // replaced: the aliases, the relocated runtime, the login profile and the marker.
-            ensurePathAliases()
+            GlibcRuntime.ensurePathAliases()
             val loader = findGlibcLoader()
             // The whole glibc runtime is relocated, not only the loader: libc.so.6 otherwise looks
             // for resolv.conf in the unreadable prefix of the Termux app and every host name
             // lookup of the server fails with "getaddrinfo".
-            if (loader != null) relocateGlibc(loader)
+            if (loader != null) GlibcRuntime.relocate(loader)
             ensureTerminalRuntime()
             // The package repair above installs ripgrep on an existing prefix; seed the cache
             // entry that OpenCode reads right after it, before the server is started.
@@ -1939,7 +1926,7 @@ object OpenCodeBootstrap {
             }
 
             try {
-                Os.chmod(staged.absolutePath, MODE_755)
+                Os.chmod(staged.absolutePath, OpenCodeFiles.MODE_755)
             } catch (e: Exception) {
                 Log.w(LOG_TAG, "Could not make the OpenCode binary executable", e)
             }
@@ -1947,8 +1934,8 @@ object OpenCodeBootstrap {
             setStage(OpenCodeInstallState.STAGE_PATCH, "Preparing the OpenCode runtime...")
             // The loader and libc are used at run time, so they must read the paths of this
             // sandbox (resolver, etc.). Aliases make the relocated strings resolvable.
-            ensurePathAliases()
-            relocateGlibc(loader)
+            GlibcRuntime.ensurePathAliases()
+            GlibcRuntime.relocate(loader)
             // Make sure the path-map helper is available for the verification and for runtime.
             installNativeTools()
 
@@ -1978,7 +1965,7 @@ object OpenCodeBootstrap {
             }
 
             try {
-                Os.chmod(target.absolutePath, MODE_755)
+                Os.chmod(target.absolutePath, OpenCodeFiles.MODE_755)
             } catch (e: Exception) {
                 Log.w(LOG_TAG, "Could not make the OpenCode binary executable", e)
             }
@@ -2173,7 +2160,7 @@ object OpenCodeBootstrap {
             deleteIfSymlink(file)
             writeTextFileQuietly(file, script)
             try {
-                Os.chmod(file.absolutePath, MODE_755)
+                Os.chmod(file.absolutePath, OpenCodeFiles.MODE_755)
             } catch (e: Exception) {
                 Log.w(LOG_TAG, "Could not make $file executable", e)
             }
@@ -2209,7 +2196,7 @@ object OpenCodeBootstrap {
                 assets.open("native/$abi/oc-launcher").use { input ->
                     created.outputStream().use { output -> input.copyTo(output) }
                 }
-                Os.chmod(created.absolutePath, MODE_700)
+                Os.chmod(created.absolutePath, OpenCodeFiles.MODE_700)
 
                 if (!created.renameTo(target)) {
                     deleteQuietly(target)
@@ -2278,7 +2265,7 @@ object OpenCodeBootstrap {
                 assets.open("cli/$abi/oc-bridge").use { input ->
                     created.outputStream().use { output -> input.copyTo(output) }
                 }
-                Os.chmod(created.absolutePath, MODE_700)
+                Os.chmod(created.absolutePath, OpenCodeFiles.MODE_700)
 
                 if (!created.renameTo(target)) {
                     deleteQuietly(target)
@@ -2373,7 +2360,7 @@ object OpenCodeBootstrap {
             // OpenCode tarball use the platform TLS stack, but git/gh/curl do not).
             ensureCaBundle(context)
             try {
-                Os.chmod(File(PREFIX, "tmp").absolutePath, MODE_700)
+                Os.chmod(File(PREFIX, "tmp").absolutePath, OpenCodeFiles.MODE_700)
             } catch (e: Exception) {
                 // Not fatal, the directory is already private to the app.
             }
@@ -2383,7 +2370,7 @@ object OpenCodeBootstrap {
             try {
                 val passwordFile = File(SERVER_PASSWORD_PATH)
                 writeTextFile(passwordFile, getServerPassword(context) + "\n")
-                Os.chmod(passwordFile.absolutePath, MODE_600)
+                Os.chmod(passwordFile.absolutePath, OpenCodeFiles.MODE_600)
             } catch (e: Exception) {
                 Log.w(LOG_TAG, "Could not write the server password file", e)
             }
@@ -2697,12 +2684,6 @@ object OpenCodeBootstrap {
      * Helpers
      * ====================================================================================== */
 
-    /** Permission bits, Kotlin has no octal literals. */
-    private const val MODE_600 = 384 // 0600
-    private const val MODE_644 = 420 // 0644
-    private const val MODE_700 = 448 // 0700
-    private const val MODE_755 = 493 // 0755
-
     /** @return the npm architecture of the OpenCode build for this device, or null. */
     fun getOpenCodeArch(): String? {
         val abi = Build.SUPPORTED_ABIS.firstOrNull()?.lowercase(Locale.US) ?: return null
@@ -2871,16 +2852,7 @@ object OpenCodeBootstrap {
             ((bytes[offset + 3].toLong() and 0xFF) shl 24)
 
     /** @return the glibc loader of the toolchain, or null if the glibc runtime is not installed. */
-    fun findGlibcLoader(): String? {
-        val files = File(GLIBC_LIB_DIR).listFiles() ?: return null
-        for (file in files) {
-            val name = file.name
-            if (name.startsWith("ld-linux") && name.contains(".so.") && file.canExecute()) {
-                return file.absolutePath
-            }
-        }
-        return null
-    }
+    fun findGlibcLoader(): String? = GlibcRuntime.findLoader()
 
     /**
      * The OpenCode binary is always started through the glibc loader with path translation
@@ -2948,7 +2920,7 @@ object OpenCodeBootstrap {
         if (readTextFileQuietly(file) == script && file.canExecute()) return
         writeTextFileQuietly(file, script)
         try {
-            Os.chmod(file.absolutePath, MODE_700)
+            Os.chmod(file.absolutePath, OpenCodeFiles.MODE_700)
         } catch (e: Exception) {
             Log.w(LOG_TAG, "Could not make $OCRUN_PATH executable", e)
         }
@@ -3021,9 +2993,9 @@ object OpenCodeBootstrap {
             // The APK copy is preferred: a static ET_EXEC in app data cannot be executed
             // any more with targetSdk 36, even through the W^X linker trampoline.
             if (nativeGopatch == null) {
-                extractAsset(assets, "native/$abi/oc-gopatch", gopatch, MODE_700)
+                extractAsset(assets, "native/$abi/oc-gopatch", gopatch, OpenCodeFiles.MODE_700)
             }
-            extractAsset(assets, "native/$abi/liboc-pathmap.so", pathmap, MODE_600)
+            extractAsset(assets, "native/$abi/liboc-pathmap.so", pathmap, OpenCodeFiles.MODE_600)
         } catch (e: Exception) {
             Log.i(LOG_TAG, "This APK has no native helpers for $abi; oc-run starts programs unpatched", e)
         }
@@ -3098,7 +3070,7 @@ object OpenCodeBootstrap {
         deleteQuietly(staged)
         val started = SystemClock.uptimeMillis()
         try {
-            extractAsset(assets, "native/$abi/opencode-pty", staged, MODE_700)
+            extractAsset(assets, "native/$abi/opencode-pty", staged, OpenCodeFiles.MODE_700)
             val verify = runCommand(listOf(staged.absolutePath, "--version"), PTY_VERIFY_TIMEOUT_MS)
             if (verify.first != 0 || !verify.second.contains("opencode-pty")) {
                 Log.w(LOG_TAG, "The opencode-pty helper does not start: ${verify.second.takeLast(300)}")
@@ -3167,7 +3139,7 @@ object OpenCodeBootstrap {
 
         try {
             OpenCodeFiles.writeTextAtomically(target, wrapper)
-            Os.chmod(target.absolutePath, MODE_755)
+            Os.chmod(target.absolutePath, OpenCodeFiles.MODE_755)
         } catch (e: Exception) {
             Log.w(LOG_TAG, "Could not install the ripgrep wrapper at $target", e)
             return
@@ -3250,302 +3222,25 @@ object OpenCodeBootstrap {
 
 
     /** Entries of the sandbox root that belong to Android, they must never become an alias. */
-    private val SANDBOX_RESERVED_ENTRIES = setOf(
-        "cache", "code_cache", "databases", "files", "no_backup", "shared_prefs",
-    )
+
+    /* -------------------------------------------------------------- glibc runtime */
 
     /**
-     * Create the same-length aliases the relocated binaries look for. The Termux packages contain
-     * `/data/data/com.termux/files/usr/...` in their rodata; the app rewrites that prefix to
-     * [DATA_DIR] (both are 31 characters), so the directory part of every compiled-in path lands at
-     * the sandbox root: `…/files/usr/bin/bash` becomes `<dataDir>/bin/bash`. [DATA_DIR] is exactly
-     * as long as the Termux prefix, so a single alias for the prefix is impossible: every top level
-     * directory of the prefix needs its own alias.
+     * Make sure the glibc runtime of the prefix is relocated to this sandbox. Called
+     * synchronously by the service before the server is spawned. See
+     * [GlibcRuntime.ensureRelocated] for the rewrite and the generation rule.
      */
-    private fun ensurePathAliases() {
-        val prefix = File(PREFIX)
-        val dirs = prefix.listFiles()
-        if (dirs == null) {
-            // Keep the two aliases the loader needs even when the listing fails.
-            linkAlias(File(GLIBC_ALIAS_DIR), File(prefix, "glibc"))
-            linkAlias(File(ETC_ALIAS_DIR), File(prefix, "etc"))
-            return
-        }
-        for (dir in dirs) {
-            if (!dir.isDirectory) continue
-            val name = dir.name
-            if (name in SANDBOX_RESERVED_ENTRIES || name.startsWith("app_")) continue
-            linkAlias(File(DATA_DIR, name), dir)
-        }
-    }
+    fun ensureGlibcRelocated(): Boolean = GlibcRuntime.ensureRelocated()
 
-    private fun linkAlias(link: File, target: File) {
-        if (!target.exists()) return
-        try {
-            Os.lstat(link.absolutePath)
-            return // Already there, do not touch what the user may have made.
-        } catch (e: Exception) {
-            // Does not exist yet.
-        }
-        try {
-            Os.symlink(target.absolutePath, link.absolutePath)
-            Log.i(LOG_TAG, "Created the path alias $link -> $target")
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not create the path alias $link", e)
-        }
-    }
-
-    /**
-     * Rewrite the compiled-in Termux prefix of the glibc loader to the sandbox root. The bytes are
-     * replaced one to one, so the size and every offset of the ELF stay identical. Without this the
-     * loader would look for libc in `/data/data/com.termux/...`, a directory this app cannot read,
-     * and neither the server nor a terminal program could start.
-     *
-     * @return true when the relocated loader is present and usable.
-     */
-    private fun relocateLoader(loaderPath: String?): Boolean {
-        if (loaderPath == null) return false
-        val oldPrefix = PREFIX_TERMUX.toByteArray(StandardCharsets.US_ASCII)
-        val newPrefix = DATA_DIR.toByteArray(StandardCharsets.US_ASCII)
-        if (newPrefix.size > oldPrefix.size) {
-            // The build enforces equal lengths (see app/build.gradle.kts); a longer sandbox path
-            // would have to move every offset of the binary, so it is refused instead.
-            Log.e(
-                LOG_TAG,
-                "Cannot relocate the glibc loader: $DATA_DIR is longer than $PREFIX_TERMUX",
-            )
-            return false
-        }
-
-        val loader = File(loaderPath)
-        if (!loader.isFile) return false
-        return try {
-            val data = readAllBytes(loader)
-            val hits = replaceBytes(data, oldPrefix, newPrefix)
-            if (hits == 0) return true // Already relocated (or nothing to rewrite).
-
-            val temp = File(loader.absolutePath + ".reloc")
-            writeAllBytes(temp, data)
-            try {
-                Os.chmod(temp.absolutePath, MODE_755)
-            } catch (e: Exception) {
-                Log.w(LOG_TAG, "Could not make the relocated loader executable", e)
-            }
-            if (!temp.renameTo(loader)) {
-                writeAllBytes(loader, data)
-                try {
-                    Os.chmod(loader.absolutePath, MODE_755)
-                } catch (e: Exception) {
-                    // Not fatal.
-                }
-                deleteQuietly(temp)
-            }
-            Log.i(LOG_TAG, "Relocated $hits path(s) of the glibc loader to $DATA_DIR")
-            true
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not relocate the glibc loader $loaderPath", e)
-            false
-        }
-    }
-
-    /** Incremented whenever the shared objects of the glibc runtime are rewritten. */
-    @Volatile
-    private var sGlibcPatchGeneration = 0
-
-    /**
-     * Make sure that the glibc runtime of the prefix is relocated to this sandbox. Called
-     * synchronously by the service before the server is spawned, so a server can never start with
-     * a libc that looks for its resolver configuration in the unreadable Termux prefix.
-     *
-     * @return true when this call rewrote the runtime, ie. a server that is still running uses the
-     *     old copy and has to be replaced
-     */
-    fun ensureGlibcRelocated(): Boolean {
-        ensurePathAliases()
-        val loader = findGlibcLoader() ?: return false
-        val generation = sGlibcPatchGeneration
-        relocateGlibc(loader)
-        return sGlibcPatchGeneration != generation
-    }
-
-    /**
-     * Rewrite the compiled-in Termux prefix of the glibc runtime itself (libc.so.6 and the other
-     * shared objects), not only of the loader.
-     *
-     * Relocating the loader alone is enough to start a binary, but libc.so.6 keeps the paths of the
-     * Termux prefix compiled in: `/data/data/com.termux/files/usr/glibc/etc/resolv.conf`,
-     * `.../glibc/etc/hosts`, `.../glibc/lib/gconv/...`. Those files belong to the Termux app and
-     * cannot be read from this sandbox, so the resolver would start without a single nameserver:
-     * the server runs, the web UI opens, but every request for a model or the model list dies with
-     * `getaddrinfo`. The same one-to-one replacement as for the loader points them at the
-     * `<dataDir>/glibc` and `<dataDir>/etc` aliases instead.
-     *
-     * @return true when the loader was relocated too, ie. the runtime is complete.
-     */
-    private fun relocateGlibc(loaderPath: String?): Boolean {
-        val libDir = File(GLIBC_LIB_DIR)
-        val libc = File(libDir, "libc.so.6")
-        val marker = File(GLIBC_RELOCATED_PATH)
-
-        // The stamp covers the loader as well as the shared objects. A matching marker therefore
-        // proves that both are already relocated, so the loader does not have to be read (and
-        // scanned for the Termux prefix) on every start.
-        val current = if (libc.isFile) glibcStamp(libc, libDir, loaderPath) else null
-        val stored = readTrimmed(marker)
-        if (current != null && current == stored) {
-            return loaderPath != null && File(loaderPath).isFile
-        }
-        // Markers of older builds did not include the loader. They were still written only after
-        // the loader and every object had been rewritten, so upgrade them in place instead of
-        // scanning the whole glibc runtime again on the first start after an app update.
-        if (current != null) {
-            val legacy = "$DATA_DIR|${libc.length()}|${libc.lastModified()}|${libDir.lastModified()}"
-            if (stored == legacy) {
-                writeTextFileQuietly(marker, current + "\n")
-                return loaderPath != null && File(loaderPath).isFile
-            }
-        }
-
-        val loaderOk = loaderPath != null && relocateLoader(loaderPath)
-        if (!libc.isFile) return loaderOk
-
-        // A package update replaces libc.so.6 and invalidates the marker, everything else is a
-        // no-op then (files without the prefix are not rewritten). The directory time is part of
-        // the stamp too: an update that only replaces another object of the runtime would
-        // otherwise leave that object with the paths of the Termux app.
-        val files = libDir.listFiles()
-        var patchedFiles = 0
-        var patchedPaths = 0
-        if (files != null) {
-            for (file in files) {
-                // Only runtime objects are mapped into the process, and only those can carry paths
-                // that are read while OpenCode runs. Static archives and the huge development
-                // objects are skipped, they are never loaded.
-                if (!file.isFile || file.length() > MAX_RELOCATED_FILE_SIZE) continue
-                if (!file.name.contains(".so") && !file.name.startsWith("ld-")) continue
-                try {
-                    // Do not replace a symlink such as libc.so -> libc.so.6 with a copy of its
-                    // target, the linker scripts and the aliases of the packages must survive.
-                    if (file.canonicalPath != file.absolutePath) continue
-                } catch (e: IOException) {
-                    continue
-                }
-                val hits = patchFileStrings(file, PREFIX_TERMUX, DATA_DIR)
-                if (hits > 0) {
-                    patchedFiles++
-                    patchedPaths += hits
-                }
-            }
-        }
-        Log.i(
-            LOG_TAG,
-            "Relocated $patchedPaths path(s) of $patchedFiles glibc runtime file(s) to $DATA_DIR",
-        )
-        if (patchedFiles > 0) sGlibcPatchGeneration++
-        // Stamped after the rewrite: replacing an object updates the time of the directory, and the
-        // marker must describe the runtime as it is now, not as it was before.
-        writeTextFileQuietly(marker, glibcStamp(libc, libDir, loaderPath) + "\n")
-        return loaderOk
-    }
-
-    /**
-     * Fingerprint of the glibc runtime: sandbox path, libc.so.6, the directory that holds it and
-     * the loader whose interpreter path is rewritten too.
-     */
-    private fun glibcStamp(libc: File, libDir: File, loaderPath: String?): String {
-        val loader = loaderPath?.let { File(it) }
-        return "$DATA_DIR|${libc.length()}|${libc.lastModified()}|${libDir.lastModified()}|" +
-            "${loader?.length() ?: 0}|${loader?.lastModified() ?: 0}"
-    }
-
-    /**
-     * Replace strings inside the C strings of a binary in place. Used for the login shell paths of
-     * bash, which are compiled against the com.termux prefix and are unreadable from this app.
-     */
-    private fun patchFileStrings(file: File?, vararg replacements: String): Int {
-        if (file == null || !file.isFile) return 0
-        return try {
-            val data = readAllBytes(file)
-            var total = 0
-            var i = 0
-            while (i + 1 < replacements.size) {
-                val oldBytes = replacements[i].toByteArray(StandardCharsets.US_ASCII)
-                val newBytes = replacements[i + 1].toByteArray(StandardCharsets.US_ASCII)
-                if (newBytes.size > oldBytes.size) {
-                    Log.w(
-                        LOG_TAG,
-                        "Cannot rewrite ${replacements[i]}: the replacement is longer",
-                    )
-                } else {
-                    total += ElfStrings.replace(data, oldBytes, newBytes)
-                }
-                i += 2
-            }
-            if (total == 0) return 0
-
-            val temp = File(file.absolutePath + ".reloc")
-            writeAllBytes(temp, data)
-            try {
-                Os.chmod(temp.absolutePath, MODE_755)
-            } catch (e: Exception) {
-                Log.w(LOG_TAG, "Could not make $temp executable", e)
-            }
-            if (!temp.renameTo(file)) {
-                writeAllBytes(file, data)
-                try {
-                    Os.chmod(file.absolutePath, MODE_755)
-                } catch (e: Exception) {
-                    // Not fatal.
-                }
-                deleteQuietly(temp)
-            }
-            Log.i(LOG_TAG, "Patched $total path(s) of $file")
-            total
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not patch the strings of $file", e)
-            0
-        }
-    }
-
-    /** @return the number of replaced occurrences. */
-    private fun replaceBytes(data: ByteArray, oldBytes: ByteArray, newBytes: ByteArray): Int =
-        ElfStrings.replace(data, oldBytes, newBytes)
-
-    private fun readAllBytes(file: File): ByteArray {
-        val length = file.length()
-        if (length <= 0 || length > Int.MAX_VALUE) {
-            throw IOException("Unexpected size $length of $file")
-        }
-        val data = ByteArray(length.toInt())
-        FileInputStream(file).use { input ->
-            var offset = 0
-            while (offset < data.size) {
-                val read = input.read(data, offset, data.size - offset)
-                if (read < 0) break
-                offset += read
-            }
-            if (offset != data.size) throw IOException("Could not read all of $file")
-        }
-        return data
-    }
-
-    private fun writeAllBytes(file: File, data: ByteArray) {
-        FileOutputStream(file).use { it.write(data) }
-    }
+    /** Replace strings inside a binary in place; used for the login shell paths of bash. */
+    private fun patchFileStrings(file: File?, vararg replacements: String): Int =
+        GlibcRuntime.patchFileStrings(file, *replacements)
 
     /** @return the file the opencode symlink points to. */
-    fun resolveLink(link: File): File {
-        return try {
-            val target = Os.readlink(link.absolutePath)
-            val file = File(target)
-            if (file.isAbsolute) file else File(link.parentFile, target)
-        } catch (e: Exception) {
-            link
-        }
-    }
+    fun resolveLink(link: File): File = GlibcRuntime.resolveLink(link)
 
     /** @return true when the file exists and can be executed by the app. */
-    fun isExecutable(file: File?): Boolean = file != null && file.exists() && file.canExecute()
+    fun isExecutable(file: File?): Boolean = GlibcRuntime.isExecutable(file)
 
     private fun runOnUiThread(context: Context?, runnable: (() -> Unit)?) {
         if (runnable == null) return
@@ -3596,19 +3291,11 @@ object OpenCodeBootstrap {
         }
 
     private fun writeTextFile(file: File, content: String) {
-        val parent = file.parentFile
-        if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
-            throw IOException("Could not create the directory $parent")
-        }
-        FileOutputStream(file).use { it.write(content.toByteArray(Charsets.UTF_8)) }
+        OpenCodeFiles.writeText(file, content)
     }
 
     private fun writeTextFileQuietly(file: File, content: String) {
-        try {
-            writeTextFile(file, content)
-        } catch (e: IOException) {
-            Log.w(LOG_TAG, "Could not write $file", e)
-        }
+        OpenCodeFiles.writeTextQuietly(file, content)
     }
 
     /**
@@ -3617,70 +3304,20 @@ object OpenCodeBootstrap {
      * nothing.
      */
     private fun writeTextFileIfChanged(file: File, content: String) {
-        if (file.isFile && readTextFileQuietly(file) == content) return
-        writeTextFileQuietly(file, content)
+        OpenCodeFiles.writeTextIfChanged(file, content)
     }
 
     /** @return the content of the file, or null when it does not exist. */
-    private fun readTextFile(file: File): String? {
-        if (!file.isFile) return null
-        val sb = StringBuilder()
-        file.bufferedReader().use { reader ->
-            while (true) {
-                val line = reader.readLine() ?: break
-                sb.append(line).append('\n')
-            }
-        }
-        return sb.toString()
-    }
+    private fun readTextFile(file: File): String? = OpenCodeFiles.readText(file)
 
-    private fun readTextFileQuietly(file: File): String = try {
-        readTextFile(file) ?: ""
-    } catch (e: IOException) {
-        ""
-    }
+    private fun readTextFileQuietly(file: File): String = OpenCodeFiles.readTextQuietly(file)
 
-    private fun readTrimmed(file: File): String = readTextFileQuietly(file).trim()
+    private fun readTrimmed(file: File): String = OpenCodeFiles.readTrimmed(file)
 
-    private fun copyFile(source: File, target: File): Boolean {
-        return try {
-            FileInputStream(source).use { input ->
-                FileOutputStream(target).use { out ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                    }
-                }
-            }
-            true
-        } catch (e: IOException) {
-            Log.w(LOG_TAG, "Could not copy $source to $target", e)
-            false
-        }
-    }
+    private fun copyFile(source: File, target: File): Boolean = OpenCodeFiles.copy(source, target)
 
     private fun deleteQuietly(file: File?) {
-        if (file == null) return
-        try {
-            // File.exists() follows a symlink, so a dangling link looks absent. lstat() tells the
-            // difference; a link is removed itself, its target is never touched.
-            val isLink = try {
-                OsConstants.S_ISLNK(Os.lstat(file.absolutePath).st_mode)
-            } catch (e: Exception) {
-                false
-            }
-            if (!isLink) {
-                if (!file.exists()) return
-                if (file.isDirectory) {
-                    file.listFiles()?.forEach { deleteQuietly(it) }
-                }
-            }
-            if (!file.delete()) Log.w(LOG_TAG, "Could not delete $file")
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not delete $file", e)
-        }
+        OpenCodeFiles.deleteQuietly(file)
     }
 
     /** The detail line of a download, eg. "OpenCode: 12.3 MB / 98.7 MB - 1.4 MB/s - 1m20s left". */
