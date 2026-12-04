@@ -268,7 +268,7 @@ Trạng thái thực tế sau các commit `b630357`…`181ded4` (đối chiếu 
 | Một client release/version dùng chung | ✅ | `OpenCodeRelease.kt`; installer và `OpenCodeApi.latestVersion()` cùng đọc |
 | JSON settings (repo/editor) có version | ✅ | `VersionedJson.kt` (`schemaVersion` + đọc dữ liệu cũ) |
 | Installer/repair/entrypoints/notification | ✅ | `OpenCodeInstaller.kt`; `OpenCodeBootstrap` còn ~890 dòng facade + state |
-| `OpenCodeWebActivity` controller | ❌ | vẫn ~2.313 dòng, chưa có commit nào |
+| `OpenCodeWebActivity` controller | 🟡 | `BootStepper.kt` tách phần stepper; activity còn ~2.220 dòng |
 
 Đợt này đã sửa thêm một lỗi hồi quy do lần tách trước để lại: profile đăng nhập sinh ra
 `export OpenCodeBootstrap.HOME=…` (tên biến shell có dấu chấm), làm hỏng `$HOME`/`$PREFIX` của

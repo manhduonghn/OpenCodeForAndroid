@@ -8,7 +8,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
@@ -127,9 +126,8 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     private lateinit var bootStepIcons: List<ImageView>
     private lateinit var bootStepStates: List<TextView>
 
-    /** Which boot step the native panel is showing, and the step that failed (if any). */
-    private var bootStage = BootStage.ENVIRONMENT
-    private var bootFailure: BootStage? = null
+    /** Paints the three boot steps; the activity only reports stage transitions to it. */
+    private lateinit var bootStepper: BootStepper
 
     /** Connection state painted into the toolbar subtitle. */
     private var connectionState = ConnectionState.STARTING
@@ -482,6 +480,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             findViewById(R.id.boot_step2_state),
             findViewById(R.id.boot_step3_state),
         )
+        bootStepper = BootStepper(this, statusStage, bootStepIcons, bootStepStates)
 
         settingsPanel = findViewById(R.id.settings_panel)
         findViewById<MaterialToolbar>(R.id.settings_toolbar).tintActionIcons()
@@ -888,64 +887,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /* ------------------------------------------------------------------ boot stepper */
 
     /** Move the boot panel to [stage] and repaint the three step rows. */
-    private fun showBootStage(stage: BootStage) {
-        bootStage = stage
-        statusStage.setText(
-            when (stage) {
-                BootStage.ENVIRONMENT -> R.string.opencode_stage_runtime
-                BootStage.SERVER -> R.string.opencode_stage_server
-                BootStage.UI -> R.string.opencode_stage_ui
-            },
-        )
-        renderBootSteps()
-    }
+    private fun showBootStage(stage: BootStage) = bootStepper.show(stage)
 
-    private fun renderBootSteps() {
-        val failure = bootFailure
-        for (index in 0 until bootStepIcons.size) {
-            val state = when {
-                failure != null && index == failure.index -> StepState.ERROR
-                failure != null && index > failure.index -> StepState.WAITING
-                index < bootStage.index -> StepState.DONE
-                index == bootStage.index -> StepState.ACTIVE
-                else -> StepState.WAITING
-            }
-            val icon = when (state) {
-                StepState.WAITING -> R.drawable.ic_step_pending
-                StepState.ACTIVE -> R.drawable.ic_step_active
-                StepState.DONE -> R.drawable.ic_step_done
-                StepState.ERROR -> R.drawable.ic_step_error
-            }
-            val color = when (state) {
-                StepState.WAITING -> MaterialColors.getColor(
-                    this,
-                    com.google.android.material.R.attr.colorOnSurfaceVariant,
-                    ContextCompat.getColor(this, R.color.oc_on_surface_variant),
-                )
-                StepState.ACTIVE -> MaterialColors.getColor(
-                    this,
-                    androidx.appcompat.R.attr.colorPrimary,
-                    ContextCompat.getColor(this, R.color.oc_primary),
-                )
-                StepState.DONE -> ContextCompat.getColor(this, R.color.oc_success)
-                StepState.ERROR -> MaterialColors.getColor(
-                    this,
-                    androidx.appcompat.R.attr.colorError,
-                    ContextCompat.getColor(this, R.color.oc_error),
-                )
-            }
-            val label = when (state) {
-                StepState.WAITING -> R.string.opencode_boot_state_waiting
-                StepState.ACTIVE -> R.string.opencode_boot_state_active
-                StepState.DONE -> R.string.opencode_boot_state_done
-                StepState.ERROR -> R.string.opencode_boot_state_error
-            }
-            bootStepIcons[index].setImageResource(icon)
-            bootStepIcons[index].imageTintList = ColorStateList.valueOf(color)
-            bootStepStates[index].setText(label)
-            bootStepStates[index].setTextColor(color)
-        }
-    }
+    /** Mark [stage] as failed so its row turns red and later rows stay pending. */
+    private fun failBootStage(stage: BootStage) = bootStepper.fail(stage)
 
     /** The semantic status dot and the connection label of the toolbar subtitle. */
     private fun updateStatusSubtitle(state: ConnectionState, force: Boolean = false) {
@@ -1064,7 +1009,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pendingSessionId = sessionId
         gateway.reloadPassword()
         gateway.seedHttpAuth()
-        bootFailure = null
+        bootStepper.clearFailure()
         webView.visibility = View.GONE
         statusPanel.visibility = View.VISIBLE
         showBootStage(BootStage.SERVER)
@@ -1123,7 +1068,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pairAttempts = 0
         loadFailures = 0
         pendingSessionId = null
-        bootFailure = null
+        bootStepper.clearFailure()
         webView.visibility = View.GONE
         statusPanel.visibility = View.VISIBLE
         showBootStage(BootStage.SERVER)
@@ -1882,8 +1827,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         if (state.failed) {
             waitingForInstall = false
             statusPanel.visibility = View.VISIBLE
-            bootFailure = BootStage.ENVIRONMENT
-            showBootStage(BootStage.ENVIRONMENT)
+            failBootStage(BootStage.ENVIRONMENT)
             val message = state.error.ifEmpty { state.message }
             showBootPanel(
                 getString(R.string.opencode_install_failed),
@@ -1898,7 +1842,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
 
         if (state.done) {
-            bootFailure = null
+            bootStepper.clearFailure()
             showBootStage(BootStage.SERVER)
             showBootPanel(
                 getString(R.string.opencode_starting),
@@ -1911,7 +1855,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         if (state.running) {
             waitingForInstall = true
             statusPanel.visibility = View.VISIBLE
-            bootFailure = null
+            bootStepper.clearFailure()
             showBootStage(BootStage.ENVIRONMENT)
             showBootPanel(
                 getString(R.string.opencode_installing),
@@ -1932,7 +1876,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             waitingForInstall = false
             webView.visibility = View.GONE
             statusPanel.visibility = View.VISIBLE
-            bootFailure = null
+            bootStepper.clearFailure()
             showBootStage(BootStage.SERVER)
             showBootPanel(
                 getString(R.string.opencode_notification_stopped),
@@ -1950,7 +1894,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         if (OpenCodeBootstrap.isRuntimeComplete()) {
             // Installed, but the server is not answering. Ask the service to start it again (it
             // may have been killed while the app was in the background).
-            bootFailure = null
+            bootStepper.clearFailure()
             showBootStage(BootStage.SERVER)
             updateStatusSubtitle(ConnectionState.STARTING)
             val now = SystemClock.uptimeMillis()
@@ -1983,8 +1927,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pairAttempts = 0
         webView.visibility = View.GONE
         statusPanel.visibility = View.VISIBLE
-        bootFailure = BootStage.UI
-        showBootStage(BootStage.UI)
+        failBootStage(BootStage.UI)
         showBootPanel(title, detail, log = detail)
         updateStatusSubtitle(ConnectionState.OFFLINE)
         handler.removeCallbacks(bootTimeout)
@@ -2022,7 +1965,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     private fun retryInstall() {
         OpenCodeSettings.setStoppedByUser(this, false)
-        bootFailure = null
+        bootStepper.clearFailure()
         statusRetry.visibility = View.GONE
         showBootStage(BootStage.ENVIRONMENT)
         showBootPanel(
@@ -2075,7 +2018,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         loadFailures = 0
         gateway.reloadPassword()
         gateway.seedHttpAuth()
-        bootFailure = null
+        bootStepper.clearFailure()
 
         handler.removeCallbacks(bootTimeout)
         handler.removeCallbacks(transportWatchdog)
@@ -2176,7 +2119,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         handler.removeCallbacks(transportWatchdog)
         handler.removeCallbacks(readinessFallback)
         loadFailures = 0
-        bootFailure = null
+        bootStepper.clearFailure()
         statusPanel.visibility = View.GONE
         webView.visibility = View.VISIBLE
         updateStatusSubtitle(ConnectionState.RUNNING)
@@ -2259,19 +2202,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         // ViewModel destroys it (onCleared).
         if (webView.parent === webContainer) webContainer.removeView(webView)
         super.onDestroy()
-    }
-
-    private enum class BootStage(val index: Int) {
-        ENVIRONMENT(0),
-        SERVER(1),
-        UI(2),
-    }
-
-    private enum class StepState {
-        WAITING,
-        ACTIVE,
-        DONE,
-        ERROR,
     }
 
     private enum class ConnectionState {
