@@ -19,6 +19,9 @@ import java.security.SecureRandom
 internal object OpenCodeEnvironment {
 
     private const val TAG = OpenCodeBootstrap.LOG_TAG
+    private val PUBLIC_DNS_SERVERS = listOf("1.1.1.1", "8.8.8.8")
+    private const val MAX_RESOLV_SERVERS = 3
+
     fun refreshResolvConf(context: Context?) {
         val content = buildResolvConf(context)
         if (content == null) return
@@ -67,13 +70,13 @@ internal object OpenCodeEnvironment {
             }
         }
         val servers = ArrayList<String>()
-        network4.take(OpenCodeBootstrap.MAX_RESOLV_SERVERS).forEach { if (servers.size < OpenCodeBootstrap.MAX_RESOLV_SERVERS) servers.add(it) }
-        if (servers.size < OpenCodeBootstrap.MAX_RESOLV_SERVERS && network6.isNotEmpty() && hasGlobalIpv6Address()) {
-            network6.take(OpenCodeBootstrap.MAX_RESOLV_SERVERS - servers.size).forEach { servers.add(it) }
+        network4.take(MAX_RESOLV_SERVERS).forEach { if (servers.size < MAX_RESOLV_SERVERS) servers.add(it) }
+        if (servers.size < MAX_RESOLV_SERVERS && network6.isNotEmpty() && hasGlobalIpv6Address()) {
+            network6.take(MAX_RESOLV_SERVERS - servers.size).forEach { servers.add(it) }
         }
         if (servers.isEmpty()) {
-            OpenCodeBootstrap.PUBLIC_DNS_SERVERS.forEach {
-                if (servers.size < OpenCodeBootstrap.MAX_RESOLV_SERVERS && it !in servers) servers.add(it)
+            PUBLIC_DNS_SERVERS.forEach {
+                if (servers.size < MAX_RESOLV_SERVERS && it !in servers) servers.add(it)
             }
         }
         return servers
@@ -490,7 +493,7 @@ internal object OpenCodeEnvironment {
     private fun ensureLoginProfile() {
         val profile = File("$OpenCodeBootstrap.PREFIX/etc/profile")
         val current = OpenCodeFiles.readTextQuietly(profile)
-        val foreign = current.contains(PREFIX_TERMUX) || current.contains(HOME_TERMUX)
+        val foreign = current.contains(OpenCodeBootstrap.PREFIX_TERMUX) || current.contains(OpenCodeBootstrap.HOME_TERMUX)
         val ours = current.contains("Managed by the OpenCode for Android app.")
         // A profile without our marker and without Termux paths belongs to the user.
         if (profile.isFile && !foreign && !ours) return

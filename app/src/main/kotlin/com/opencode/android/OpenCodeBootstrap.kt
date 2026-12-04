@@ -325,7 +325,7 @@ object OpenCodeBootstrap {
     internal const val PREFIX_TERMUX = "/data/data/com.termux/files/usr"
 
     /** Home directory that is baked into the Termux profile scripts. */
-    private const val HOME_TERMUX = "/data/data/com.termux/files/home"
+    internal const val HOME_TERMUX = "/data/data/com.termux/files/home"
 
     /**
      * Termux packages that are extracted into the app-private prefix before OpenCode is
