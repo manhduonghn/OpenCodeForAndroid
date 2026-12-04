@@ -79,7 +79,7 @@ object OpenCodeBootstrap {
     /* ------------------------------------------------------------------ paths */
 
     /** App-private Termux-like prefix, eg. `/data/data/com.opencode.android/files/usr`. */
-    const val PREFIX = "/data/data/com.opencode.android/files/usr"
+    internal const val PREFIX = RuntimePaths.PREFIX /* alias */
 
     /**
      * Root of the sandbox (`context.getApplicationInfo().dataDir`). It has exactly the same length
@@ -87,44 +87,44 @@ object OpenCodeBootstrap {
      * (`/data/data/com.termux/files/usr`), which makes it possible to relocate compiled-in paths
      * in place: every byte is replaced one to one, so no offset moves.
      */
-    const val DATA_DIR = "/data/data/com.opencode.android"
+    internal const val DATA_DIR = RuntimePaths.DATA_DIR /* alias */
 
     /** Alias of [PREFIX]/glibc, target of the relocated loader search path. */
-    const val GLIBC_ALIAS_DIR = "$DATA_DIR/glibc"
+    internal const val GLIBC_ALIAS_DIR = RuntimePaths.GLIBC_ALIAS_DIR /* alias */
 
     /** Alias of [PREFIX]/etc, target of the relocated login profile of bash. */
-    const val ETC_ALIAS_DIR = "$DATA_DIR/etc"
+    internal const val ETC_ALIAS_DIR = RuntimePaths.ETC_ALIAS_DIR /* alias */
 
     /** App-private Termux-like home, eg. `/data/data/com.opencode.android/files/home`. */
-    const val HOME = "/data/data/com.opencode.android/files/home"
+    internal const val HOME = RuntimePaths.HOME /* alias */
 
     /** State directory of the installer. */
-    const val OC_HOME = "$HOME/.opencode"
+    internal const val OC_HOME = RuntimePaths.OC_HOME /* alias */
 
     /** Directory holding the installed OpenCode builds. */
-    const val INSTALL_DIR = "$OC_HOME/installed"
+    internal const val INSTALL_DIR = RuntimePaths.INSTALL_DIR /* alias */
 
     /** Directory holding the `opencode` symlink. */
-    const val LINK_DIR = "$OC_HOME/bin"
+    internal const val LINK_DIR = RuntimePaths.LINK_DIR /* alias */
 
     /** Symlink pointing to the currently installed binary. */
-    const val LINK_PATH = "$LINK_DIR/opencode"
+    internal const val LINK_PATH = RuntimePaths.LINK_PATH /* alias */
 
     /** Contains the version that is currently installed. */
-    const val READY_MARKER_PATH = "$OC_HOME/.native-ready"
+    internal const val READY_MARKER_PATH = RuntimePaths.READY_MARKER_PATH /* alias */
 
     /** Fixed bionic launcher that runs the installed OpenCode build through the glibc loader. */
-    const val LAUNCHER_PATH = "$PREFIX/libexec/oc-launcher"
+    internal const val LAUNCHER_PATH = RuntimePaths.LAUNCHER_PATH /* alias */
 
     /** Records which app build extracted the current OpenCode launcher. */
-    private const val LAUNCHER_MARKER_PATH = "$OC_HOME/.oc-launcher"
+    internal const val LAUNCHER_MARKER_PATH = RuntimePaths.LAUNCHER_MARKER_PATH /* alias */
 
     /**
      * The `opencode-pty` helper that the web terminal spawns. It is built from pure C by this
      * project and shipped as a bionic asset, so it no longer depends on the version-specific
      * glibc executable embedded in a downloaded OpenCode CLI.
      */
-    const val PTY_BIN_PATH = "$OC_HOME/bin/opencode-pty"
+    internal const val PTY_BIN_PATH = RuntimePaths.PTY_BIN_PATH /* alias */
 
     /**
      * Directory below which the `opencode-pty` daemon creates its unix socket. It falls back to
@@ -133,10 +133,10 @@ object OpenCodeBootstrap {
      * and `<dir>/opencode-pty-<uid>/<32 hex>.sock` already uses 57 of them, so neither [OC_HOME]
      * nor `$PREFIX/tmp/opencode` fits.
      */
-    const val PTY_SOCKET_DIR = "$PREFIX/run"
+    internal const val PTY_SOCKET_DIR = RuntimePaths.PTY_SOCKET_DIR /* alias */
 
     /** Records which app build extracted the C terminal helper. */
-    internal const val PTY_MARKER_PATH = "$OC_HOME/.terminal-runtime-c"
+    internal const val PTY_MARKER_PATH = RuntimePaths.PTY_MARKER_PATH /* alias */
 
     /** Timeout for `opencode-pty --version`, also the sanity check of the helper. */
     private const val PTY_VERIFY_TIMEOUT_MS = 20_000L
@@ -149,7 +149,7 @@ object OpenCodeBootstrap {
      * helper, …). It belongs to OpenCode, so the app only seeds entries it can provide in a form
      * that Android can execute.
      */
-    private const val OPENCODE_CACHE_BIN_DIR = "$HOME/.cache/opencode/bin"
+    internal const val OPENCODE_CACHE_BIN_DIR = RuntimePaths.OPENCODE_CACHE_BIN_DIR /* alias */
 
     /**
      * Cached ripgrep of OpenCode. OpenCode downloads ripgrep 15.1.0 for `arm64-linux` here and
@@ -158,64 +158,64 @@ object OpenCodeBootstrap {
      * built-in `grep`/`glob` tools fail with "ripgrep execution failed". The app replaces the
      * cache entry with a wrapper around the bionic ripgrep of the prefix.
      */
-    internal const val RIPGREP_CACHE_PATH = "$OPENCODE_CACHE_BIN_DIR/rg"
+    internal const val RIPGREP_CACHE_PATH = RuntimePaths.RIPGREP_CACHE_PATH /* alias */
 
     /** Directory used while downloading and patching. */
-    const val TMP_DIR = "$OC_HOME/tmp"
+    internal const val TMP_DIR = RuntimePaths.TMP_DIR /* alias */
 
     /** Directory holding the glibc loader shipped by `glibc-runner`. */
-    const val GLIBC_LIB_DIR = "$PREFIX/glibc/lib"
+    internal const val GLIBC_LIB_DIR = RuntimePaths.GLIBC_LIB_DIR /* alias */
 
     /**
      * Loader search path for the app's own glibc launches. It must match
      * `oc_library_path()` in native/common/oc_contract.h: prefix libraries first, then the glibc
      * runtime, so a patched Termux build wins over the distribution copy.
      */
-    const val GLIBC_LIBRARY_PATH = "$PREFIX/lib:$GLIBC_LIB_DIR"
+    internal const val GLIBC_LIBRARY_PATH = RuntimePaths.GLIBC_LIBRARY_PATH /* alias */
 
     /** Symlink to the currently installed OpenCode binary, `opencode`. */
-    const val OPENCODE_BIN_PATH = "$PREFIX/bin/opencode"
+    internal const val OPENCODE_BIN_PATH = RuntimePaths.OPENCODE_BIN_PATH /* alias */
 
     /** Symlink to [BRIDGE_PATH], `pkg`. */
-    const val PKG_PATH = "$PREFIX/bin/pkg"
+    internal const val PKG_PATH = RuntimePaths.PKG_PATH /* alias */
 
     /** Kotlin/Native executable behind `pkg`. */
-    const val BRIDGE_PATH = "$PREFIX/libexec/oc-bridge"
+    internal const val BRIDGE_PATH = RuntimePaths.BRIDGE_PATH /* alias */
 
     /** glibc preload library that maps the Termux roots into this prefix. */
-    const val PATHMAP_PATH = "$PREFIX/lib/liboc-pathmap.so"
+    internal const val PATHMAP_PATH = RuntimePaths.PATHMAP_PATH /* alias */
 
     /** Static helper that patches and starts downloaded programs. */
-    const val GOPATCH_PATH = "$PREFIX/libexec/oc-gopatch"
+    internal const val GOPATCH_PATH = RuntimePaths.GOPATCH_PATH /* alias */
 
     /** Entry point for downloaded programs, `oc-run`. */
-    const val OCRUN_PATH = "$PREFIX/bin/oc-run"
+    internal const val OCRUN_PATH = RuntimePaths.OCRUN_PATH /* alias */
 
     /** Records which app build extracted the current bridge. */
-    const val BRIDGE_MARKER_PATH = "$OC_HOME/.cli-bridge"
+    internal const val BRIDGE_MARKER_PATH = RuntimePaths.BRIDGE_MARKER_PATH /* alias */
 
     /** Records which app build extracted the native helpers (`oc-gopatch`, `liboc-pathmap.so`). */
-    internal const val NATIVE_TOOLS_MARKER_PATH = "$OC_HOME/.native-tools"
+    internal const val NATIVE_TOOLS_MARKER_PATH = RuntimePaths.NATIVE_TOOLS_MARKER_PATH /* alias */
 
     /** Environment snippet that the shell startup files of the runtime source. */
-    const val ENV_SCRIPT_PATH = "$PREFIX/etc/opencode-env.sh"
+    internal const val ENV_SCRIPT_PATH = RuntimePaths.ENV_SCRIPT_PATH /* alias */
 
     /**
      * Gradle user home. Gradle normally derives it from the JVM `user.home`, which the Termux JDK
      * resolves to the home of the Termux app. Exporting it explicitly keeps the build cache,
      * `gradle.properties` and the wrapper distribution inside this app's sandbox.
      */
-    const val GRADLE_USER_HOME = "$HOME/.gradle"
+    internal const val GRADLE_USER_HOME = RuntimePaths.GRADLE_USER_HOME /* alias */
 
     /** Managed file below [GRADLE_USER_HOME] that points AGP at the native `aapt2`. */
-    internal const val GRADLE_PROPERTIES_PATH = "$GRADLE_USER_HOME/gradle.properties"
+    internal const val GRADLE_PROPERTIES_PATH = RuntimePaths.GRADLE_PROPERTIES_PATH /* alias */
 
     /** Android user home used by the SDK command-line tools (`sdkmanager`, `avdmanager`). */
-    const val ANDROID_USER_HOME = "$HOME/.android"
+    internal const val ANDROID_USER_HOME = RuntimePaths.ANDROID_USER_HOME /* alias */
 
     /** Markers of the block that the app manages in [GRADLE_PROPERTIES_PATH]. */
-    internal const val GRADLE_BLOCK_BEGIN = "# >>> OpenCode for Android Android SDK >>>"
-    internal const val GRADLE_BLOCK_END = "# <<< OpenCode for Android Android SDK <<<"
+    internal const val GRADLE_BLOCK_BEGIN = RuntimePaths.GRADLE_BLOCK_BEGIN /* alias */
+    internal const val GRADLE_BLOCK_END = RuntimePaths.GRADLE_BLOCK_END /* alias */
 
     /**
      * HTTP Basic user name the `opencode serve` of the 2.x line expects. Kept as an alias of the
@@ -224,20 +224,20 @@ object OpenCodeBootstrap {
     const val SERVER_USER = RuntimeContract.AUTH_USER
 
     /** Password of the server, exported by the environment and used by the WebView. */
-    const val SERVER_PASSWORD_PATH = "$OC_HOME/server-password"
+    internal const val SERVER_PASSWORD_PATH = RuntimePaths.SERVER_PASSWORD_PATH /* alias */
 
     /** Installer script of older versions, removed on sight. */
-    const val LEGACY_SETUP_SCRIPT_PATH = "$OC_HOME/setup.sh"
+    internal const val LEGACY_SETUP_SCRIPT_PATH = RuntimePaths.LEGACY_SETUP_SCRIPT_PATH /* alias */
 
     /** DNS configuration of Termux. */
-    const val RESOLV_CONF_PATH = "$PREFIX/etc/resolv.conf"
+    internal const val RESOLV_CONF_PATH = RuntimePaths.RESOLV_CONF_PATH /* alias */
 
     /**
      * Configuration directory of the glibc runtime. libc reads `resolv.conf`, `hosts` and
      * `nsswitch.conf` from here (via the `<dataDir>/glibc` alias), which is where the resolver
      * configuration has to be written.
      */
-    const val GLIBC_ETC_DIR = "$PREFIX/glibc/etc"
+    internal const val GLIBC_ETC_DIR = RuntimePaths.GLIBC_ETC_DIR /* alias */
 
     /*
      * `.glibc-relocated` and the 8 MB relocation limit live in GlibcRuntime, together with the
@@ -249,7 +249,7 @@ object OpenCodeBootstrap {
      * the package marker and the package directories are unchanged, the next start only runs the
      * cheap pass instead of scanning bin/, lib/ and the node tree again.
      */
-    private const val MAINTENANCE_STAMP_PATH = "$OC_HOME/.maintenance"
+    internal const val MAINTENANCE_STAMP_PATH = RuntimePaths.MAINTENANCE_STAMP_PATH /* alias */
 
     /** Bumped when the maintenance stamp has to be invalidated for a new app build. */
     private const val MAINTENANCE_VERSION = 1
@@ -260,26 +260,26 @@ object OpenCodeBootstrap {
      * at `/data/data/com.termux/files/usr/etc/tls/openssl.cnf`, which belongs to the Termux app
      * and is unreadable here, so the variable has to be exported explicitly.
      */
-    const val OPENSSL_CONF_PATH = "$PREFIX/etc/tls/openssl.cnf"
+    internal const val OPENSSL_CONF_PATH = RuntimePaths.OPENSSL_CONF_PATH /* alias */
 
     /**
      * Provider modules of OpenSSL 3 (`legacy.so`, …). Like the configuration file, the compiled
      * default points into the Termux app, so a program that loads a provider other than the
      * built-in default one would fail with "module not found".
      */
-    const val OPENSSL_MODULES_PATH = "$PREFIX/lib/ossl-modules"
+    internal const val OPENSSL_MODULES_PATH = RuntimePaths.OPENSSL_MODULES_PATH /* alias */
 
     /** Engines of OpenSSL 3 (`capi.so`, …), also looked up in the unreadable Termux prefix. */
-    const val OPENSSL_ENGINES_PATH = "$PREFIX/lib/engines-3"
+    internal const val OPENSSL_ENGINES_PATH = RuntimePaths.OPENSSL_ENGINES_PATH /* alias */
 
     /**
      * CA bundle that every TLS stack of the runtime uses. It is seeded from the APK when the
      * `ca-certificates` package is missing or left a truncated file behind, see [ensureCaBundle].
      */
-    const val CA_BUNDLE_PATH = "$PREFIX/etc/tls/cert.pem"
+    internal const val CA_BUNDLE_PATH = RuntimePaths.CA_BUNDLE_PATH /* alias */
 
     /** Mozilla CA bundle shipped in the APK, the asset that seeds [CA_BUNDLE_PATH]. */
-    internal const val CA_BUNDLE_ASSET = "net/mozilla-ca-bundle.pem"
+    internal const val CA_BUNDLE_ASSET = RuntimePaths.CA_BUNDLE_ASSET /* alias */
 
     /**
      * SHA-256 of [CA_BUNDLE_ASSET]. The asset is verified before it is materialized, so a broken
@@ -322,10 +322,10 @@ object OpenCodeBootstrap {
     private const val MAX_DETAIL_CHARS = 900
 
     /** Prefix that the Termux packages are built for, it has the same length as [DATA_DIR]. */
-    internal const val PREFIX_TERMUX = "/data/data/com.termux/files/usr"
+    internal const val PREFIX_TERMUX = RuntimePaths.PREFIX_TERMUX /* alias */
 
     /** Home directory that is baked into the Termux profile scripts. */
-    internal const val HOME_TERMUX = "/data/data/com.termux/files/home"
+    internal const val HOME_TERMUX = RuntimePaths.HOME_TERMUX /* alias */
 
     /**
      * Termux packages that are extracted into the app-private prefix before OpenCode is

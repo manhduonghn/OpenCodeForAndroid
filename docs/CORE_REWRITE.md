@@ -251,9 +251,32 @@ Một contract duy nhất cho 4 lớp:
 
 ### Đợt 5 — Dọn phần còn lại
 
-- `OpenCodeBootstrap` (3707 dòng) tách theo trách nhiệm: installer, relocation, repair, env.
-- `OpenCodeWebActivity` (2320 dòng) tách thành các controller nhỏ.
+- `OpenCodeBootstrap` tách theo trách nhiệm: installer, relocation, repair, env.
+- `OpenCodeWebActivity` tách thành các controller nhỏ.
 - Thống nhất storage/settings/preferences thành một schema có version.
+
+Trạng thái thực tế sau các commit `b630357`…`0787f62` (đối chiếu code, không chỉ docs):
+
+| Mục | Trạng thái | Bằng chứng |
+| --- | --- | --- |
+| Env/resolver/cert/profile ra khỏi bootstrap | ✅ | `OpenCodeEnvironment.kt` |
+| Relocation glibc | ✅ | `GlibcRuntime.kt` |
+| Native helper (loader/shim/pty/rg) | ✅ | `NativeRuntime.kt` |
+| Một preference store có version | ✅ | `AppPreferences.kt` (`SCHEMA_VERSION = 1`) |
+| Install-state có version | ✅ | `OpenCodeInstallState.kt` |
+| Path/const tách khỏi bootstrap | ✅ (đợt này) | `RuntimePaths.kt`; bootstrap giữ alias `internal const val X = RuntimePaths.X` |
+| Installer/repair/entrypoints/notification | 🟡 | vẫn trong `OpenCodeBootstrap` (~2.300 dòng) |
+| `OpenCodeWebActivity` controller | ❌ | vẫn ~2.313 dòng, chưa có commit nào |
+| JSON settings (repo/editor) có version | 🟡 | `OpenCodeSettings` còn JSON thô, chưa có `schemaVersion` |
+
+Đợt này đã sửa thêm một lỗi hồi quy do lần tách trước để lại: profile đăng nhập sinh ra
+`export OpenCodeBootstrap.HOME=…` (tên biến shell có dấu chấm), làm hỏng `$HOME`/`$PREFIX` của
+shell login. Đúng phải là `HOME`, `PREFIX`, `$PREFIX/...`; cùng lỗi được sửa trong đoạn sinh
+`oc-run` của `NativeRuntime`.
+
+Việc còn lại của Đợt 5 giữ nguyên thứ tự an toàn: `RuntimePaths` → tách installer/repair →
+tách activity controller → version hoá JSON settings. Mỗi bước giữ nguyên API công khai của
+`OpenCodeBootstrap` và chỉ di chuyển code, không đổi hành vi trong cùng commit.
 
 ---
 

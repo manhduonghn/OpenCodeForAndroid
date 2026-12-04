@@ -496,7 +496,7 @@ object RuntimeEnv {
             authUser = RuntimeContract.AUTH_USER,
             pairPath = RuntimeContract.PAIR_PATH,
             connectPath = RuntimeContract.CONNECT_PATH,
-            passwordRef = "sharedPreferences:server_password",
+            passwordRef = "store:opencode_store/server_password",
             env = env,
             apkStamp = inputs.apkStamp,
             packagesStamp = inputs.packagesStamp,

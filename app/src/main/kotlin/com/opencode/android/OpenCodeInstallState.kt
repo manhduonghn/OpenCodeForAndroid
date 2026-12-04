@@ -148,7 +148,7 @@ class OpenCodeInstallState {
         private const val MAX_STEPS = 60
 
         /** File the state is written to, it survives a restart of the app. */
-        const val STATE_FILE_PATH = OpenCodeBootstrap.OC_HOME + "/install-state.json"
+        const val STATE_FILE_PATH = RuntimePaths.OC_HOME + "/install-state.json"
 
         /** The state read from a JSON object, never null. */
         fun fromJson(json: JSONObject?): OpenCodeInstallState {

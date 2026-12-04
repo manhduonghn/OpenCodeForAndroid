@@ -232,7 +232,7 @@ object OpenCodeSettings {
         )
         return candidates.firstNotNullOfOrNull { path ->
             File(path).takeIf { it.isDirectory && it.canRead() }?.absolutePath
-        } ?: OpenCodeBootstrap.HOME
+        } ?: RuntimePaths.HOME
     }
 
     /** @return true when the server must be respawned because its cwd has to change. */

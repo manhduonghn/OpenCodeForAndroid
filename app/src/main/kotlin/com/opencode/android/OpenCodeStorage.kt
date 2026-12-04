@@ -73,7 +73,7 @@ object OpenCodeStorage {
     }
 
     /** The `~/storage` directory that OpenCode sees, next to the app HOME. */
-    fun storageHome(): File = File(OpenCodeBootstrap.HOME, "storage")
+    fun storageHome(): File = File(RuntimePaths.HOME, "storage")
 
     /**
      * Create `~/storage/shared` and `~/storage/sdcardN` links, exactly like `termux-setup-storage`
@@ -171,7 +171,7 @@ object OpenCodeStorage {
 
     /** Top level entries of the app HOME, without hidden files and the storage links. */
     fun homeEntries(): List<File> {
-        val home = File(OpenCodeBootstrap.HOME)
+        val home = File(RuntimePaths.HOME)
         val entries = home.listFiles() ?: return emptyList()
         return entries
             .filter { !it.name.startsWith(".") && it.name != "storage" }
@@ -181,7 +181,7 @@ object OpenCodeStorage {
     /** Delete a file or a directory only when it is inside the app HOME and not HOME itself. */
     fun deleteSafely(file: File): Boolean {
         val home = try {
-            File(OpenCodeBootstrap.HOME).canonicalFile
+            File(RuntimePaths.HOME).canonicalFile
         } catch (e: Exception) {
             return false
         }

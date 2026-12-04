@@ -27,20 +27,6 @@ internal object NativeRuntime {
 
     private const val LOG_TAG = "OpenCodeBootstrap"
 
-    private const val HOME = OpenCodeBootstrap.HOME
-    private const val PREFIX = OpenCodeBootstrap.PREFIX
-    private const val OC_HOME = OpenCodeBootstrap.OC_HOME
-    private const val DATA_DIR = OpenCodeBootstrap.DATA_DIR
-    private const val TMP_DIR = OpenCodeBootstrap.TMP_DIR
-    private const val GLIBC_LIBRARY_PATH = OpenCodeBootstrap.GLIBC_LIBRARY_PATH
-    private const val PATHMAP_PATH = OpenCodeBootstrap.PATHMAP_PATH
-    private const val GOPATCH_PATH = OpenCodeBootstrap.GOPATCH_PATH
-    private const val OCRUN_PATH = OpenCodeBootstrap.OCRUN_PATH
-    private const val NATIVE_TOOLS_MARKER_PATH = OpenCodeBootstrap.NATIVE_TOOLS_MARKER_PATH
-    private const val PTY_BIN_PATH = OpenCodeBootstrap.PTY_BIN_PATH
-    private const val PTY_SOCKET_DIR = OpenCodeBootstrap.PTY_SOCKET_DIR
-    private const val PTY_MARKER_PATH = OpenCodeBootstrap.PTY_MARKER_PATH
-    private const val RIPGREP_CACHE_PATH = OpenCodeBootstrap.RIPGREP_CACHE_PATH
     private const val PROCESS_POLL_INTERVAL_MS = OpenCodeBootstrap.PROCESS_POLL_INTERVAL_MS
     private const val MAX_OUTPUT_CHARS = OpenCodeBootstrap.MAX_OUTPUT_CHARS
 
@@ -113,7 +99,7 @@ internal object NativeRuntime {
     fun wrapExecutable(command: Array<String>): Array<String> {
         val executable = command.firstOrNull()?.takeIf { it.startsWith("/") } ?: return command
         val file = File(executable)
-        if (!file.isFile || !file.absolutePath.startsWith(DATA_DIR)) return command
+        if (!file.isFile || !file.absolutePath.startsWith(RuntimePaths.DATA_DIR)) return command
         val rest = command.drop(1)
         return when (inspectExecutable(file)) {
             ExecKind.BIONIC -> (listOf(SYSTEM_LINKER, executable) + rest).toTypedArray()
@@ -122,8 +108,8 @@ internal object NativeRuntime {
                 val args = ArrayList<String>()
                 args.add(loader)
                 args.add("--library-path")
-                args.add(GLIBC_LIBRARY_PATH)
-                val pathmap = File(PATHMAP_PATH)
+                args.add(RuntimePaths.GLIBC_LIBRARY_PATH)
+                val pathmap = File(RuntimePaths.PATHMAP_PATH)
                 if (pathmap.isFile) {
                     args.add("--preload")
                     args.add(pathmap.absolutePath)
@@ -243,7 +229,7 @@ internal object NativeRuntime {
      * patcher when this APK shipped one and starts the command unchanged otherwise.
      */
     private fun installOcRun(context: Context? = OpenCodeBootstrap.appContext) {
-        val file = File(OCRUN_PATH)
+        val file = File(RuntimePaths.OCRUN_PATH)
         // targetSdk 36 cannot exec a script that lives in app data. The APK ships a tiny
         // bionic PIE in nativeLibraryDir: it exports the shim and calls the static Go
         // patcher, both siblings in the same (executable) directory.
@@ -253,20 +239,20 @@ internal object NativeRuntime {
             if (file.canExecute()) return
         }
 
-        val gopatch = nativeGopatch(context) ?: "$PREFIX/libexec/oc-gopatch"
+        val gopatch = nativeGopatch(context) ?: "${RuntimePaths.PREFIX}/libexec/oc-gopatch"
         val script = buildString {
             append("#!/system/bin/sh\n")
             append("# Managed by the OpenCode for Android app.\n")
             append("# Start a downloaded program with the private prefix of this app.\n")
-            append("prefix=\"\${PREFIX:-").append(PREFIX).append("}\"\n")
+            append("prefix=\"\${PREFIX:-").append(RuntimePaths.PREFIX).append("}\"\n")
             append("helper=\"").append(gopatch).append("\"\n")
             append("if [ -x \"\$helper\" ]; then\n")
-            append("  OC_PREFIX=\"\$prefix\" OC_USER_HOME=\"\${OC_USER_HOME:-").append(HOME).append("}\"")
+            append("  OC_PREFIX=\"\$prefix\" OC_USER_HOME=\"\${OC_USER_HOME:-").append(RuntimePaths.HOME).append("}\"")
             append(" exec \"\$helper\" run -- \"\$@\"\n")
             append("fi\n")
             append("helper=\"\$prefix/libexec/oc-gopatch\"\n")
             append("if [ -x \"\$helper\" ]; then\n")
-            append("  OC_PREFIX=\"\$prefix\" OC_USER_HOME=\"\${OC_USER_HOME:-").append(HOME).append("}\"")
+            append("  OC_PREFIX=\"\$prefix\" OC_USER_HOME=\"\${OC_USER_HOME:-").append(RuntimePaths.HOME).append("}\"")
             append(" exec \"\$helper\" run -- \"\$@\"\n")
             append("fi\n")
             append("exec \"\$@\"\n")
@@ -277,7 +263,7 @@ internal object NativeRuntime {
         try {
             Os.chmod(file.absolutePath, OpenCodeFiles.MODE_700)
         } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not make $OCRUN_PATH executable", e)
+            Log.w(LOG_TAG, "Could not make ${RuntimePaths.OCRUN_PATH} executable", e)
         }
     }
 
@@ -333,13 +319,13 @@ internal object NativeRuntime {
             "x64" -> "x86_64"
             else -> return false
         }
-        val gopatch = File(GOPATCH_PATH)
-        val pathmap = File(PATHMAP_PATH)
+        val gopatch = File(RuntimePaths.GOPATCH_PATH)
+        val pathmap = File(RuntimePaths.PATHMAP_PATH)
         val nativeGopatch = nativeGopatch(context)
         val installed = (nativeGopatch != null || GlibcRuntime.isExecutable(gopatch)) && pathmap.isFile
         val stamp = "2 ${BuildConfig.VERSION_CODE} $abi ${apkStamp(context)}"
         val state = if (installed) "ok" else "absent"
-        val marker = File(NATIVE_TOOLS_MARKER_PATH)
+        val marker = File(RuntimePaths.NATIVE_TOOLS_MARKER_PATH)
         if (OpenCodeFiles.readTrimmed(marker) == "$stamp $state") return installed
 
         val assets = (context ?: OpenCodeBootstrap.appContext)?.assets
@@ -366,7 +352,7 @@ internal object NativeRuntime {
     /** The prepared terminal helper, without doing any work, or null when it is missing. */
     fun terminalRuntimePath(context: Context? = OpenCodeBootstrap.appContext): String? {
         nativePty(context)?.let { return it }
-        val binary = File(PTY_BIN_PATH)
+        val binary = File(RuntimePaths.PTY_BIN_PATH)
         return if (binary.isFile && binary.canExecute()) binary.absolutePath else null
     }
 
@@ -386,12 +372,12 @@ internal object NativeRuntime {
     private fun prepareTerminalRuntime(context: Context? = OpenCodeBootstrap.appContext): String? {
         // The daemon creates its unix socket below this directory and dies with EACCES when it is
         // missing. It cannot live in $PREFIX/tmp either: `pkg install` empties it.
-        val socketDir = File(PTY_SOCKET_DIR)
+        val socketDir = File(RuntimePaths.PTY_SOCKET_DIR)
         if (!socketDir.isDirectory && !socketDir.mkdirs()) {
             Log.w(LOG_TAG, "Could not create the terminal socket directory $socketDir")
         }
 
-        val target = File(PTY_BIN_PATH)
+        val target = File(RuntimePaths.PTY_BIN_PATH)
         val abi = when (arch()) {
             "arm64" -> "arm64-v8a"
             "x64" -> "x86_64"
@@ -403,14 +389,14 @@ internal object NativeRuntime {
         }
         val installed = terminalRuntimePath(context)
         val stamp = "3 ${BuildConfig.VERSION_CODE} $abi ${apkStamp(context)}"
-        if (installed != null && OpenCodeFiles.readTrimmed(File(PTY_MARKER_PATH)) == stamp) return installed
+        if (installed != null && OpenCodeFiles.readTrimmed(File(RuntimePaths.PTY_MARKER_PATH)) == stamp) return installed
 
         // The server spawns this daemon itself. A copy in nativeLibraryDir is executable even
         // with targetSdk 36; the daemon re-execs itself once with LD_PRELOAD=liboc_exec.so so
         // the shells it starts can run prefix programs through the W^X shim.
         val native = nativePty(context)
         if (native != null) {
-            OpenCodeFiles.writeTextQuietly(File(PTY_MARKER_PATH), "$stamp\n")
+            OpenCodeFiles.writeTextQuietly(File(RuntimePaths.PTY_MARKER_PATH), "$stamp\n")
             return native
         }
 
@@ -421,7 +407,7 @@ internal object NativeRuntime {
             return null
         }
 
-        val staged = File("$OC_HOME/bin/.opencode-pty.new")
+        val staged = File("${RuntimePaths.OC_HOME}/bin/.opencode-pty.new")
         OpenCodeFiles.deleteQuietly(staged)
         val started = SystemClock.uptimeMillis()
         try {
@@ -435,11 +421,11 @@ internal object NativeRuntime {
             if (!staged.renameTo(target)) {
                 OpenCodeFiles.deleteQuietly(target)
                 if (!staged.renameTo(target)) {
-                    Log.w(LOG_TAG, "Could not install $PTY_BIN_PATH")
+                    Log.w(LOG_TAG, "Could not install ${RuntimePaths.PTY_BIN_PATH}")
                     return null
                 }
             }
-            OpenCodeFiles.writeTextQuietly(File(PTY_MARKER_PATH), "$stamp\n")
+            OpenCodeFiles.writeTextQuietly(File(RuntimePaths.PTY_MARKER_PATH), "$stamp\n")
             Log.i(LOG_TAG, "Prepared the C opencode-pty helper in ${SystemClock.uptimeMillis() - started} ms")
             return target.absolutePath
         } catch (e: Exception) {
@@ -466,13 +452,13 @@ internal object NativeRuntime {
      * terminal.
      */
     fun ensureRipgrepRuntime(context: Context? = OpenCodeBootstrap.appContext) {
-        val binary = File("$PREFIX/bin/rg")
+        val binary = File("${RuntimePaths.PREFIX}/bin/rg")
         if (!GlibcRuntime.isExecutable(binary)) {
             Log.w(LOG_TAG, "Cannot prepare the ripgrep cache: $binary is not executable")
             return
         }
 
-        val target = File(RIPGREP_CACHE_PATH)
+        val target = File(RuntimePaths.RIPGREP_CACHE_PATH)
         // OpenCode (a glibc process) execs this cache entry itself; with targetSdk 36 a
         // script below app data is denied, so point it at the APK's executable wrapper.
         val native = nativeRipgrep(context)
@@ -484,7 +470,7 @@ internal object NativeRuntime {
             append("#!/system/bin/sh\n")
             append("# Generated by OpenCode for Android. OpenCode downloads a glibc ripgrep that\n")
             append("# Android cannot execute; use the bionic ripgrep of the app prefix instead.\n")
-            append("LD_LIBRARY_PATH=\"").append(PREFIX)
+            append("LD_LIBRARY_PATH=\"").append(RuntimePaths.PREFIX)
             append("/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"\n")
             append("export LD_LIBRARY_PATH\n")
             append("exec \"").append(binary.absolutePath).append("\" \"\$@\"\n")
@@ -514,17 +500,17 @@ internal object NativeRuntime {
      *
      * The environment comes from the same contract as the terminal, minus the loader variables:
      * these helpers are bionic (or carry their own wrapper), so they must not inherit the prefix's
-     * `LD_LIBRARY_PATH`. Only TMPDIR differs: helper staging stays below [TMP_DIR].
+     * `LD_LIBRARY_PATH`. Only TMPDIR differs: helper staging stays below [RuntimePaths.TMP_DIR].
      */
     private fun runCommand(cmd: List<String>, timeoutMs: Long): Pair<Int, String> {
         val output = StringBuilder()
         var process: Process? = null
         try {
             val builder = ProcessBuilder(*wrapExecutable(cmd.toTypedArray()))
-            builder.directory(File(HOME))
+            builder.directory(File(RuntimePaths.HOME))
             builder.redirectErrorStream(true)
             val commandEnv = RuntimeEnv.build(OpenCodeBootstrap.commandInputs()).bootstrapEnvironment(
-                mapOf("TMPDIR" to TMP_DIR),
+                mapOf("TMPDIR" to RuntimePaths.TMP_DIR),
             )
             builder.environment().apply {
                 clear()

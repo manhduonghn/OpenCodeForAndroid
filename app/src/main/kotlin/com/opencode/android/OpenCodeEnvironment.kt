@@ -25,7 +25,7 @@ internal object OpenCodeEnvironment {
     fun refreshResolvConf(context: Context?) {
         val content = buildResolvConf(context)
         if (content == null) return
-        for (path in listOf(OpenCodeBootstrap.RESOLV_CONF_PATH, "${OpenCodeBootstrap.GLIBC_ETC_DIR}/resolv.conf")) {
+        for (path in listOf(RuntimePaths.RESOLV_CONF_PATH, "${RuntimePaths.GLIBC_ETC_DIR}/resolv.conf")) {
             val file = File(path)
             if (file.parentFile?.isDirectory != true) continue
             if (OpenCodeFiles.readTextQuietly(file) == content) continue
@@ -40,8 +40,8 @@ internal object OpenCodeEnvironment {
     }
 
     private fun buildResolvConf(context: Context?): String? {
-        val prefixReady = File(OpenCodeBootstrap.RESOLV_CONF_PATH).parentFile?.isDirectory == true ||
-            File(OpenCodeBootstrap.GLIBC_ETC_DIR).isDirectory
+        val prefixReady = File(RuntimePaths.RESOLV_CONF_PATH).parentFile?.isDirectory == true ||
+            File(RuntimePaths.GLIBC_ETC_DIR).isDirectory
         if (!prefixReady) return null
         val servers = selectResolvServers(context)
         return buildString {
@@ -114,7 +114,7 @@ internal object OpenCodeEnvironment {
      * by the user is left untouched.
      */
     private fun writePackageEnvironment(context: Context?) {
-        val etc = File(OpenCodeBootstrap.PREFIX, "etc")
+        val etc = File(RuntimePaths.PREFIX, "etc")
         if (!etc.isDirectory && !etc.mkdirs()) {
             Log.w(OpenCodeBootstrap.LOG_TAG, "Could not create $etc")
             return
@@ -124,7 +124,7 @@ internal object OpenCodeEnvironment {
         ensureCaBundle(context)
         writeGitConfig()
         val contract = RuntimeEnv.build(runtimeInputs(context = context))
-        OpenCodeFiles.writeTextIfChanged(File(OpenCodeBootstrap.ENV_SCRIPT_PATH), RuntimeShellScript.render(contract))
+        OpenCodeFiles.writeTextIfChanged(File(RuntimePaths.ENV_SCRIPT_PATH), RuntimeShellScript.render(contract))
         ensureExecWrappers(contract)
         ensureGradleProperties()
         ensureLoginProfile()
@@ -134,7 +134,7 @@ internal object OpenCodeEnvironment {
     /**
      * Materialise the PATH wrappers without waiting for a shell to source the generated script.
      * Go programs spawn from the server process, which never sources a profile, and their raw
-     * execve() calls must already see `$OpenCodeBootstrap.PREFIX/libexec/oc-bin` populated.
+     * execve() calls must already see `$PREFIX/libexec/oc-bin` populated.
      */
     private fun ensureExecWrappers(contract: RuntimeContract) {
         val wrapper = contract.execWrapperBin?.let { File(it) }?.takeIf { it.isFile && it.canExecute() }
@@ -181,7 +181,7 @@ internal object OpenCodeEnvironment {
      *
      * AGP downloads its own `aapt2` from Maven, and that artifact is an x86_64 glibc executable
      * even on an ARM64 device. The Termux package installs a real AArch64 build as
-     * `$OpenCodeBootstrap.PREFIX/bin/aapt2`; the project property below is the supported way to select it without
+     * `$PREFIX/bin/aapt2`; the project property below is the supported way to select it without
      * patching every project. The property lives in the Gradle user home instead of a project so
      * it applies to any Android project the user builds in this sandbox.
      *
@@ -189,10 +189,10 @@ internal object OpenCodeEnvironment {
      * `aapt2` is not installed.
      */
     private fun ensureGradleProperties() {
-        val file = File(OpenCodeBootstrap.GRADLE_PROPERTIES_PATH)
+        val file = File(RuntimePaths.GRADLE_PROPERTIES_PATH)
         val current = OpenCodeFiles.readTextQuietly(file)
-        val hasBlock = current.contains(OpenCodeBootstrap.GRADLE_BLOCK_BEGIN)
-        val aapt2 = File(OpenCodeBootstrap.PREFIX, "bin/aapt2").takeIf { it.isFile && it.canExecute() }
+        val hasBlock = current.contains(RuntimePaths.GRADLE_BLOCK_BEGIN)
+        val aapt2 = File(RuntimePaths.PREFIX, "bin/aapt2").takeIf { it.isFile && it.canExecute() }
         // Nothing to add and no managed block to remove: leave a user file byte for byte alone.
         if (!hasBlock && aapt2 == null) return
 
@@ -204,10 +204,10 @@ internal object OpenCodeEnvironment {
         }
         val block = if (aapt2 != null && !hasUserValue) {
             buildString {
-                append(OpenCodeBootstrap.GRADLE_BLOCK_BEGIN).append('\n')
+                append(RuntimePaths.GRADLE_BLOCK_BEGIN).append('\n')
                 append("# The Maven artifact is x86_64 and cannot run on this device.\n")
                 append("android.aapt2FromMavenOverride=").append(aapt2.absolutePath).append('\n')
-                append(OpenCodeBootstrap.GRADLE_BLOCK_END).append('\n')
+                append(RuntimePaths.GRADLE_BLOCK_END).append('\n')
             }
         } else {
             null
@@ -227,11 +227,11 @@ internal object OpenCodeEnvironment {
 
     /** Remove the block between the Gradle markers, leaving the rest of the file untouched. */
     private fun stripManagedBlock(text: String): String {
-        val start = text.indexOf(OpenCodeBootstrap.GRADLE_BLOCK_BEGIN)
+        val start = text.indexOf(RuntimePaths.GRADLE_BLOCK_BEGIN)
         if (start < 0) return text
-        val end = text.indexOf(OpenCodeBootstrap.GRADLE_BLOCK_END, start)
+        val end = text.indexOf(RuntimePaths.GRADLE_BLOCK_END, start)
         if (end < 0) return text.substring(0, start)
-        return text.substring(0, start) + text.substring(end + OpenCodeBootstrap.GRADLE_BLOCK_END.length)
+        return text.substring(0, start) + text.substring(end + RuntimePaths.GRADLE_BLOCK_END.length)
     }
 
     /**
@@ -246,20 +246,20 @@ internal object OpenCodeEnvironment {
      * make writing it idempotent.
      */
     internal fun ensureCaBundle(context: Context?) {
-        val target = File(OpenCodeBootstrap.CA_BUNDLE_PATH)
+        val target = File(RuntimePaths.CA_BUNDLE_PATH)
         if (isUsableCaBundle(target)) return
 
         val assets = context?.assets ?: return
         val data = try {
-            assets.open(OpenCodeBootstrap.CA_BUNDLE_ASSET).use { it.readBytes() }
+            assets.open(RuntimePaths.CA_BUNDLE_ASSET).use { it.readBytes() }
         } catch (e: Exception) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read $OpenCodeBootstrap.CA_BUNDLE_ASSET from the APK", e)
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read ${CA_BUNDLE_ASSET} from the APK", e)
             return
         }
         val digest = try {
             toHex(MessageDigest.getInstance("SHA-256").digest(data))
         } catch (e: Exception) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not hash $OpenCodeBootstrap.CA_BUNDLE_ASSET", e)
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not hash ${CA_BUNDLE_ASSET}", e)
             return
         }
         if (digest != OpenCodeBootstrap.CA_BUNDLE_SHA256) {
@@ -333,14 +333,14 @@ internal object OpenCodeEnvironment {
      * clone as well as for a clone from the terminal.
      */
     private fun writeGitConfig() {
-        val cert = File(OpenCodeBootstrap.CA_BUNDLE_PATH)
+        val cert = File(RuntimePaths.CA_BUNDLE_PATH)
         if (!cert.isFile) return
         val text = buildString {
             append("# Managed by the OpenCode for Android app.\n")
             append("[http]\n")
             append("\tsslCAInfo = ").append(cert.absolutePath).append('\n')
         }
-        OpenCodeFiles.writeTextIfChanged(File(OpenCodeBootstrap.PREFIX, "etc/gitconfig"), text)
+        OpenCodeFiles.writeTextIfChanged(File(RuntimePaths.PREFIX, "etc/gitconfig"), text)
     }
 
     /** Newest `lib/jvm/java-<version>-openjdk` of the prefix, or null when no JDK is installed. */
@@ -364,35 +364,35 @@ internal object OpenCodeEnvironment {
         resolvePty: Boolean = true,
     ): RuntimeInputs = RuntimeInputs(
         abi = OpenCodeBootstrap.getOpenCodeArch().orEmpty(),
-        prefix = OpenCodeBootstrap.PREFIX,
-        home = OpenCodeBootstrap.HOME,
-        ocHome = OpenCodeBootstrap.OC_HOME,
+        prefix = RuntimePaths.PREFIX,
+        home = RuntimePaths.HOME,
+        ocHome = RuntimePaths.OC_HOME,
         port = port,
         binaryPath = installedBinary()?.absolutePath.orEmpty(),
         // The prefix loader is app_data_file and cannot be exec'd with targetSdk 36.
         // The relocated copy in OpenCodeBootstrap.nativeLibraryDir is apk_data_file and stays executable.
         loader = OpenCodeBootstrap.nativeGlibcLoader(context) ?: OpenCodeBootstrap.findGlibcLoader().orEmpty(),
-        preload = File(OpenCodeBootstrap.PATHMAP_PATH).takeIf { it.isFile }?.absolutePath,
-        glibcLibDir = OpenCodeBootstrap.GLIBC_LIB_DIR,
+        preload = File(RuntimePaths.PATHMAP_PATH).takeIf { it.isFile }?.absolutePath,
+        glibcLibDir = RuntimePaths.GLIBC_LIB_DIR,
         nativeLibraryDir = OpenCodeBootstrap.nativeLibraryDir(context).orEmpty(),
         execShim = OpenCodeBootstrap.execShim(context),
         execWrapperBin = OpenCodeBootstrap.nativeOcRun(context),
         ptyBin = if (resolvePty) OpenCodeBootstrap.ensureTerminalRuntime(context) else OpenCodeBootstrap.terminalRuntimePath(context),
-        ptySocketDir = OpenCodeBootstrap.PTY_SOCKET_DIR,
+        ptySocketDir = RuntimePaths.PTY_SOCKET_DIR,
         javaHome = javaHome(),
         javaToolOptions = javaToolOptions(),
-        gradleUserHome = OpenCodeBootstrap.GRADLE_USER_HOME,
-        androidUserHome = OpenCodeBootstrap.ANDROID_USER_HOME,
+        gradleUserHome = RuntimePaths.GRADLE_USER_HOME,
+        androidUserHome = RuntimePaths.ANDROID_USER_HOME,
         androidSdkHome = androidSdkHome(),
-        bashPath = File(OpenCodeBootstrap.PREFIX, "bin/bash").takeIf { it.isFile }?.absolutePath,
-        envScriptPath = OpenCodeBootstrap.ENV_SCRIPT_PATH,
-        caBundlePath = File(OpenCodeBootstrap.CA_BUNDLE_PATH).takeIf { it.isFile }?.absolutePath,
-        opensslConfPath = File(OpenCodeBootstrap.OPENSSL_CONF_PATH).takeIf { it.isFile }?.absolutePath,
-        opensslModulesPath = File(OpenCodeBootstrap.OPENSSL_MODULES_PATH).takeIf { it.isDirectory }?.absolutePath,
-        opensslEnginesPath = File(OpenCodeBootstrap.OPENSSL_ENGINES_PATH).takeIf { it.isDirectory }?.absolutePath,
-        gitExecPath = File(OpenCodeBootstrap.PREFIX, "libexec/git-core").takeIf { it.isDirectory }?.absolutePath,
-        gitTemplateDir = File(OpenCodeBootstrap.PREFIX, "share/git-core/templates").takeIf { it.isDirectory }?.absolutePath,
-        gitSystemConfigPath = File(OpenCodeBootstrap.PREFIX, "etc/gitconfig").takeIf { it.isFile }?.absolutePath,
+        bashPath = File(RuntimePaths.PREFIX, "bin/bash").takeIf { it.isFile }?.absolutePath,
+        envScriptPath = RuntimePaths.ENV_SCRIPT_PATH,
+        caBundlePath = File(RuntimePaths.CA_BUNDLE_PATH).takeIf { it.isFile }?.absolutePath,
+        opensslConfPath = File(RuntimePaths.OPENSSL_CONF_PATH).takeIf { it.isFile }?.absolutePath,
+        opensslModulesPath = File(RuntimePaths.OPENSSL_MODULES_PATH).takeIf { it.isDirectory }?.absolutePath,
+        opensslEnginesPath = File(RuntimePaths.OPENSSL_ENGINES_PATH).takeIf { it.isDirectory }?.absolutePath,
+        gitExecPath = File(RuntimePaths.PREFIX, "libexec/git-core").takeIf { it.isDirectory }?.absolutePath,
+        gitTemplateDir = File(RuntimePaths.PREFIX, "share/git-core/templates").takeIf { it.isDirectory }?.absolutePath,
+        gitSystemConfigPath = File(RuntimePaths.PREFIX, "etc/gitconfig").takeIf { it.isFile }?.absolutePath,
         apkStamp = apkStamp,
         packagesStamp = packagesStamp,
         nativeStamp = nativeStamp,
@@ -407,9 +407,9 @@ internal object OpenCodeEnvironment {
 
     /** The installed OpenCode binary, following the version symlink when one exists. */
     fun installedBinary(): File? {
-        val link = File(OpenCodeBootstrap.LINK_PATH)
+        val link = File(RuntimePaths.LINK_PATH)
         if (!link.exists()) {
-            return File(OpenCodeBootstrap.INSTALL_DIR).listFiles()
+            return File(RuntimePaths.INSTALL_DIR).listFiles()
                 ?.firstOrNull { it.isFile && it.name.startsWith("opencode-v") }
         }
         return OpenCodeBootstrap.resolveLink(link)
@@ -433,8 +433,8 @@ internal object OpenCodeEnvironment {
             ""
         }
         val defaults = listOf(
-            "-Duser.home=$OpenCodeBootstrap.HOME",
-            "-Djava.io.tmpdir=$OpenCodeBootstrap.PREFIX/tmp",
+            "-Duser.home=${RuntimePaths.HOME}",
+            "-Djava.io.tmpdir=${RuntimePaths.PREFIX}/tmp",
             "-Drobolectric.conscryptMode=OFF",
         )
         val missing = defaults.filterNot { option ->
@@ -458,10 +458,10 @@ internal object OpenCodeEnvironment {
             }
         }
         for (relative in listOf("Android/Sdk", "android-sdk", "Android/sdk", "sdk")) {
-            candidates.add(File(OpenCodeBootstrap.HOME, relative))
+            candidates.add(File(RuntimePaths.HOME, relative))
         }
-        candidates.add(File(OpenCodeBootstrap.PREFIX, "opt/android-sdk"))
-        candidates.add(File(OpenCodeBootstrap.PREFIX, "share/android-sdk"))
+        candidates.add(File(RuntimePaths.PREFIX, "opt/android-sdk"))
+        candidates.add(File(RuntimePaths.PREFIX, "share/android-sdk"))
         return candidates.filter { isAndroidSdk(it) }
     }
 
@@ -478,7 +478,7 @@ internal object OpenCodeEnvironment {
      * Kept in sync with the symlink logic of [OpenCodePackages].
      */
     private fun jdkHome(): File? =
-        File(OpenCodeBootstrap.PREFIX, "lib/jvm").listFiles()
+        File(RuntimePaths.PREFIX, "lib/jvm").listFiles()
             ?.filter {
                 it.isDirectory &&
                     it.name.startsWith("java-") &&
@@ -491,24 +491,24 @@ internal object OpenCodeEnvironment {
 
     /** Write the managed login profile, unless the user replaced it with one of their own. */
     private fun ensureLoginProfile() {
-        val profile = File("$OpenCodeBootstrap.PREFIX/etc/profile")
+        val profile = File("${RuntimePaths.PREFIX}/etc/profile")
         val current = OpenCodeFiles.readTextQuietly(profile)
-        val foreign = current.contains(OpenCodeBootstrap.PREFIX_TERMUX) || current.contains(OpenCodeBootstrap.HOME_TERMUX)
+        val foreign = current.contains(RuntimePaths.PREFIX_TERMUX) || current.contains(RuntimePaths.HOME_TERMUX)
         val ours = current.contains("Managed by the OpenCode for Android app.")
         // A profile without our marker and without Termux paths belongs to the user.
         if (profile.isFile && !foreign && !ours) return
 
         val content = buildString {
             append(OpenCodeBootstrap.PROFILE_MARKER).append('\n')
-            append("export OpenCodeBootstrap.HOME=\"\${OpenCodeBootstrap.HOME:-").append(OpenCodeBootstrap.HOME).append("}\"\n")
-            append("export OpenCodeBootstrap.PREFIX=\"\${OpenCodeBootstrap.PREFIX:-").append(OpenCodeBootstrap.PREFIX).append("}\"\n")
-            append("export SHELL=\"\${SHELL:-\$OpenCodeBootstrap.PREFIX/bin/bash}\"\n")
-            append("export PATH=\"\$OpenCodeBootstrap.PREFIX/bin:/system/bin\"\n")
-            append("export TMPDIR=\"\${TMPDIR:-\$OpenCodeBootstrap.PREFIX/tmp}\"\n")
+            append("export HOME=\"\${HOME:-").append(RuntimePaths.HOME).append("}\"\n")
+            append("export PREFIX=\"\${PREFIX:-").append(RuntimePaths.PREFIX).append("}\"\n")
+            append("export SHELL=\"\${SHELL:-\$PREFIX/bin/bash}\"\n")
+            append("export PATH=\"\$PREFIX/bin:/system/bin\"\n")
+            append("export TMPDIR=\"\${TMPDIR:-\$PREFIX/tmp}\"\n")
             append("export TERM=\"\${TERM:-xterm-256color}\"\n")
             append("export LANG=\"\${LANG:-C.UTF-8}\"\n")
-            append("if [ -r \"\$OpenCodeBootstrap.PREFIX/etc/opencode-env.sh\" ]; then . \"\$OpenCodeBootstrap.PREFIX/etc/opencode-env.sh\"; fi\n")
-            append("if [ -r \"\$OpenCodeBootstrap.HOME/.bashrc\" ]; then . \"\$OpenCodeBootstrap.HOME/.bashrc\"; fi\n")
+            append("if [ -r \"\$PREFIX/etc/opencode-env.sh\" ]; then . \"\$PREFIX/etc/opencode-env.sh\"; fi\n")
+            append("if [ -r \"\$HOME/.bashrc\" ]; then . \"\$HOME/.bashrc\"; fi\n")
         }
         if (content != current) OpenCodeFiles.writeTextQuietly(profile, content)
     }
@@ -519,7 +519,7 @@ internal object OpenCodeEnvironment {
      * above it is kept.
      */
     private fun hookBashrc() {
-        val bashrc = File("$OpenCodeBootstrap.PREFIX/etc/bash.bashrc")
+        val bashrc = File("${RuntimePaths.PREFIX}/etc/bash.bashrc")
         if (!bashrc.isFile) return
 
         val current = OpenCodeFiles.readTextQuietly(bashrc)
@@ -534,8 +534,8 @@ internal object OpenCodeEnvironment {
             append(base)
             if (isNotEmpty()) append("\n\n")
             append(OpenCodeBootstrap.BASHRC_BLOCK_BEGIN).append('\n')
-            append("if [ -r \"").append(OpenCodeBootstrap.ENV_SCRIPT_PATH).append("\" ]; then\n")
-            append("  . \"").append(OpenCodeBootstrap.ENV_SCRIPT_PATH).append("\"\n")
+            append("if [ -r \"").append(RuntimePaths.ENV_SCRIPT_PATH).append("\" ]; then\n")
+            append("  . \"").append(RuntimePaths.ENV_SCRIPT_PATH).append("\"\n")
             append("fi\n")
             append(OpenCodeBootstrap.BASHRC_BLOCK_END).append('\n')
         }

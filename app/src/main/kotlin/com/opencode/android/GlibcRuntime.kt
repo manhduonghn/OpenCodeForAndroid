@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets
  * Termux prefix.
  *
  * The Termux packages contain `/data/data/com.termux/files/usr/...` in their rodata. The app
- * replaces that string with [OpenCodeBootstrap.DATA_DIR], which has exactly the same length, so no
+ * replaces that string with [RuntimePaths.DATA_DIR], which has exactly the same length, so no
  * ELF offset moves. Relocating only the loader is not enough: libc.so.6 keeps the resolver paths
  * (`.../glibc/etc/resolv.conf`, `.../glibc/lib/gconv/...`) compiled in, and those files belong to
  * the Termux app and are unreadable here.
@@ -28,7 +28,7 @@ internal object GlibcRuntime {
         "cache", "code_cache", "databases", "files", "no_backup", "shared_prefs",
     )
 
-    private const val RELOCATED_MARKER = OpenCodeBootstrap.OC_HOME + "/.glibc-relocated"
+    private const val RELOCATED_MARKER = RuntimePaths.OC_HOME + "/.glibc-relocated"
 
     /** Files larger than this are static archives or development objects, never mapped. */
     private const val MAX_RELOCATED_FILE_SIZE = 8L * 1024 * 1024
@@ -38,7 +38,7 @@ internal object GlibcRuntime {
     private var patchGeneration = 0
 
     fun findLoader(): String? {
-        val files = File(OpenCodeBootstrap.GLIBC_LIB_DIR).listFiles() ?: return null
+        val files = File(RuntimePaths.GLIBC_LIB_DIR).listFiles() ?: return null
         for (file in files) {
             val name = file.name
             if (name.startsWith("ld-linux") && name.contains(".so.") && file.canExecute()) {
@@ -67,23 +67,23 @@ internal object GlibcRuntime {
     /**
      * Create the same-length aliases the relocated binaries look for. The directory part of every
      * compiled-in path lands at the sandbox root: `…/files/usr/bin/bash` becomes
-     * `<dataDir>/bin/bash`. [OpenCodeBootstrap.DATA_DIR] is exactly as long as the Termux prefix,
+     * `<dataDir>/bin/bash`. [RuntimePaths.DATA_DIR] is exactly as long as the Termux prefix,
      * so a single alias for the prefix is impossible; every top level directory needs its own.
      */
     fun ensurePathAliases() {
-        val prefix = File(OpenCodeBootstrap.PREFIX)
+        val prefix = File(RuntimePaths.PREFIX)
         val dirs = prefix.listFiles()
         if (dirs == null) {
             // Keep the two aliases the loader needs even when the listing fails.
-            linkAlias(File(OpenCodeBootstrap.GLIBC_ALIAS_DIR), File(prefix, "glibc"))
-            linkAlias(File(OpenCodeBootstrap.ETC_ALIAS_DIR), File(prefix, "etc"))
+            linkAlias(File(RuntimePaths.GLIBC_ALIAS_DIR), File(prefix, "glibc"))
+            linkAlias(File(RuntimePaths.ETC_ALIAS_DIR), File(prefix, "etc"))
             return
         }
         for (dir in dirs) {
             if (!dir.isDirectory) continue
             val name = dir.name
             if (name in SANDBOX_RESERVED_ENTRIES || name.startsWith("app_")) continue
-            linkAlias(File(OpenCodeBootstrap.DATA_DIR, name), dir)
+            linkAlias(File(RuntimePaths.DATA_DIR, name), dir)
         }
     }
 
@@ -113,15 +113,15 @@ internal object GlibcRuntime {
      */
     private fun relocateLoader(loaderPath: String?): Boolean {
         if (loaderPath == null) return false
-        val oldPrefix = OpenCodeBootstrap.PREFIX_TERMUX.toByteArray(StandardCharsets.US_ASCII)
-        val newPrefix = OpenCodeBootstrap.DATA_DIR.toByteArray(StandardCharsets.US_ASCII)
+        val oldPrefix = RuntimePaths.PREFIX_TERMUX.toByteArray(StandardCharsets.US_ASCII)
+        val newPrefix = RuntimePaths.DATA_DIR.toByteArray(StandardCharsets.US_ASCII)
         if (newPrefix.size > oldPrefix.size) {
             // The build enforces equal lengths (see app/build.gradle.kts); a longer sandbox path
             // would have to move every offset of the binary, so it is refused instead.
             Log.e(
                 TAG,
-                "Cannot relocate the glibc loader: ${OpenCodeBootstrap.DATA_DIR} is longer than " +
-                    OpenCodeBootstrap.PREFIX_TERMUX,
+                "Cannot relocate the glibc loader: ${RuntimePaths.DATA_DIR} is longer than " +
+                    RuntimePaths.PREFIX_TERMUX,
             )
             return false
         }
@@ -149,7 +149,7 @@ internal object GlibcRuntime {
                 }
                 OpenCodeFiles.deleteQuietly(temp)
             }
-            Log.i(TAG, "Relocated $hits path(s) of the glibc loader to ${OpenCodeBootstrap.DATA_DIR}")
+            Log.i(TAG, "Relocated $hits path(s) of the glibc loader to ${RuntimePaths.DATA_DIR}")
             true
         } catch (e: Exception) {
             Log.w(TAG, "Could not relocate the glibc loader $loaderPath", e)
@@ -164,7 +164,7 @@ internal object GlibcRuntime {
      * @return true when the loader was relocated too, ie. the runtime is complete.
      */
     fun relocate(loaderPath: String?): Boolean {
-        val libDir = File(OpenCodeBootstrap.GLIBC_LIB_DIR)
+        val libDir = File(RuntimePaths.GLIBC_LIB_DIR)
         val libc = File(libDir, "libc.so.6")
         val marker = File(RELOCATED_MARKER)
 
@@ -180,7 +180,7 @@ internal object GlibcRuntime {
         // the loader and every object had been rewritten, so upgrade them in place instead of
         // scanning the whole glibc runtime again on the first start after an app update.
         if (current != null) {
-            val legacy = "${OpenCodeBootstrap.DATA_DIR}|${libc.length()}|${libc.lastModified()}|" +
+            val legacy = "${RuntimePaths.DATA_DIR}|${libc.length()}|${libc.lastModified()}|" +
                 libDir.lastModified()
             if (stored == legacy) {
                 OpenCodeFiles.writeTextQuietly(marker, current + "\n")
@@ -214,8 +214,8 @@ internal object GlibcRuntime {
                 }
                 val hits = patchFileStrings(
                     file,
-                    OpenCodeBootstrap.PREFIX_TERMUX,
-                    OpenCodeBootstrap.DATA_DIR,
+                    RuntimePaths.PREFIX_TERMUX,
+                    RuntimePaths.DATA_DIR,
                 )
                 if (hits > 0) {
                     patchedFiles++
@@ -226,7 +226,7 @@ internal object GlibcRuntime {
         Log.i(
             TAG,
             "Relocated $patchedPaths path(s) of $patchedFiles glibc runtime file(s) to " +
-                OpenCodeBootstrap.DATA_DIR,
+                RuntimePaths.DATA_DIR,
         )
         if (patchedFiles > 0) patchGeneration++
         // Stamped after the rewrite: replacing an object updates the time of the directory, and the
@@ -241,7 +241,7 @@ internal object GlibcRuntime {
      */
     private fun stamp(libc: File, libDir: File, loaderPath: String?): String {
         val loader = loaderPath?.let { File(it) }
-        return "${OpenCodeBootstrap.DATA_DIR}|${libc.length()}|${libc.lastModified()}|" +
+        return "${RuntimePaths.DATA_DIR}|${libc.length()}|${libc.lastModified()}|" +
             "${libDir.lastModified()}|${loader?.length() ?: 0}|${loader?.lastModified() ?: 0}"
     }
 
