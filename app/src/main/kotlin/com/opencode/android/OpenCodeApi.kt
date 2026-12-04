@@ -3,9 +3,6 @@ package com.opencode.android
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 /**
@@ -18,7 +15,6 @@ import java.util.concurrent.TimeUnit
 object OpenCodeApi {
 
     private const val TAG = "OpenCodeApi"
-    private const val UPDATE_URL = "https://opencode.ai/update/api/latest/cli/npm"
     private const val SESSION_PATH = "/api/session"
 
     data class Session(
@@ -87,32 +83,8 @@ object OpenCodeApi {
         ).code
     }
 
-    /** The latest OpenCode version published by the update endpoint, or null when offline. */
-    fun latestVersion(): String? {
-        val body = try {
-            val connection = URL(UPDATE_URL).openConnection() as HttpURLConnection
-            try {
-                connection.connectTimeout = 12000
-                connection.readTimeout = 12000
-                connection.requestMethod = "GET"
-                connection.useCaches = false
-                connection.setRequestProperty("Accept", "application/json")
-                connection.setRequestProperty("User-Agent", "OpenCodeForAndroid")
-                if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-                connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            } finally {
-                connection.disconnect()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not fetch the latest OpenCode version", e)
-            return null
-        }
-        return try {
-            JSONObject(body).optString("version", "").ifEmpty { null }
-        } catch (e: Exception) {
-            Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.getOrNull(1)
-        }
-    }
+    /** The latest OpenCode version published for this device, or null when offline. */
+    fun latestVersion(): String? = OpenCodeRelease.latestVersion()
 
     /** Human readable age of a session, used by the notification and the session list. */
     fun relativeAge(updated: Long): String {

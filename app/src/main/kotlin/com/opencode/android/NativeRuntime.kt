@@ -1,7 +1,6 @@
 package com.opencode.android
 
 import android.content.Context
-import android.os.Build
 import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
@@ -10,7 +9,6 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
-import java.util.Locale
 
 /**
  * The helpers that live in `nativeLibraryDir` and the process plumbing around them.
@@ -37,14 +35,7 @@ internal object NativeRuntime {
     private const val RIPGREP_VERIFY_TIMEOUT_MS = 10_000L
 
     /** @return the npm architecture of the OpenCode build for this device, or null. */
-    fun arch(): String? {
-        val abi = Build.SUPPORTED_ABIS.firstOrNull()?.lowercase(Locale.US) ?: return null
-        return when {
-            abi.startsWith("arm64") -> "arm64"
-            abi == "x86_64" || abi == "amd64" -> "x64"
-            else -> null
-        }
-    }
+    fun arch(): String? = OpenCodeRelease.arch()
 
     /* -------------------------------------------------------------- APK native libraries */
 

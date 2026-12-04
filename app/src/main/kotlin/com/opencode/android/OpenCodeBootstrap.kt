@@ -18,7 +18,6 @@ import android.util.Base64
 import android.util.Log
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
-import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.File
@@ -307,8 +306,6 @@ object OpenCodeBootstrap {
     internal const val BASHRC_BLOCK_BEGIN = "# >>> OpenCode for Android package environment >>>"
     internal const val BASHRC_BLOCK_END = "# <<< OpenCode for Android package environment <<<"
 
-    private const val USER_AGENT = "OpenCodeForAndroid"
-
     private const val HTTP_CONNECT_TIMEOUT_MS = 20_000L
     private const val HTTP_READ_TIMEOUT_MS = 60_000L
     private const val VERIFY_TIMEOUT_MS = 90_000L
@@ -349,18 +346,6 @@ object OpenCodeBootstrap {
             "grep", "sed", "gawk", "findutils", "diffutils", "ripgrep",
         )
 
-    /** Endpoint telling which OpenCode version is the latest one. */
-    private const val VERSION_API_URL = "https://opencode.ai/update/api/latest/cli/npm"
-
-    /** npm registry used as fallback for the version lookup and for the download. */
-    private const val NPM_REGISTRY_URL = "https://registry.npmjs.org"
-
-    /** The npm packages that carry the platform build, the 2.x line renamed the scope. */
-    private val PLATFORM_PACKAGE_PREFIXES = arrayOf(
-        "@opencode/cli-linux-", "@opencode-ai/cli-linux-",
-    )
-
-    private val VERSION_PATTERN = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]+)\"")
     private val VERSION_OUTPUT_PATTERN = Pattern.compile("(?s).*\\d+\\.\\d+.*")
 
     /** Notification channel used for the progress and the result of an installation. */
@@ -976,51 +961,9 @@ object OpenCodeBootstrap {
 
         /* -------------------------------------------------------------- download */
 
-        private fun fetchLatestVersion(): String {
-            // The npm platform package is authoritative: it is the archive that is downloaded, so
-            // its version always matches the tarball. The update API sometimes announces a version
-            // of a package that is not published for every platform yet.
-            getOpenCodeArch()?.let { arch ->
-                resolveNpmRelease(arch)?.let { return it.version }
-            }
-
-            extractVersion(httpGetString(VERSION_API_URL))?.let { return it }
-
-            throw InstallException("Could not determine the OpenCode version (check the network).")
-        }
-
-        private fun extractVersion(json: String?): String? {
-            if (json == null) return null
-            val matcher = VERSION_PATTERN.matcher(json)
-            return if (matcher.find()) matcher.group(1) else null
-        }
-
-        /**
-         * Ask the npm registry for the newest platform build. The package was renamed when the
-         * 2.x line was published, so both names are tried. The tarball URL is taken from the
-         * metadata instead of being assembled by hand, that way a rename or a different file
-         * layout cannot produce a 404.
-         */
-        private fun resolveNpmRelease(arch: String): NpmRelease? {
-            for (prefix in PLATFORM_PACKAGE_PREFIXES) {
-                val name = prefix + arch
-                try {
-                    val meta = httpGetString("$NPM_REGISTRY_URL/$name/latest") ?: continue
-                    val json = JSONObject(meta)
-                    val dist = json.optJSONObject("dist") ?: continue
-                    val release = NpmRelease().apply {
-                        this.name = name
-                        version = json.optString("version", "")
-                        tarball = dist.optString("tarball", "")
-                        integrity = dist.optString("integrity", "")
-                    }
-                    if (release.version.isNotEmpty() && release.tarball.isNotEmpty()) return release
-                } catch (e: Exception) {
-                    Log.w(LOG_TAG, "Could not read the npm metadata of $name: ${e.message}")
-                }
-            }
-            return null
-        }
+        private fun fetchLatestVersion(): String =
+            OpenCodeRelease.latestVersion()
+                ?: throw InstallException("Could not determine the OpenCode version (check the network).")
 
         private fun downloadTarball(arch: String, version: String): File {
             val tmpDir = File(TMP_DIR)
@@ -1028,7 +971,7 @@ object OpenCodeBootstrap {
                 throw InstallException("Could not create the temporary directory $TMP_DIR")
             }
 
-            val release = resolveNpmRelease(arch)
+            val release = OpenCodeRelease.resolve(arch)
             var primaryError: String? = null
             if (release != null) {
                 val target = File(tmpDir, "cli-linux-$arch-${release.version}.tgz")
@@ -1051,12 +994,12 @@ object OpenCodeBootstrap {
             // Last resort: build the URLs from the version of the update API.
             val fileName = "cli-linux-$arch-$version.tgz"
             var lastError: IOException? = null
-            for (prefix in PLATFORM_PACKAGE_PREFIXES) {
+            for (prefix in OpenCodeRelease.PACKAGE_PREFIXES) {
                 // Never download the same file twice: the metadata already pointed at this
                 // package and it failed (eg. wrong checksum or an interrupted transfer).
                 if (release != null && release.name == prefix + arch) continue
 
-                val url = "$NPM_REGISTRY_URL/$prefix$arch/-/$fileName"
+                val url = "${OpenCodeRelease.NPM_REGISTRY_URL}/$prefix$arch/-/$fileName"
                 // One file per package, so a partial file of one mirror can never be resumed
                 // with the content of another one.
                 val target = File(tmpDir, prefix.replace(Regex("[^A-Za-z0-9_.-]"), "_") + fileName)
@@ -1228,7 +1171,7 @@ object OpenCodeBootstrap {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = HTTP_CONNECT_TIMEOUT_MS.toInt()
                 connection.readTimeout = HTTP_READ_TIMEOUT_MS.toInt()
-                connection.setRequestProperty("User-Agent", USER_AGENT)
+                connection.setRequestProperty("User-Agent", OpenCodeRelease.USER_AGENT)
                 connection.setRequestProperty("Accept", "*/*")
                 if (rangeStart > 0) connection.setRequestProperty("Range", "bytes=$rangeStart-")
                 val code = connection.responseCode
@@ -1251,31 +1194,6 @@ object OpenCodeBootstrap {
                 return connection
             }
             throw IOException("Too many redirects for $url")
-        }
-
-        private fun httpGetString(url: String): String? {
-            val connection = try {
-                openConnection(url)
-            } catch (e: Exception) {
-                Log.w(LOG_TAG, "The request to $url failed: ${e.message}")
-                return null
-            }
-            return try {
-                val sb = StringBuilder()
-                connection.inputStream.bufferedReader().use { reader ->
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        sb.append(line)
-                        if (sb.length > 1024 * 1024) break
-                    }
-                }
-                sb.toString()
-            } catch (e: Exception) {
-                Log.w(LOG_TAG, "The request to $url failed: ${e.message}")
-                null
-            } finally {
-                connection.disconnect()
-            }
         }
 
         /* -------------------------------------------------------------- extraction & patching */
@@ -2116,27 +2034,12 @@ object OpenCodeBootstrap {
         val output: String = output ?: ""
     }
 
-    /** One published platform build of OpenCode, as described by the npm registry. */
-    private class NpmRelease {
-        var name: String = ""
-        var version: String = ""
-        var tarball: String = ""
-        var integrity: String = ""
-    }
-
     /* ======================================================================================
      * Helpers
      * ====================================================================================== */
 
     /** @return the npm architecture of the OpenCode build for this device, or null. */
-    fun getOpenCodeArch(): String? {
-        val abi = Build.SUPPORTED_ABIS.firstOrNull()?.lowercase(Locale.US) ?: return null
-        return when {
-            abi.startsWith("arm64") -> "arm64"
-            abi == "x86_64" || abi == "amd64" -> "x64"
-            else -> null
-        }
-    }
+    fun getOpenCodeArch(): String? = OpenCodeRelease.arch()
 
     /* -------------------------------------------------------------- APK/native runtime facade */
 
