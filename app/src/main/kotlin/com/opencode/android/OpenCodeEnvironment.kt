@@ -19,7 +19,89 @@ import java.security.SecureRandom
 internal object OpenCodeEnvironment {
 
     private const val TAG = OpenCodeBootstrap.LOG_TAG
+    fun refreshResolvConf(context: Context?) {
+        val content = buildResolvConf(context)
+        if (content == null) return
+        for (path in listOf(OpenCodeBootstrap.RESOLV_CONF_PATH, "${OpenCodeBootstrap.GLIBC_ETC_DIR}/resolv.conf")) {
+            val file = File(path)
+            if (file.parentFile?.isDirectory != true) continue
+            if (OpenCodeFiles.readTextQuietly(file) == content) continue
+            try {
+                OpenCodeFiles.writeTextAtomically(file.canonicalFile, content)
+            } catch (e: IOException) {
+                Log.w(TAG, "Could not write $path", e)
+            }
+        }
+        val nameservers = content.lineSequence().filter { it.startsWith("nameserver") }.joinToString()
+        Log.i(TAG, "Resolver configuration: $nameservers")
+    }
 
+    private fun buildResolvConf(context: Context?): String? {
+        val prefixReady = File(OpenCodeBootstrap.RESOLV_CONF_PATH).parentFile?.isDirectory == true ||
+            File(OpenCodeBootstrap.GLIBC_ETC_DIR).isDirectory
+        if (!prefixReady) return null
+        val servers = selectResolvServers(context)
+        return buildString {
+            servers.forEach { append("nameserver ").append(it).append('\n') }
+            append("options timeout:1 attempts:1\n")
+        }
+    }
+
+    private fun selectResolvServers(context: Context?): List<String> {
+        val network4 = ArrayList<String>()
+        val network6 = ArrayList<String>()
+        if (context != null) {
+            try {
+                val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val network = manager?.activeNetwork
+                val properties = if (network == null) null else manager.getLinkProperties(network)
+                properties?.dnsServers?.forEach { address ->
+                    if (address.isAnyLocalAddress || address.isLinkLocalAddress || address.isMulticastAddress) return@forEach
+                    val host = address.hostAddress?.substringBefore('%')
+                    if (host.isNullOrEmpty()) return@forEach
+                    val target = if (address is Inet6Address) network6 else network4
+                    if (host !in target) target.add(host)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not read the DNS servers of the active network", e)
+            }
+        }
+        val servers = ArrayList<String>()
+        network4.take(OpenCodeBootstrap.MAX_RESOLV_SERVERS).forEach { if (servers.size < OpenCodeBootstrap.MAX_RESOLV_SERVERS) servers.add(it) }
+        if (servers.size < OpenCodeBootstrap.MAX_RESOLV_SERVERS && network6.isNotEmpty() && hasGlobalIpv6Address()) {
+            network6.take(OpenCodeBootstrap.MAX_RESOLV_SERVERS - servers.size).forEach { servers.add(it) }
+        }
+        if (servers.isEmpty()) {
+            OpenCodeBootstrap.PUBLIC_DNS_SERVERS.forEach {
+                if (servers.size < OpenCodeBootstrap.MAX_RESOLV_SERVERS && it !in servers) servers.add(it)
+            }
+        }
+        return servers
+    }
+
+    private fun hasGlobalIpv6Address(): Boolean {
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return false
+            while (interfaces.hasMoreElements()) {
+                val nic = interfaces.nextElement()
+                if (!nic.isUp) continue
+                val addresses = nic.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val address = addresses.nextElement()
+                    if (address is Inet6Address && address.isGlobalIpv6Address()) return true
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not inspect the IPv6 addresses of this device", e)
+        }
+        return false
+    }
+
+    private fun Inet6Address.isGlobalIpv6Address(): Boolean =
+        !isAnyLocalAddress && !isLoopbackAddress && !isLinkLocalAddress && !isSiteLocalAddress &&
+            !isMulticastAddress
+
+    fun ensurePackageEnvironment(context: Context? = null) {
         writePackageEnvironment(context)
     }
 
@@ -160,7 +242,7 @@ internal object OpenCodeEnvironment {
      * differ; the SHA-256 of the asset is only used to validate what is about to be written and to
      * make writing it idempotent.
      */
-    private fun ensureCaBundle(context: Context?) {
+    internal fun ensureCaBundle(context: Context?) {
         val target = File(OpenCodeBootstrap.CA_BUNDLE_PATH)
         if (isUsableCaBundle(target)) return
 

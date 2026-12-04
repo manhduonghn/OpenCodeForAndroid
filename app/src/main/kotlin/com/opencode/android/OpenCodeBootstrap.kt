@@ -61,7 +61,7 @@ import java.util.regex.Pattern
  */
 object OpenCodeBootstrap {
 
-    private const val LOG_TAG = "OpenCodeBootstrap"
+    internal const val LOG_TAG = "OpenCodeBootstrap"
 
     /* ------------------------------------------------------------------ public API */
 
@@ -716,7 +716,7 @@ object OpenCodeBootstrap {
 
     fun androidSdkHome(): File? = OpenCodeEnvironment.androidSdkHome()
 
-    private class Installer(context: Context?, private val forceUpdate: Boolean) {
+    internal class Installer(context: Context?, private val forceUpdate: Boolean) {
 
         private val context: Context? = context?.applicationContext
         // The paths and OS hints are the same contract values the terminal and the server use.
@@ -1488,7 +1488,7 @@ object OpenCodeBootstrap {
             // The profile and the bashrc are plain text files from the bash package, they are not
             // touched by the ELF rewrite and still point at the real Termux app.
             rewriteTextPaths(File("$PREFIX/etc/bash.bashrc"))
-            writePackageEnvironment(context)
+            OpenCodeEnvironment.ensurePackageEnvironment(context)
         }
 
         /** Rewrite the com.termux paths of a text file to this app's prefix and home. */
@@ -1802,7 +1802,7 @@ object OpenCodeBootstrap {
             }
             // The trust store has to exist before the first download (the version lookup and the
             // OpenCode tarball use the platform TLS stack, but git/gh/curl do not).
-            ensureCaBundle(context)
+            OpenCodeEnvironment.ensureCaBundle(context)
             try {
                 Os.chmod(File(PREFIX, "tmp").absolutePath, OpenCodeFiles.MODE_700)
             } catch (e: Exception) {
