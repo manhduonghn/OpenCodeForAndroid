@@ -253,13 +253,13 @@ internal object OpenCodeEnvironment {
         val data = try {
             assets.open(RuntimePaths.CA_BUNDLE_ASSET).use { it.readBytes() }
         } catch (e: Exception) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read ${CA_BUNDLE_ASSET} from the APK", e)
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read ${RuntimePaths.CA_BUNDLE_ASSET} from the APK", e)
             return
         }
         val digest = try {
             toHex(MessageDigest.getInstance("SHA-256").digest(data))
         } catch (e: Exception) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not hash ${CA_BUNDLE_ASSET}", e)
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not hash ${RuntimePaths.CA_BUNDLE_ASSET}", e)
             return
         }
         if (digest != OpenCodeBootstrap.CA_BUNDLE_SHA256) {
