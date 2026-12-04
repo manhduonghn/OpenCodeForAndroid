@@ -208,14 +208,14 @@ object OpenCodeBootstrap {
     const val GRADLE_USER_HOME = "$HOME/.gradle"
 
     /** Managed file below [GRADLE_USER_HOME] that points AGP at the native `aapt2`. */
-    private const val GRADLE_PROPERTIES_PATH = "$GRADLE_USER_HOME/gradle.properties"
+    internal const val GRADLE_PROPERTIES_PATH = "$GRADLE_USER_HOME/gradle.properties"
 
     /** Android user home used by the SDK command-line tools (`sdkmanager`, `avdmanager`). */
     const val ANDROID_USER_HOME = "$HOME/.android"
 
     /** Markers of the block that the app manages in [GRADLE_PROPERTIES_PATH]. */
-    private const val GRADLE_BLOCK_BEGIN = "# >>> OpenCode for Android Android SDK >>>"
-    private const val GRADLE_BLOCK_END = "# <<< OpenCode for Android Android SDK <<<"
+    internal const val GRADLE_BLOCK_BEGIN = "# >>> OpenCode for Android Android SDK >>>"
+    internal const val GRADLE_BLOCK_END = "# <<< OpenCode for Android Android SDK <<<"
 
     /**
      * HTTP Basic user name the `opencode serve` of the 2.x line expects. Kept as an alias of the
@@ -279,17 +279,17 @@ object OpenCodeBootstrap {
     const val CA_BUNDLE_PATH = "$PREFIX/etc/tls/cert.pem"
 
     /** Mozilla CA bundle shipped in the APK, the asset that seeds [CA_BUNDLE_PATH]. */
-    private const val CA_BUNDLE_ASSET = "net/mozilla-ca-bundle.pem"
+    internal const val CA_BUNDLE_ASSET = "net/mozilla-ca-bundle.pem"
 
     /**
      * SHA-256 of [CA_BUNDLE_ASSET]. The asset is verified before it is materialized, so a broken
      * APK cannot silently install a corrupt trust store.
      */
-    private const val CA_BUNDLE_SHA256 =
+    internal const val CA_BUNDLE_SHA256 =
         "796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe"
 
     /** A real bundle is ~200 KB; anything below this is the truncated file seen after a crash. */
-    private const val MIN_CA_BUNDLE_SIZE = 1024L
+    internal const val MIN_CA_BUNDLE_SIZE = 1024L
 
     /* ------------------------------------------------------------------ constants */
 
@@ -300,12 +300,12 @@ object OpenCodeBootstrap {
     private const val LAUNCHER_VERSION = 1
 
     /** First line of the profile this app writes, a profile without it is left alone. */
-    private const val PROFILE_MARKER =
+    internal const val PROFILE_MARKER =
         "# Managed by the OpenCode for Android app. opencode-profile-version: 2"
 
     /** Markers of the block that hooks the package environment into etc/bash.bashrc. */
-    private const val BASHRC_BLOCK_BEGIN = "# >>> OpenCode for Android package environment >>>"
-    private const val BASHRC_BLOCK_END = "# <<< OpenCode for Android package environment <<<"
+    internal const val BASHRC_BLOCK_BEGIN = "# >>> OpenCode for Android package environment >>>"
+    internal const val BASHRC_BLOCK_END = "# <<< OpenCode for Android package environment <<<"
 
     private const val USER_AGENT = "OpenCodeForAndroid"
 
@@ -372,25 +372,25 @@ object OpenCodeBootstrap {
     /** Id of the notification used for the progress and the result of an installation. */
     const val NOTIFICATION_ID = 1338
 
-    private val sLock = Any()
+    internal val sLock = Any()
 
     /** The installer that is currently running, null when nothing is being installed. */
-    private var sInstaller: Installer? = null
+    internal var sInstaller: OpenCodeInstaller? = null
 
     /** True while the silent maintenance of the runtime runs in the background. */
-    private var sMaintenanceRunning = false
+    internal var sMaintenanceRunning = false
 
     /** An update request that arrived while maintenance held the runtime. */
-    private var sUpdatePending = false
+    internal var sUpdatePending = false
 
     /** The listeners that want to know about the progress of the installation. */
-    private val sListeners = CopyOnWriteArrayList<InstallListener>()
+    internal val sListeners = CopyOnWriteArrayList<InstallListener>()
 
     /** The callbacks that are waiting for the installation to finish. */
-    private val sInstallWaiters = ArrayList<() -> Unit>()
+    internal val sInstallWaiters = ArrayList<() -> Unit>()
 
     /** The state of the installation, it is mirrored on the disk. */
-    private var sState = OpenCodeInstallState()
+    internal var sState = OpenCodeInstallState()
 
     /** Cached server password, see [getServerPassword]. */
     private var sServerPassword: String? = null
@@ -399,7 +399,7 @@ object OpenCodeBootstrap {
     @Volatile internal var appContext: Context? = null
 
     /** The handler of the UI thread, used to notify the listeners. */
-    private val sMainHandler = Handler(Looper.getMainLooper())
+    internal val sMainHandler = Handler(Looper.getMainLooper())
 
     /* ------------------------------------------------------------------ public API */
 
@@ -602,147 +602,8 @@ object OpenCodeBootstrap {
      * the connection works. IPv4 servers are therefore written first, and an IPv6 server is only
      * kept when this device actually has a global IPv6 address to reach it.
      */
-    fun refreshResolvConf(context: Context?) {
-        val content = buildResolvConf(context)
-        if (content == null) {
-            // The prefix is not unpacked yet, there is nothing to configure.
-            return
-        }
+    fun refreshResolvConf(context: Context?) = OpenCodeEnvironment.refreshResolvConf(context)
 
-        // resolv.conf of the prefix and the one the glibc libraries read. In the Termux packages
-        // the second path is a symlink to the first one, writing both also repairs a missing link.
-        for (path in listOf(RESOLV_CONF_PATH, "$GLIBC_ETC_DIR/resolv.conf")) {
-            val file = File(path)
-            if (file.parentFile?.isDirectory != true) continue
-            // A default-network callback fires on every handover, including ones that keep the
-            // same resolvers. Rewriting the file would wake the server for nothing.
-            if (readTextFileQuietly(file) == content) continue
-            try {
-                // The glibc copy is usually a symlink to the prefix copy; write the real target so
-                // the link itself survives the atomic rename.
-                OpenCodeFiles.writeTextAtomically(file.canonicalFile, content)
-            } catch (e: IOException) {
-                Log.w(LOG_TAG, "Could not write $path", e)
-            }
-        }
-        val nameservers = content.lineSequence().filter { it.startsWith("nameserver") }.joinToString()
-        Log.i(LOG_TAG, "Resolver configuration: $nameservers")
-    }
-
-    /** Servers that resolve names on networks which report no resolver of their own. */
-    private val PUBLIC_DNS_SERVERS = listOf("1.1.1.1", "8.8.8.8")
-
-    /**
-     * glibc reads at most three nameservers (`MAXNS`); anything beyond the third line is ignored,
-     * so the list is capped here instead of writing lines that would never be used.
-     */
-    private const val MAX_RESOLV_SERVERS = 3
-
-    /**
-     * Build the content of `resolv.conf` for the current network, or null when the prefix itself is
-     * not unpacked yet.
-     */
-    private fun buildResolvConf(context: Context?): String? {
-        val prefixReady = File(RESOLV_CONF_PATH).parentFile?.isDirectory == true ||
-            File(GLIBC_ETC_DIR).isDirectory
-        if (!prefixReady) return null
-
-        val servers = selectResolvServers(context)
-        return buildString {
-            servers.forEach { append("nameserver ").append(it).append('\n') }
-            // One round of one second is enough for a resolver that answers, and it keeps a broken
-            // server from stalling every lookup for four seconds (timeout x attempts).
-            append("options timeout:1 attempts:1\n")
-        }
-    }
-
-    /**
-     * Pick the nameservers for `resolv.conf`: the IPv4 servers of the active network first, then
-     * an IPv6 server only when the device has a global IPv6 address.
-     *
-     * The network is authoritative. A resolver handed out by Wi-Fi, mobile data or a VPN can be
-     * split-horizon (captive portal, corporate or VPN-only names) or enforce the filtering of the
-     * provider; replacing it with a public resolver would bypass that. Public resolvers are
-     * therefore used only when the active network reports no resolver at all.
-     */
-    private fun selectResolvServers(context: Context?): List<String> {
-        val network4 = ArrayList<String>()
-        val network6 = ArrayList<String>()
-        if (context != null) {
-            try {
-                val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                val network: Network? = manager?.activeNetwork
-                val properties = if (network == null) null else manager.getLinkProperties(network)
-                properties?.dnsServers?.forEach { address: InetAddress ->
-                    if (address.isAnyLocalAddress || address.isLinkLocalAddress || address.isMulticastAddress) {
-                        return@forEach
-                    }
-                    val host = address.hostAddress?.substringBefore('%')
-                    if (host.isNullOrEmpty()) return@forEach
-                    val target = if (address is Inet6Address) network6 else network4
-                    if (host !in target) target.add(host)
-                }
-            } catch (e: Exception) {
-                Log.w(LOG_TAG, "Could not read the DNS servers of the active network", e)
-            }
-        }
-
-        val servers = ArrayList<String>()
-        // IPv4 first: it is reachable on every network and answers without waiting for an IPv6
-        // route that this device may not have.
-        network4.take(MAX_RESOLV_SERVERS).forEach { if (servers.size < MAX_RESOLV_SERVERS) servers.add(it) }
-        if (servers.size < MAX_RESOLV_SERVERS && network6.isNotEmpty() && hasGlobalIpv6Address()) {
-            network6.take(MAX_RESOLV_SERVERS - servers.size).forEach { servers.add(it) }
-        }
-        // Only a network without any resolver of its own gets the public fallback.
-        if (servers.isEmpty()) {
-            PUBLIC_DNS_SERVERS.forEach {
-                if (servers.size < MAX_RESOLV_SERVERS && it !in servers) servers.add(it)
-            }
-        }
-        return servers
-    }
-
-    /**
-     * Whether any interface of this device owns a global IPv6 address.
-     *
-     * Android happily reports the IPv6 resolver of the carrier on an IPv4-only connection (the
-     * router advertises it, the host route is missing). Writing that server first is what makes
-     * `getaddrinfo` wait for the unreachable address and eventually fail with `EAI_AGAIN`.
-     */
-    private fun hasGlobalIpv6Address(): Boolean {
-        try {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return false
-            while (interfaces.hasMoreElements()) {
-                val nic = interfaces.nextElement()
-                if (!nic.isUp) continue
-                val addresses = nic.inetAddresses
-                while (addresses.hasMoreElements()) {
-                    val address = addresses.nextElement()
-                    if (address is Inet6Address && address.isGlobalIpv6Address()) return true
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not inspect the IPv6 addresses of this device", e)
-        }
-        return false
-    }
-
-    /**
-     * A routable IPv6 address. `isSiteLocalAddress` also covers the deprecated `fec0::/10` range,
-     * which no carrier routes; `isLoopbackAddress` and `isLinkLocalAddress` cover the rest.
-     */
-    private fun Inet6Address.isGlobalIpv6Address(): Boolean =
-        !isAnyLocalAddress && !isLoopbackAddress && !isLinkLocalAddress && !isSiteLocalAddress &&
-            !isMulticastAddress
-
-    /**
-     * The password of the local OpenCode server.
-     *
-     * The 2.x server requires HTTP Basic authentication and otherwise prints a random password on
-     * every start. The app generates one on the first use and keeps it, so the WebView and the
-     * terminal always know it.
-     */
     fun getServerPassword(context: Context?): String = synchronized(sLock) {
         sServerPassword?.let { return it }
 
@@ -832,445 +693,28 @@ object OpenCodeBootstrap {
      * binaries link against `$PREFIX/lib` and the git build has its helper programs below the old
      * Termux prefix. Idempotent, safe to call at any time.
      */
-    fun ensurePackageEnvironment(context: Context? = null) {
-        writePackageEnvironment(context)
-    }
+    fun ensurePackageEnvironment(context: Context? = null) = OpenCodeEnvironment.ensurePackageEnvironment(context)
 
-    /**
-     * Write `etc/opencode-env.sh` and hook it into the shell startup files. The profile is only
-     * replaced when this app wrote it or when it still points at the Termux app; a profile edited
-     * by the user is left untouched.
-     */
-    private fun writePackageEnvironment(context: Context?) {
-        val etc = File(PREFIX, "etc")
-        if (!etc.isDirectory && !etc.mkdirs()) {
-            Log.w(LOG_TAG, "Could not create $etc")
-            return
-        }
-        // Seed the trust store and the git config first: the contract reads both files when it
-        // renders the environment script, so it must see the state the shells will run with.
-        ensureCaBundle(context)
-        writeGitConfig()
-        val contract = RuntimeEnv.build(runtimeInputs(context = context))
-        writeTextFileIfChanged(File(ENV_SCRIPT_PATH), RuntimeShellScript.render(contract))
-        ensureExecWrappers(contract)
-        ensureGradleProperties()
-        ensureLoginProfile()
-        hookBashrc()
-    }
+    fun javaHome(): String? = OpenCodeEnvironment.javaHome()
 
-    /**
-     * Materialise the PATH wrappers without waiting for a shell to source the generated script.
-     * Go programs spawn from the server process, which never sources a profile, and their raw
-     * execve() calls must already see `$PREFIX/libexec/oc-bin` populated.
-     */
-    private fun ensureExecWrappers(contract: RuntimeContract) {
-        val wrapper = contract.execWrapperBin?.let { File(it) }?.takeIf { it.isFile && it.canExecute() }
-            ?: return
-        val dir = File(contract.execWrapperDir)
-        if (!dir.isDirectory && !dir.mkdirs()) return
-        val bin = File(contract.prefix, "bin")
-        val executables = bin.listFiles()?.filter { it.isFile && it.canExecute() } ?: return
-        for (executable in executables) {
-            val name = executable.name
-            if (name == "oc-run" || name == "rg" || name.startsWith("liboc_")) continue
-            val link = File(dir, name)
-            if (Files.isSymbolicLink(link.toPath())) {
-                val target = try {
-                    Files.readSymbolicLink(link.toPath())
-                } catch (e: IOException) {
-                    null
-                }
-                if (target == wrapper.toPath()) continue
-                try {
-                    Files.deleteIfExists(link.toPath())
-                } catch (e: IOException) {
-                    continue
-                }
-            } else if (link.exists()) {
-                // A real file placed here by the user wins over the generated wrapper.
-                continue
-            }
-            try {
-                Files.createSymbolicLink(link.toPath(), wrapper.toPath())
-            } catch (e: IOException) {
-                Log.w(LOG_TAG, "Could not create exec wrapper $link: ${e.message}")
-            }
-        }
-        try {
-            File(dir, ".stamp").writeText("")
-        } catch (e: IOException) {
-            Log.w(LOG_TAG, "Could not stamp exec wrapper dir: ${e.message}")
-        }
-    }
-
-    /**
-     * Point the Android Gradle Plugin at the native `aapt2` of this prefix.
-     *
-     * AGP downloads its own `aapt2` from Maven, and that artifact is an x86_64 glibc executable
-     * even on an ARM64 device. The Termux package installs a real AArch64 build as
-     * `$PREFIX/bin/aapt2`; the project property below is the supported way to select it without
-     * patching every project. The property lives in the Gradle user home instead of a project so
-     * it applies to any Android project the user builds in this sandbox.
-     *
-     * A value that the user already wrote is left alone, and the block is removed again when
-     * `aapt2` is not installed.
-     */
-    private fun ensureGradleProperties() {
-        val file = File(GRADLE_PROPERTIES_PATH)
-        val current = readTextFileQuietly(file)
-        val hasBlock = current.contains(GRADLE_BLOCK_BEGIN)
-        val aapt2 = File(PREFIX, "bin/aapt2").takeIf { it.isFile && it.canExecute() }
-        // Nothing to add and no managed block to remove: leave a user file byte for byte alone.
-        if (!hasBlock && aapt2 == null) return
-
-        val base = stripManagedBlock(current).trimEnd()
-        val hasUserValue = base.lineSequence().any { line ->
-            val trimmed = line.trim()
-            !trimmed.startsWith("#") &&
-                trimmed.substringBefore('=').trim() == "android.aapt2FromMavenOverride"
-        }
-        val block = if (aapt2 != null && !hasUserValue) {
-            buildString {
-                append(GRADLE_BLOCK_BEGIN).append('\n')
-                append("# The Maven artifact is x86_64 and cannot run on this device.\n")
-                append("android.aapt2FromMavenOverride=").append(aapt2.absolutePath).append('\n')
-                append(GRADLE_BLOCK_END).append('\n')
-            }
-        } else {
-            null
-        }
-
-        val updated = buildString {
-            append(base)
-            if (block != null) {
-                if (isNotEmpty()) append("\n\n")
-                append(block)
-            } else if (isNotEmpty()) {
-                append('\n')
-            }
-        }
-        if (updated != current) writeTextFileQuietly(file, updated)
-    }
-
-    /** Remove the block between the Gradle markers, leaving the rest of the file untouched. */
-    private fun stripManagedBlock(text: String): String {
-        val start = text.indexOf(GRADLE_BLOCK_BEGIN)
-        if (start < 0) return text
-        val end = text.indexOf(GRADLE_BLOCK_END, start)
-        if (end < 0) return text.substring(0, start)
-        return text.substring(0, start) + text.substring(end + GRADLE_BLOCK_END.length)
-    }
-
-    /**
-     * Materialize the Mozilla bundle of the APK into `etc/tls/cert.pem` when the prefix has no
-     * usable bundle. This keeps every HTTPS request working on the first start, even when the
-     * `ca-certificates` package has not been downloaded yet or a crash left a truncated file
-     * behind.
-     *
-     * An existing bundle is kept when it is complete. The `ca-certificates` package ships a newer
-     * Mozilla snapshot than the APK, so its file must not be replaced just because the hashes
-     * differ; the SHA-256 of the asset is only used to validate what is about to be written and to
-     * make writing it idempotent.
-     */
-    private fun ensureCaBundle(context: Context?) {
-        val target = File(CA_BUNDLE_PATH)
-        if (isUsableCaBundle(target)) return
-
-        val assets = context?.assets ?: return
-        val data = try {
-            assets.open(CA_BUNDLE_ASSET).use { it.readBytes() }
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not read $CA_BUNDLE_ASSET from the APK", e)
-            return
-        }
-        val digest = try {
-            toHex(MessageDigest.getInstance("SHA-256").digest(data))
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not hash $CA_BUNDLE_ASSET", e)
-            return
-        }
-        if (digest != CA_BUNDLE_SHA256) {
-            Log.e(LOG_TAG, "The CA bundle asset does not match its SHA-256, ignoring it.")
-            return
-        }
-
-        val parent = target.parentFile ?: return
-        if (!parent.isDirectory && !parent.mkdirs()) {
-            Log.w(LOG_TAG, "Could not create the directory $parent")
-            return
-        }
-        var temp: File? = null
-        try {
-            val created = File.createTempFile("cert", ".pem", parent)
-            temp = created
-            FileOutputStream(created).use { output ->
-                output.write(data)
-                output.fd.sync()
-            }
-            try {
-                Os.chmod(created.absolutePath, OpenCodeFiles.MODE_644)
-            } catch (e: Exception) {
-                // The prefix is private to the app; the mode is not critical.
-            }
-            if (!created.renameTo(target)) {
-                // Some file systems refuse a rename over an existing file.
-                deleteQuietly(target)
-                if (!created.renameTo(target)) {
-                    throw IOException("Could not replace $target")
-                }
-            }
-            temp = null
-            Log.i(LOG_TAG, "Installed the CA bundle of the app at $target")
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not install the CA bundle", e)
-        } finally {
-            temp?.let { deleteQuietly(it) }
-        }
-    }
-
-    private fun toHex(bytes: ByteArray): String {
-        val hex = CharArray(bytes.size * 2)
-        val digits = "0123456789abcdef"
-        for (i in bytes.indices) {
-            val value = bytes[i].toInt() and 0xff
-            hex[i * 2] = digits[value ushr 4]
-            hex[i * 2 + 1] = digits[value and 0x0f]
-        }
-        return String(hex)
-    }
-
-    /** True when [file] is a complete PEM bundle, not a missing or truncated file. */
-    private fun isUsableCaBundle(file: File): Boolean {
-        if (!file.isFile || file.length() < MIN_CA_BUNDLE_SIZE) return false
-        return try {
-            val text = file.readText(StandardCharsets.US_ASCII)
-            text.contains("-----BEGIN CERTIFICATE-----") &&
-                text.contains("-----END CERTIFICATE-----")
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not read $file", e)
-            false
-        }
-    }
-
-    /**
-     * Write `etc/gitconfig` with the CA bundle of this prefix. Termux's libcurl was built with
-     * `/data/data/com.termux/files/usr/etc/tls/cert.pem` as its default CA file, a path that does
-     * not exist inside this app, and OpenSSL ignores `SSL_CERT_FILE` when curl passes that
-     * explicit file. `http.sslCAInfo` makes git hand our bundle to libcurl instead, for the app's
-     * clone as well as for a clone from the terminal.
-     */
-    private fun writeGitConfig() {
-        val cert = File(CA_BUNDLE_PATH)
-        if (!cert.isFile) return
-        val text = buildString {
-            append("# Managed by the OpenCode for Android app.\n")
-            append("[http]\n")
-            append("\tsslCAInfo = ").append(cert.absolutePath).append('\n')
-        }
-        writeTextFileIfChanged(File(PREFIX, "etc/gitconfig"), text)
-    }
-
-    /** Newest `lib/jvm/java-<version>-openjdk` of the prefix, or null when no JDK is installed. */
-    fun javaHome(): String? = jdkHome()?.absolutePath
-
-    /**
-     * The Android/filesystem half of [RuntimeInputs]. This is the only adapter that resolves the
-     * sandbox paths: the service builds the server contract from it and the generated shell script
-     * renders from the same result, so the two layers cannot drift apart.
-     */
     fun runtimeInputs(
         port: Int = RuntimeContract.DEFAULT_PORT,
         apkStamp: String = "",
         packagesStamp: String = "",
         nativeStamp: String = "",
         context: Context? = null,
-        /**
-         * False for commands that prepare the helper itself: calling [ensureTerminalRuntime] there
-         * would recurse into [runCommand]. The already installed path is enough for those inputs.
-         */
         resolvePty: Boolean = true,
-    ): RuntimeInputs = RuntimeInputs(
-        abi = getOpenCodeArch().orEmpty(),
-        prefix = PREFIX,
-        home = HOME,
-        ocHome = OC_HOME,
-        port = port,
-        binaryPath = installedBinary()?.absolutePath.orEmpty(),
-        // The prefix loader is app_data_file and cannot be exec'd with targetSdk 36.
-        // The relocated copy in nativeLibraryDir is apk_data_file and stays executable.
-        loader = nativeGlibcLoader(context) ?: findGlibcLoader().orEmpty(),
-        preload = File(PATHMAP_PATH).takeIf { it.isFile }?.absolutePath,
-        glibcLibDir = GLIBC_LIB_DIR,
-        nativeLibraryDir = nativeLibraryDir(context).orEmpty(),
-        execShim = execShim(context),
-        execWrapperBin = nativeOcRun(context),
-        ptyBin = if (resolvePty) ensureTerminalRuntime(context) else terminalRuntimePath(context),
-        ptySocketDir = PTY_SOCKET_DIR,
-        javaHome = javaHome(),
-        javaToolOptions = javaToolOptions(),
-        gradleUserHome = GRADLE_USER_HOME,
-        androidUserHome = ANDROID_USER_HOME,
-        androidSdkHome = androidSdkHome(),
-        bashPath = File(PREFIX, "bin/bash").takeIf { it.isFile }?.absolutePath,
-        envScriptPath = ENV_SCRIPT_PATH,
-        caBundlePath = File(CA_BUNDLE_PATH).takeIf { it.isFile }?.absolutePath,
-        opensslConfPath = File(OPENSSL_CONF_PATH).takeIf { it.isFile }?.absolutePath,
-        opensslModulesPath = File(OPENSSL_MODULES_PATH).takeIf { it.isDirectory }?.absolutePath,
-        opensslEnginesPath = File(OPENSSL_ENGINES_PATH).takeIf { it.isDirectory }?.absolutePath,
-        gitExecPath = File(PREFIX, "libexec/git-core").takeIf { it.isDirectory }?.absolutePath,
-        gitTemplateDir = File(PREFIX, "share/git-core/templates").takeIf { it.isDirectory }?.absolutePath,
-        gitSystemConfigPath = File(PREFIX, "etc/gitconfig").takeIf { it.isFile }?.absolutePath,
-        apkStamp = apkStamp,
-        packagesStamp = packagesStamp,
-        nativeStamp = nativeStamp,
-    )
+    ): RuntimeInputs = OpenCodeEnvironment.runtimeInputs(port, apkStamp, packagesStamp, nativeStamp, context, resolvePty)
 
-    /**
-     * Contract inputs for commands the JVM starts directly. They must not install the PTY helper:
-     * the helper installer itself calls [runCommand], so resolving it here would recurse forever.
-     */
-    internal fun commandInputs(context: Context? = null): RuntimeInputs =
-        runtimeInputs(context = context, resolvePty = false)
+    internal fun commandInputs(context: Context? = null): RuntimeInputs = OpenCodeEnvironment.commandInputs(context)
 
-    /** The installed OpenCode binary, following the version symlink when one exists. */
-    fun installedBinary(): File? {
-        val link = File(LINK_PATH)
-        if (!link.exists()) {
-            return File(INSTALL_DIR).listFiles()
-                ?.firstOrNull { it.isFile && it.name.startsWith("opencode-v") }
-        }
-        return resolveLink(link)
-    }
+    fun installedBinary(): File? = OpenCodeEnvironment.installedBinary()
 
-    /**
-     * Options that every JVM in this sandbox needs.
-     *
-     * The Termux JDK derives `user.home` from the compile time Termux home, so Gradle writes its
-     * metrics below `/data/data/com.termux`, which belongs to the other app, and Robolectric
-     * cannot create its download lock. `java.io.tmpdir` is pointed at the prefix because Android
-     * has no `/tmp`. Robolectric's Conscrypt provider is only published for x86_64, so its JNI
-     * lookup fails on an ARM64 device; disabling that provider is the documented workaround.
-     *
-     * Options that are already present (for example from the user's shell) are kept unchanged.
-     */
-    fun javaToolOptions(): String {
-        val configured = try {
-            System.getenv("JAVA_TOOL_OPTIONS").orEmpty().trim()
-        } catch (e: Exception) {
-            ""
-        }
-        val defaults = listOf(
-            "-Duser.home=$HOME",
-            "-Djava.io.tmpdir=$PREFIX/tmp",
-            "-Drobolectric.conscryptMode=OFF",
-        )
-        val missing = defaults.filterNot { option ->
-            configured.contains(option.substringBefore('=') + "=")
-        }
-        return (missing + listOfNotNull(configured.takeIf { it.isNotEmpty() })).joinToString(" ")
-    }
+    fun javaToolOptions(): String = OpenCodeEnvironment.javaToolOptions()
 
-    /**
-     * Android SDK directories below the sandbox that this app knows about, most specific first.
-     * The environment script checks the same locations, so a shell and the app agree on the SDK
-     * that `sdkmanager`, Gradle and `pkg repair` use.
-     */
-    fun androidSdkRoots(): List<File> {
-        val candidates = LinkedHashSet<File>()
-        for (name in listOf("ANDROID_HOME", "ANDROID_SDK_ROOT")) {
-            try {
-                System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() }?.let { candidates.add(File(it)) }
-            } catch (e: Exception) {
-                // A restricted environment is not a reason to skip the fixed locations below.
-            }
-        }
-        for (relative in listOf("Android/Sdk", "android-sdk", "Android/sdk", "sdk")) {
-            candidates.add(File(HOME, relative))
-        }
-        candidates.add(File(PREFIX, "opt/android-sdk"))
-        candidates.add(File(PREFIX, "share/android-sdk"))
-        return candidates.filter { isAndroidSdk(it) }
-    }
+    fun androidSdkRoots(): List<File> = OpenCodeEnvironment.androidSdkRoots()
 
-    /** First usable Android SDK of [androidSdkRoots], or null. */
-    fun androidSdkHome(): File? = androidSdkRoots().firstOrNull()
-
-    private fun isAndroidSdk(dir: File): Boolean =
-        File(dir, "cmdline-tools").isDirectory ||
-            File(dir, "platform-tools").isDirectory ||
-            File(dir, "build-tools").isDirectory
-
-    /**
-     * Newest `lib/jvm/java-<version>-openjdk` of the prefix, or null when no JDK is installed.
-     * Kept in sync with the symlink logic of [OpenCodePackages].
-     */
-    private fun jdkHome(): File? =
-        File(PREFIX, "lib/jvm").listFiles()
-            ?.filter {
-                it.isDirectory &&
-                    it.name.startsWith("java-") &&
-                    it.name.endsWith("-openjdk") &&
-                    File(it, "bin/java").isFile
-            }
-            ?.maxByOrNull {
-                it.name.removePrefix("java-").substringBefore('-').toIntOrNull() ?: 0
-            }
-
-    /** Write the managed login profile, unless the user replaced it with one of their own. */
-    private fun ensureLoginProfile() {
-        val profile = File("$PREFIX/etc/profile")
-        val current = readTextFileQuietly(profile)
-        val foreign = current.contains(PREFIX_TERMUX) || current.contains(HOME_TERMUX)
-        val ours = current.contains("Managed by the OpenCode for Android app.")
-        // A profile without our marker and without Termux paths belongs to the user.
-        if (profile.isFile && !foreign && !ours) return
-
-        val content = buildString {
-            append(PROFILE_MARKER).append('\n')
-            append("export HOME=\"\${HOME:-").append(HOME).append("}\"\n")
-            append("export PREFIX=\"\${PREFIX:-").append(PREFIX).append("}\"\n")
-            append("export SHELL=\"\${SHELL:-\$PREFIX/bin/bash}\"\n")
-            append("export PATH=\"\$PREFIX/bin:/system/bin\"\n")
-            append("export TMPDIR=\"\${TMPDIR:-\$PREFIX/tmp}\"\n")
-            append("export TERM=\"\${TERM:-xterm-256color}\"\n")
-            append("export LANG=\"\${LANG:-C.UTF-8}\"\n")
-            append("if [ -r \"\$PREFIX/etc/opencode-env.sh\" ]; then . \"\$PREFIX/etc/opencode-env.sh\"; fi\n")
-            append("if [ -r \"\$HOME/.bashrc\" ]; then . \"\$HOME/.bashrc\"; fi\n")
-        }
-        if (content != current) writeTextFileQuietly(profile, content)
-    }
-
-    /**
-     * Hook the package environment into etc/bash.bashrc, which the interactive non-login shells of
-     * the terminal read. The block of an older app version is replaced, anything the user added
-     * above it is kept.
-     */
-    private fun hookBashrc() {
-        val bashrc = File("$PREFIX/etc/bash.bashrc")
-        if (!bashrc.isFile) return
-
-        val current = readTextFileQuietly(bashrc)
-        val start = current.indexOf(BASHRC_BLOCK_BEGIN)
-        var base = if (start >= 0) current.substring(0, start) else current
-        // Trim the trailing whitespace of the package file so the block starts on a clean line.
-        while (base.endsWith("\n") || base.endsWith("\r") || base.endsWith(" ")) {
-            base = base.dropLast(1)
-        }
-
-        val updated = buildString {
-            append(base)
-            if (isNotEmpty()) append("\n\n")
-            append(BASHRC_BLOCK_BEGIN).append('\n')
-            append("if [ -r \"").append(ENV_SCRIPT_PATH).append("\" ]; then\n")
-            append("  . \"").append(ENV_SCRIPT_PATH).append("\"\n")
-            append("fi\n")
-            append(BASHRC_BLOCK_END).append('\n')
-        }
-        if (updated != current) writeTextFileQuietly(bashrc, updated)
-    }
-
-    /* ------------------------------------------------------------------ installer */
+    fun androidSdkHome(): File? = OpenCodeEnvironment.androidSdkHome()
 
     private class Installer(context: Context?, private val forceUpdate: Boolean) {
 
