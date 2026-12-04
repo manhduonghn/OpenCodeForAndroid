@@ -73,6 +73,16 @@ static void route_release(struct route *route) {
     route_init(route);
 }
 
+/*
+ * execvpe() and posix_spawnp() are declared with nonnull on their path argument,
+ * and GCC applies that attribute to these definitions, so a literal NULL compare
+ * is -Wnonnull-compare under -Werror. The wrappers still map NULL to ENOENT; the
+ * helper hides the test from the attribute.
+ */
+static bool oc_path_missing(const char *path) {
+    return path == NULL || path[0] == '\0';
+}
+
 static int count_ptrs(char *const *items) {
     int count = 0;
     while (items != NULL && items[count] != NULL) count++;
@@ -346,7 +356,7 @@ int execvp(const char *path, char *const argv[]) { return execvpe(path, argv, en
 
 __attribute__((visibility("default")))
 int execvpe(const char *name, char *const argv[], char *const envp[]) {
-    if (name == NULL || name[0] == '\0') {
+    if (oc_path_missing(name)) {
         errno = ENOENT;
         return -1;
     }
@@ -502,7 +512,7 @@ int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *
 __attribute__((visibility("default")))
 int posix_spawnp(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
                  const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
-    if (path == NULL || path[0] == '\0') {
+    if (oc_path_missing(path)) {
         errno = ENOENT;
         return -1;
     }
