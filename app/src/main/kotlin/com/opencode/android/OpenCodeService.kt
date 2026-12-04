@@ -27,7 +27,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -36,9 +35,9 @@ import java.util.concurrent.TimeUnit
  * Foreground service that hosts the OpenCode server natively on Android.
  *
  * The official OpenCode CLI is a glibc binary. [OpenCodeBootstrap] installs the glibc runtime into
- * the app-private toolchain prefix and patches the binary's interpreter, so it can be executed
- * directly; if that patch is unavailable it is executed through the loader instead. The server
- * binds to `127.0.0.1:<port>` and the [OpenCodeWebActivity] renders it inside a WebView.
+ * the app-private toolchain prefix and relocates its compiled-in Termux paths; the binary itself
+ * keeps its interpreter and is started through the relocated loader from the APK. The server binds
+ * to `127.0.0.1:<port>` and the [OpenCodeWebActivity] renders it inside a WebView.
  */
 class OpenCodeService : Service() {
 
@@ -218,16 +217,16 @@ class OpenCodeService : Service() {
         // server. The callback runs on the UI thread, the installation itself runs in the
         // background thread of the bootstrap.
         bootstrapReady = false
-        RuntimeStateHolder.transition(RuntimeEvent.BOOTSTRAP_STARTED)
+        RuntimeStateHolder.bootstrapStarted()
         OpenCodeBootstrap.setupIfNeeded(this) {
             bootstrapReady = OpenCodeBootstrap.isRuntimeComplete()
             if (!bootstrapReady) {
                 Log.e(TAG, "The OpenCode runtime is still incomplete: ${OpenCodeBootstrap.runtimeProblems()}")
-                publishState(RuntimePhase.PREPARING, "incomplete")
+                RuntimeStateHolder.bootstrapFailed()
                 updateNotification("The installation did not finish, open the app for details.")
                 return@setupIfNeeded
             }
-            RuntimeStateHolder.transition(RuntimeEvent.RUNTIME_READY)
+            RuntimeStateHolder.runtimeReady()
             startServer()
         }
     }
@@ -240,12 +239,12 @@ class OpenCodeService : Service() {
             Log.i(TAG, "The service was restarted without an intent, resuming the server.")
             if (OpenCodeSettings.stoppedByUser(this)) {
                 // A Stop that raced with the process death must win.
-                RuntimeStateHolder.transition(RuntimeEvent.STOP_REQUESTED)
+                RuntimeStateHolder.stopRequested()
                 stopSelf()
                 return START_NOT_STICKY
             }
             OpenCodeWatchdog.ensureScheduled(this)
-            RuntimeStateHolder.transition(RuntimeEvent.START_REQUESTED)
+            RuntimeStateHolder.startRequested()
             // onCreate may still be installing the runtime; its callback starts the server then.
             if (bootstrapReady) startServer()
             return START_STICKY
@@ -257,7 +256,7 @@ class OpenCodeService : Service() {
             // few minutes later and the Stop action would look broken.
             OpenCodeSettings.setStoppedByUser(this, true)
             OpenCodeWatchdog.cancel(this)
-            RuntimeStateHolder.transition(RuntimeEvent.STOP_REQUESTED)
+            RuntimeStateHolder.stopRequested()
             // stopServer() kills the child first and calls stopSelf() when it is gone, so the
             // server cannot survive as an orphan of a service that was destroyed immediately.
             stopServer()
@@ -267,7 +266,7 @@ class OpenCodeService : Service() {
         // Any real start (app, notification, watchdog, boot) overrides an earlier Stop.
         OpenCodeSettings.setStoppedByUser(this, false)
         OpenCodeWatchdog.ensureScheduled(this)
-        RuntimeStateHolder.transition(RuntimeEvent.START_REQUESTED)
+        RuntimeStateHolder.startRequested()
 
         if (action == ACTION_RESTART) {
             restartAttempts = 0
@@ -325,9 +324,25 @@ class OpenCodeService : Service() {
                 Log.i(TAG, "Ignoring a start request of a destroyed service instance.")
                 return
             }
+            // The bootstrap finishes on its own thread and then calls startServer(). If the user
+            // stopped the runtime while the installation was still running, that callback must not
+            // resurrect the server: STOPPED is the last word until an explicit start.
+            if (OpenCodeSettings.stoppedByUser(this) || RuntimeStateHolder.state.phase == RuntimePhase.STOPPED) {
+                Log.i(TAG, "Ignoring a start request: the runtime was stopped by the user.")
+                return
+            }
             restartIfNewBinary()
             if (adopted && isPortOpen(port)) {
-                Log.i(TAG, "The adopted OpenCode server is still running.")
+                // The adopted process already has an identity in this app process. Re-marking it
+                // would mint a generation without a new server, so only do it if the current
+                // state is not already tracking this process.
+                val phase = RuntimeStateHolder.state.phase
+                if (phase == RuntimePhase.STARTING || phase == RuntimePhase.HEALTHY ||
+                    phase == RuntimePhase.DEGRADED
+                ) {
+                    Log.i(TAG, "The adopted OpenCode server is still running.")
+                    return
+                }
                 markServerRunning()
                 return
             }
@@ -348,11 +363,11 @@ class OpenCodeService : Service() {
                 return
             }
 
-            // One environment contract for this build. The manifest is published before any
-            // adopt/spawn decision; the supervisor state moves to STARTING until /api/info answers.
+            // One environment contract for this build. Publish the manifest before any adopt/spawn
+            // decision, but do NOT overwrite the server stamp: that file records the contract the
+            // running orphan was spawned with, and is exactly what the adoption check reads.
             val contract = buildContract()
-            writeRuntimeContract(contract)
-            publishState(RuntimePhase.STARTING, "starting")
+            writeRuntimeContract(contract, stampServer = false)
 
             // A server started by an earlier app process can still own the port: Android does not
             // kill the children of a dead app process. Reuse it when it runs the current binary,
@@ -466,7 +481,9 @@ class OpenCodeService : Service() {
         adopted = false
         recoveredFromBusyPort = false
         runningBinaryPath = binary.absolutePath
-        writeRuntimeContract(contract)
+        // This process was spawned with `contract`; record it so a future app process can decide
+        // whether the orphan it finds still has the environment of this build.
+        writeRuntimeContract(contract, stampServer = true)
         Log.i(TAG, "The OpenCode server process was started: $port (pid $startedPid)")
         markServerRunning()
 
@@ -520,13 +537,6 @@ class OpenCodeService : Service() {
         if (file.exists()) "${file.absolutePath}:${file.length()}:${file.lastModified()}" else "$path:-"
     }
 
-    /** Publish a state snapshot, bumping the generation only for a genuinely new server. */
-    private fun publishState(phase: RuntimePhase, reason: String, bump: Boolean = false) {
-        val current = RuntimeStateHolder.state
-        val generation = if (bump) current.generation + 1 else current.generation
-        RuntimeStateHolder.publish(RuntimeState(phase, generation, reason))
-    }
-
     /**
      * Readiness of the contract: a socket is not enough, the server must answer `/api/info` with
      * the credential the WebView will use. This is the single health primitive for adoption, the
@@ -537,21 +547,29 @@ class OpenCodeService : Service() {
         timeoutMs: Int = 2000,
     ): Boolean {
         if (!isPortOpen(port)) return false
-        return OpenCodeApi.serverVersion(port, secret, timeoutMs) != null
+        return LoopbackHttp.healthy(port, secret, timeoutMs)
     }
 
     /** After a spawn, wait briefly for `/api/info` before declaring the runtime HEALTHY. */
     private fun confirmHealthy() {
+        // Bind the probe to the identity that was just spawned. A restart mints a new generation
+        // immediately, so a probe of the previous process can never make the new one HEALTHY.
+        val generation = RuntimeStateHolder.state.generation
         Thread({
+            fun stale(): Boolean =
+                sInstance !== this@OpenCodeService || stopping ||
+                    RuntimeStateHolder.state.generation != generation
+
             for (attempt in 0 until 30) {
-                if (sInstance !== this@OpenCodeService || stopping) return@Thread
+                if (stale()) return@Thread
                 if (serverHealthy()) {
-                    handler.post { RuntimeStateHolder.transition(RuntimeEvent.HEALTH_OK) }
+                    handler.post { if (!stale()) RuntimeStateHolder.healthOk() }
                     return@Thread
                 }
                 Thread.sleep(500)
             }
-            handler.post { publishState(RuntimePhase.DEGRADED, "health-timeout") }
+            // STARTING -> DEGRADED. The heartbeat retries and replaces the process if needed.
+            handler.post { if (!stale()) RuntimeStateHolder.healthLost() }
         }, "opencode-health").apply { isDaemon = true }.start()
     }
 
@@ -566,8 +584,13 @@ class OpenCodeService : Service() {
         return recorded == contract.contractHash()
     }
 
-    /** Write the persistent manifest and the hash a future process uses to adopt this server. */
-    private fun writeRuntimeContract(contract: RuntimeContract) {
+    /**
+     * Write the persistent manifest. [stampServer] also records the contract hash of the process
+     * that owns the port; only a spawn may do that. Writing the stamp before the adoption check
+     * made [serverEnvironmentCurrent] compare the current contract with itself, so an orphan of an
+     * older build was always considered current.
+     */
+    private fun writeRuntimeContract(contract: RuntimeContract, stampServer: Boolean) {
         try {
             File(CONTRACT_FILE).apply {
                 parentFile?.mkdirs()
@@ -576,13 +599,17 @@ class OpenCodeService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "Could not record the runtime contract", e)
         }
-        RuntimeContract.writeHash(File(SERVER_CONTRACT_FILE), contract.contractHash())
+        if (stampServer) {
+            RuntimeContract.writeHash(File(SERVER_CONTRACT_FILE), contract.contractHash())
+        }
     }
 
     /** Clear the explanation of an earlier phantom kill and publish the new server state. */
     private fun markServerRunning() {
         // A new server identity: the WebView drops the cookie/token of the previous generation.
-        publishState(RuntimePhase.STARTING, "spawned", bump = true)
+        // An adopted orphan is a new identity for this process too; a spawn that follows an
+        // explicit restart keeps the generation minted by RESTART_REQUESTED.
+        if (adopted) RuntimeStateHolder.serverAdopted() else RuntimeStateHolder.serverSpawned()
         getSystemService(NotificationManager::class.java)?.cancel(PHANTOM_NOTIFICATION_ID)
         // Register the server in the state file that the TUI and the CLI of OpenCode discover.
         // Without it `opencode` starts a second server of its own, which then fights for the
@@ -733,19 +760,18 @@ class OpenCodeService : Service() {
         if (OpenCodeSettings.stoppedByUser(this)) return
         if (serverHealthy()) {
             healthFailures = 0
-            RuntimeStateHolder.transition(RuntimeEvent.HEALTH_OK)
+            RuntimeStateHolder.healthOk()
             return
         }
         healthFailures++
-        RuntimeStateHolder.transition(RuntimeEvent.HEALTH_LOST)
+        RuntimeStateHolder.healthLost()
         if (process?.isAlive == true || isPortOpen(port)) {
             if (healthFailures < 2) return
             Log.w(TAG, "The heartbeat found an unresponsive server on port $port, restarting it.")
         } else {
             Log.w(TAG, "The heartbeat found no server on port $port, starting it again.")
         }
-        publishState(RuntimePhase.RESTARTING, "heartbeat")
-        startServerBlocking()
+        restartBlocking()
     }
 
     /**
@@ -756,7 +782,7 @@ class OpenCodeService : Service() {
     private fun handleUserStop() {
         OpenCodeSettings.setStoppedByUser(this, true)
         OpenCodeWatchdog.cancel(this)
-        RuntimeStateHolder.transition(RuntimeEvent.STOP_REQUESTED)
+        RuntimeStateHolder.stopRequested()
         updateNotification("The OpenCode server was stopped.")
         handler.post {
             if (sInstance === this) stopSelf()
@@ -837,15 +863,26 @@ class OpenCodeService : Service() {
 
     /** Restart the server in place, for example after the GitHub token changed. */
     fun restartServer() {
-        WORKER.execute {
-            synchronized(SERVER_LOCK) {
-                if (sInstance !== this) return@synchronized
-                restartAttempts = 0
-                // Publish RESTARTING immediately so the WebView hides before the port dies.
-                publishState(RuntimePhase.RESTARTING, "restart")
-                stopExisting()
-                if (bootstrapReady) startServerBlocking()
-            }
+        WORKER.execute { restartBlocking() }
+    }
+
+    /**
+     * The one restart sequence: publish the new identity, kill the old process and spawn the
+     * replacement. The heartbeat, the restart action and the workspace change all use it; a
+     * restart that skipped [stopExisting] would see the still living old process in
+     * [startServerBlocking] and silently return without replacing anything.
+     */
+    private fun restartBlocking() {
+        synchronized(SERVER_LOCK) {
+            if (sInstance !== this) return@synchronized
+            restartAttempts = 0
+            // The replacement gets its own two-strike budget instead of inheriting the failures
+            // that triggered this restart.
+            healthFailures = 0
+            // Publish RESTARTING immediately so the WebView hides before the port dies.
+            RuntimeStateHolder.restartRequested()
+            stopExisting()
+            if (bootstrapReady) startServerBlocking()
         }
     }
 
@@ -880,31 +917,13 @@ class OpenCodeService : Service() {
      * belongs to us. Retries once, a freshly started server may need a moment before it answers.
      */
     private fun acceptsCurrentPassword(): Boolean {
+        val password = OpenCodeBootstrap.getServerPassword(this)
         for (attempt in 0 until 3) {
-            val connection = try {
-                URL("http://127.0.0.1:$port/api/info").openConnection() as HttpURLConnection
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not probe the OpenCode server on port $port", e)
-                null
-            }
-            if (connection != null) {
-                try {
-                    connection.connectTimeout = 1500
-                    connection.readTimeout = 2500
-                    connection.useCaches = false
-                    connection.setRequestProperty(
-                        "Authorization",
-                        OpenCodeHttp.basicAuth(OpenCodeBootstrap.getServerPassword(this)),
-                    )
-                    when (connection.responseCode) {
-                        HttpURLConnection.HTTP_OK -> return true
-                        HttpURLConnection.HTTP_UNAUTHORIZED, HttpURLConnection.HTTP_FORBIDDEN -> return false
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Could not probe the OpenCode server on port $port", e)
-                } finally {
-                    connection.disconnect()
-                }
+            when (LoopbackHttp.get(port, RuntimeContract.HEALTH_PATH, password, timeoutMs = 2500).code) {
+                HttpURLConnection.HTTP_OK -> return true
+                HttpURLConnection.HTTP_UNAUTHORIZED,
+                HttpURLConnection.HTTP_FORBIDDEN,
+                -> return false
             }
             try {
                 Thread.sleep(400)
@@ -968,6 +987,8 @@ class OpenCodeService : Service() {
         val binary = resolveBinary() ?: return
         if (binary.absolutePath == runningBinaryPath) return
         Log.i(TAG, "The OpenCode binary changed, restarting the server.")
+        // Same state transition as every other restart; the spawn below keeps the generation.
+        RuntimeStateHolder.restartRequested()
         stopExisting()
     }
 
@@ -1419,14 +1440,14 @@ class OpenCodeService : Service() {
         @JvmStatic
         fun ensureHealthy(context: Context): Boolean {
             if (OpenCodeSettings.stoppedByUser(context)) return false
-            val healthy = OpenCodeApi.serverVersion(
-                DEFAULT_PORT,
+            // Probe the port the running service actually uses; fall back to the default only
+            // when no service instance exists (the watchdog can run before onCreate).
+            val healthy = LoopbackHttp.healthy(
+                sInstance?.port ?: DEFAULT_PORT,
                 OpenCodeBootstrap.getServerPassword(context),
                 2000,
-            ) != null
-            RuntimeStateHolder.transition(
-                if (healthy) RuntimeEvent.HEALTH_OK else RuntimeEvent.HEALTH_LOST,
             )
+            if (healthy) RuntimeStateHolder.healthOk() else RuntimeStateHolder.healthLost()
             return healthy
         }
 

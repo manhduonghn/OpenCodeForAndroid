@@ -6,8 +6,6 @@ import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebViewDatabase
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.charset.StandardCharsets
 
 /**
@@ -20,10 +18,13 @@ import java.nio.charset.StandardCharsets
  * path, and [applyCookie] is the single cookie writer. A generation change keeps the session id
  * and throws the credential away, so a restarted server can never leak a stale 401 into the
  * WebView.
+ *
+ * All network calls are blocking; callers use them from a worker thread.
  */
 class SessionGateway(
     private val context: Context,
     initialPassword: String,
+    private val port: Int = RuntimeContract.DEFAULT_PORT,
 ) {
     data class Credential(
         val generation: Int,
@@ -35,9 +36,8 @@ class SessionGateway(
         val secret: String get() = if (token.isNotEmpty()) token else password
     }
 
-    private val port: Int = OpenCodeService.DEFAULT_PORT
-    private val baseUrl: String = "http://127.0.0.1:$port"
-    private val cookieUrl: String = "http://127.0.0.1:$port"
+    private val baseUrl: String = "http://$HOST:$port"
+    private val cookieUrl: String = "http://$HOST:$port"
 
     @Volatile
     var password: String = initialPassword
@@ -52,14 +52,17 @@ class SessionGateway(
     /** The session identity shared by the WebView, the notification and the reconnect path. */
     fun current(): SessionRef = session
 
-    /** Record a route reported by the page or opened from a notification. */
+    /**
+     * Record a route reported by the page or opened from a notification. Persistence and the
+     * notification listeners belong to [OpenCodeSessionTracker]; the gateway only keeps the
+     * identity in sync, so the route is written from one place.
+     */
     fun remember(id: String?) {
         val normalized = id?.trim()?.takeIf { it.startsWith("ses_") }
         if (normalized == null && session.id == null) return
         session = session.copy(id = normalized)
         OpenCodeSessionTracker.attach(context)
         OpenCodeSessionTracker.setActiveSession(normalized)
-        if (normalized != null) OpenCodeSettings.setLastSessionId(context, normalized)
     }
 
     /** Rebind the current chat to a new server, dropping the old credential. */
@@ -74,13 +77,21 @@ class SessionGateway(
     }
 
     /**
+     * Re-read the password that the installer wrote to shared preferences. Callers never touch
+     * [OpenCodeBootstrap.getServerPassword] directly, so the gateway stays the only credential
+     * owner even after a reinstall or a restart.
+     */
+    fun reloadPassword(): String {
+        refreshPassword(OpenCodeBootstrap.getServerPassword(context))
+        return password
+    }
+
+    /**
      * Health check of the contract: a socket is not enough, the server must answer `/api/info`
      * with the credential we are about to give the page.
      */
-    fun healthy(secret: String = password): Boolean {
-        if (secret.isEmpty()) return false
-        return OpenCodeApi.serverVersion(port, secret, HEALTH_TIMEOUT_MS) != null
-    }
+    fun healthy(secret: String = password): Boolean =
+        LoopbackHttp.healthy(port, secret, HEALTH_TIMEOUT_MS)
 
     /**
      * Mint a short-lived pairing code and redeem it for a session token. The token is verified
@@ -88,12 +99,28 @@ class SessionGateway(
      * reaches the page and cannot trigger the SolidJS error boundary.
      */
     fun attach(generation: Int): Credential? {
-        val code = requestPairCode() ?: return null
-        val body = request("$baseUrl/auth/connect/$code", accept = "application/json")
-            ?: return null
-        val token = runCatching { JSONObject(body).optString("token", "") }.getOrNull().orEmpty()
-        if (token.isNotEmpty() && healthy(token)) {
-            return Credential(generation, token, password, verified = true)
+        val code = requestPairCode()
+        if (code != null) {
+            // The redemption endpoint authenticates the one-time code itself, exactly like the
+            // `opencode pair` link. Sending the server password here as well would add a second
+            // credential to a request that does not need one.
+            val response = LoopbackHttp.get(
+                port,
+                "${RuntimeContract.CONNECT_PATH}$code",
+                secret = "",
+                accept = "application/json",
+                timeoutMs = READ_TIMEOUT_MS,
+            )
+            val token = if (response.ok) {
+                runCatching { JSONObject(response.bodyOrEmpty).optString("token", "") }
+                    .getOrNull()
+                    .orEmpty()
+            } else {
+                ""
+            }
+            if (token.isNotEmpty() && healthy(token)) {
+                return Credential(generation, token, password, verified = true)
+            }
         }
         // A password of the current install is the credential `opencode pair` puts in its links.
         // Use it only after the same verification, never blindly.
@@ -110,7 +137,7 @@ class SessionGateway(
     fun authorizedUrl(secret: String, suffix: String = "/"): String {
         if (secret.isEmpty()) return "$baseUrl$suffix"
         val credentials = Base64.encodeToString(
-            "${OpenCodeBootstrap.SERVER_USER}:$secret".toByteArray(StandardCharsets.UTF_8),
+            "${RuntimeContract.AUTH_USER}:$secret".toByteArray(StandardCharsets.UTF_8),
             Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
         )
         return "$baseUrl$suffix?auth_token=$credentials"
@@ -124,11 +151,11 @@ class SessionGateway(
                 setCookie(
                     cookieUrl,
                     if (sessionToken && secret.isNotEmpty()) {
-                        "opencode_session_$port=$secret; Path=/; Max-Age=2592000"
+                        "${RuntimeContract.COOKIE_PREFIX}$port=$secret; Path=/; Max-Age=2592000"
                     } else {
                         // A token of an earlier server must not survive: the API calls of the UI
                         // would carry a cookie that the current server rejects with 401.
-                        "opencode_session_$port=; Path=/; Max-Age=0"
+                        "${RuntimeContract.COOKIE_PREFIX}$port=; Path=/; Max-Age=0"
                     },
                 )
                 flush()
@@ -158,55 +185,54 @@ class SessionGateway(
         }
     }
 
+    /**
+     * Pre-populate the Basic realm of the server so the first challenge (page and fetch calls)
+     * succeeds without a system dialog. The listener in the activity remains the fallback.
+     */
+    fun seedHttpAuth() {
+        if (password.isEmpty()) return
+        try {
+            @Suppress("DEPRECATION")
+            WebViewDatabase.getInstance(context).setHttpAuthUsernamePassword(
+                HOST,
+                AUTH_REALM,
+                RuntimeContract.AUTH_USER,
+                password,
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not seed the HTTP auth credentials", e)
+        }
+    }
+
     private fun currentId(): String? =
         OpenCodeSessionTracker.activeSessionId ?: OpenCodeSettings.lastSessionId(context)
 
     private fun requestPairCode(): String? {
-        val body = try {
-            request("$baseUrl/api/pair", accept = null, post = true)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not create a pairing code", e)
+        val response = LoopbackHttp.post(
+            port,
+            RuntimeContract.PAIR_PATH,
+            password,
+            accept = null,
+            timeoutMs = READ_TIMEOUT_MS,
+        )
+        if (!response.ok) {
+            Log.w(TAG, "Could not create a pairing code: HTTP ${response.code}")
             return null
-        } ?: return null
-        return runCatching { JSONObject(body).optString("code", "") }
+        }
+        return runCatching { JSONObject(response.bodyOrEmpty).optString("code", "") }
             .getOrNull()
             ?.ifEmpty { null }
     }
 
-    private fun request(
-        url: String,
-        accept: String?,
-        post: Boolean = false,
-        secret: String = password,
-    ): String? {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = READ_TIMEOUT_MS
-            connection.useCaches = false
-            if (post) {
-                connection.requestMethod = "POST"
-                connection.doOutput = true
-                connection.setFixedLengthStreamingMode(0)
-                connection.setRequestProperty(
-                    "Authorization",
-                    OpenCodeHttp.basicAuth(secret),
-                )
-            }
-            if (accept != null) connection.setRequestProperty("Accept", accept)
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                Log.w(TAG, "The server answered ${connection.responseCode} for $url")
-                return null
-            }
-            return connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-        } finally {
-            connection.disconnect()
-        }
-    }
-
     companion object {
         private const val TAG = "OpenCodeGateway"
-        private const val CONNECT_TIMEOUT_MS = 2000
+
+        /** Loopback only: the runtime never listens on another interface. */
+        const val HOST = "127.0.0.1"
+
+        /** Realm announced by `WWW-Authenticate` of the OpenCode server. */
+        const val AUTH_REALM = "Secure Area"
+
         private const val READ_TIMEOUT_MS = 3000
         private const val HEALTH_TIMEOUT_MS = 1500
     }

@@ -242,6 +242,18 @@ static void test_exec_route(void) {
 
 /* A loader started with LD_PRELOAD (no OC_REAL_EXE) recovers the target from
  * /proc/self/cmdline for /proc/self/exe. */
+static void run_loader_fixture(const char *loader, const char *program, char *const envp[]) {
+    fflush(NULL);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        char *const args[] = {(char *)loader, (char *)program, (char *)"arg1", NULL};
+        execve(loader, args, envp);
+        _exit(127);
+    }
+    wait_child(pid);
+}
+
 static void test_loader_exe(void) {
     if (env_flag("OC_TEST_NO_EXEC")) return;
     const char *program = getenv("OC_TEST_ROUTE_PROGRAM");
@@ -261,15 +273,14 @@ static void test_loader_exe(void) {
         (char *)"OC_TEST_LOADER_CHILD=1", expect, preload_entry, prefix_entry, home_entry, NULL,
     };
 
-    fflush(NULL);
-    pid_t pid = fork();
-    assert(pid >= 0);
-    if (pid == 0) {
-        char *const args[] = {(char *)loader, (char *)program, (char *)"arg1", NULL};
-        execve(loader, args, envp);
-        _exit(127);
+    run_loader_fixture(loader, program, envp);
+
+    /* The APK ships the same loader as liboc_ld.so. /proc/self/exe reports that
+     * name, so the loader predicate must recognise it as well as ld-linux. */
+    const char *apk_loader = getenv("OC_TEST_APK_LOADER");
+    if (apk_loader != NULL && apk_loader[0] != '\0') {
+        run_loader_fixture(apk_loader, program, envp);
     }
-    wait_child(pid);
 }
 
 /* A script whose shebang names /usr/bin/... must run the prefix interpreter. */

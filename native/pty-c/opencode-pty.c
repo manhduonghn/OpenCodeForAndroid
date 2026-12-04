@@ -12,6 +12,8 @@
 #include "screen.h"
 #include "util.h"
 
+#include "../common/oc_contract.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -41,32 +43,6 @@ extern char **environ;
 #define HANDOFF_TIMEOUT_MS 120000
 #define MAX_METADATA_BYTES (1024u * 1024u)
 #define DRAIN_AFTER_EXIT_MS 1000
-
-/* Descriptor kept open on the semaphore directory for the short ELF alias. */
-#define OC_SEMAPHORE_FD 9
-
-/*
- * Every child spawned by this daemon (both PTY and pipe processes) inherits an
- * open descriptor on the real semaphore directory, so the relocated library's
- * /proc/self/fd/9/ alias works regardless of the install path length.
- */
-static void keep_semaphore_fd(void) {
-    const char *dir = getenv("OC_SEMAPHORE_DIR");
-    if (dir == NULL || dir[0] == '\0') return;
-    int fd = open(dir, O_RDONLY | O_DIRECTORY);
-    if (fd < 0) {
-        mkdir(dir, 0700);
-        fd = open(dir, O_RDONLY | O_DIRECTORY);
-    }
-    if (fd < 0) return;
-    if (fd != OC_SEMAPHORE_FD) {
-        if (dup2(fd, OC_SEMAPHORE_FD) < 0) {
-            close(fd);
-            return;
-        }
-        close(fd);
-    }
-}
 
 /* Protocol 9 has two process modes. The PTY mode serves the web terminal;
  * pipe mode is what the `shell` tool uses. */
@@ -2105,26 +2081,36 @@ static int run_daemon(int argc, char **argv) {
  * scripts, glibc binaries) without hitting the W^X denial.
  */
 static void reexec_with_exec_shim(int argc, char **argv) {
-    const char *shim = getenv("OC_EXEC_SHIM");
-    if (shim == NULL || shim[0] == '\0' || getenv("OC_PTY_SHIMMED") != NULL) return;
-    if (access(shim, X_OK) != 0) return;
+    if (getenv("OC_PTY_SHIMMED") != NULL) return;
+
+    char shim[PATH_MAX];
+    const char *from_env = getenv(OC_ENV_SHIM);
+    if (from_env != NULL && from_env[0] == '/' && oc_is_executable(from_env)) {
+        snprintf(shim, sizeof(shim), "%s", from_env);
+    } else {
+        // The daemon is in nativeLibraryDir next to liboc_exec.so; recover from a
+        // missing OC_EXEC_SHIM the same way oc-run does.
+        char self_dir[PATH_MAX];
+        if (oc_self_dir(self_dir, sizeof(self_dir)) != 0 ||
+            oc_join(shim, sizeof(shim), self_dir, OC_LIB_EXEC) != 0 ||
+            !oc_is_executable(shim)) {
+            return;
+        }
+    }
 
     char self[PATH_MAX];
-    ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 1);
-    if (length <= 0) return;
-    self[length] = '\0';
+    if (oc_self_path(self, sizeof(self)) != 0) return;
 
     char **next = calloc((size_t)argc + 2, sizeof(char *));
     if (next == NULL) return;
-    char *linker = "/system/bin/linker64";
-    next[0] = linker;
+    next[0] = (char *)OC_SYSTEM_LINKER;
     next[1] = self;
     for (int i = 1; i < argc; i++) next[i + 1] = argv[i];
 
     char *old_preload = getenv("LD_PRELOAD") != NULL ? strdup(getenv("LD_PRELOAD")) : NULL;
     setenv("OC_PTY_SHIMMED", "1", 1);
     setenv("LD_PRELOAD", shim, 1);
-    execve(linker, next, environ);
+    execve(OC_SYSTEM_LINKER, next, environ);
 
     /* Re-exec failed: leave the daemon usable without the shim and try again next start. */
     unsetenv("OC_PTY_SHIMMED");
@@ -2139,7 +2125,7 @@ static void reexec_with_exec_shim(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     reexec_with_exec_shim(argc, argv);
-    keep_semaphore_fd();
+    oc_keep_semaphore_fd();
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);

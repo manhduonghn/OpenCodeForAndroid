@@ -166,6 +166,13 @@ object OpenCodeBootstrap {
     /** Directory holding the glibc loader shipped by `glibc-runner`. */
     const val GLIBC_LIB_DIR = "$PREFIX/glibc/lib"
 
+    /**
+     * Loader search path for the app's own glibc launches. It must match
+     * `oc_library_path()` in native/common/oc_contract.h: prefix libraries first, then the glibc
+     * runtime, so a patched Termux build wins over the distribution copy.
+     */
+    const val GLIBC_LIBRARY_PATH = "$PREFIX/lib:$GLIBC_LIB_DIR"
+
     /** Symlink to the currently installed OpenCode binary, `opencode`. */
     const val OPENCODE_BIN_PATH = "$PREFIX/bin/opencode"
 
@@ -210,8 +217,11 @@ object OpenCodeBootstrap {
     private const val GRADLE_BLOCK_BEGIN = "# >>> OpenCode for Android Android SDK >>>"
     private const val GRADLE_BLOCK_END = "# <<< OpenCode for Android Android SDK <<<"
 
-    /** HTTP Basic user name the `opencode serve` of the 2.x line expects. */
-    const val SERVER_USER = "opencode"
+    /**
+     * HTTP Basic user name the `opencode serve` of the 2.x line expects. Kept as an alias of the
+     * contract constant so the bootstrap, the HTTP client and the pairing link cannot disagree.
+     */
+    const val SERVER_USER = RuntimeContract.AUTH_USER
 
     /** Password of the server, exported by the environment and used by the WebView. */
     const val SERVER_PASSWORD_PATH = "$OC_HOME/server-password"
@@ -1996,15 +2006,17 @@ object OpenCodeBootstrap {
                 args.add(pathmap.absolutePath)
             }
             args.add("--library-path")
-            args.add(GLIBC_LIB_DIR)
+            args.add(GLIBC_LIBRARY_PATH)
             args.addAll(cmd)
 
-            // The loader must not pick up bionic libraries; OC_REAL_EXE lets the preload report the
-            // real program as /proc/self/exe.
+            // The loader must not pick up bionic libraries. OC_REAL_EXE is only meaningful with
+            // the pathmap preload: without it nothing translates /proc/self/exe and the value
+            // would leak into children as a lie.
             val prevLib = env.remove("LD_LIBRARY_PATH")
             val prevPreload = env.remove("LD_PRELOAD")
+            val hadPathmap = pathmap.isFile
             val prevReal = env["OC_REAL_EXE"]
-            env["OC_REAL_EXE"] = binary
+            if (hadPathmap) env["OC_REAL_EXE"] = binary else env.remove("OC_REAL_EXE")
             try {
                 return run(args, timeoutMs, false)
             } finally {
@@ -2145,10 +2157,12 @@ object OpenCodeBootstrap {
                 append("fi\n")
                 append("REAL=\"\$(/system/bin/readlink -f \"\$LINK\" 2>/dev/null || true)\"\n")
                 append("if [ -z \"\$REAL\" ] || [ ! -f \"\$REAL\" ]; then echo \"opencode: not installed (\$LINK missing). Open the app to install it.\" >&2; exit 127; fi\n")
-                append("export OC_REAL_EXE=\"\$REAL\"\n")
                 append("export OC_PREFIX=\"\${OC_PREFIX:-\$PREFIX}\"\n")
                 append("export OC_USER_HOME=\"\${OC_USER_HOME:-\$HOME_DIR}\"\n")
+                // OC_REAL_EXE is only meaningful together with the preload; without it nothing
+                // translates /proc/self/exe and the value would be inherited as a lie.
                 append("if [ -f \"\$PREFIX/lib/liboc-pathmap.so\" ]; then\n")
+                append("  export OC_REAL_EXE=\"\$REAL\"\n")
                 append("  exec \"\$LOADER\" --preload \"\$PREFIX/lib/liboc-pathmap.so\" --library-path \"\$PREFIX/lib:\$PREFIX/glibc/lib\" \"\$REAL\" \"\$@\"\n")
                 append("else\n")
                 append("  exec \"\$LOADER\" --library-path \"\$PREFIX/lib:\$PREFIX/glibc/lib\" \"\$REAL\" \"\$@\"\n")
@@ -2761,7 +2775,7 @@ object OpenCodeBootstrap {
                 val args = ArrayList<String>()
                 args.add(loader)
                 args.add("--library-path")
-                args.add(GLIBC_LIB_DIR)
+                args.add(GLIBC_LIBRARY_PATH)
                 val pathmap = File(PATHMAP_PATH)
                 if (pathmap.isFile) {
                     args.add("--preload")
@@ -3285,9 +3299,9 @@ object OpenCodeBootstrap {
      * Rewrite the compiled-in Termux prefix of the glibc loader to the sandbox root. The bytes are
      * replaced one to one, so the size and every offset of the ELF stay identical. Without this the
      * loader would look for libc in `/data/data/com.termux/...`, a directory this app cannot read,
-     * and a binary with a patched PT_INTERP would not start.
+     * and neither the server nor a terminal program could start.
      *
-     * @return true when the loader can be used for a direct (native) start.
+     * @return true when the relocated loader is present and usable.
      */
     private fun relocateLoader(loaderPath: String?): Boolean {
         if (loaderPath == null) return false
@@ -3366,7 +3380,7 @@ object OpenCodeBootstrap {
      * `getaddrinfo`. The same one-to-one replacement as for the loader points them at the
      * `<dataDir>/glibc` and `<dataDir>/etc` aliases instead.
      *
-     * @return true when the loader was relocated too, ie. a direct start can work.
+     * @return true when the loader was relocated too, ie. the runtime is complete.
      */
     private fun relocateGlibc(loaderPath: String?): Boolean {
         val libDir = File(GLIBC_LIB_DIR)

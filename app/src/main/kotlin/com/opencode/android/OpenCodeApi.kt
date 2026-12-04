@@ -3,22 +3,23 @@ package com.opencode.android
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 /**
- * Small client for the loopback HTTP API of the OpenCode server.
+ * Client for the loopback HTTP API of the OpenCode server.
  *
  * The 2.x server protects `/api/...` with HTTP Basic auth (`opencode:<server password>`). Every
- * method here is blocking and must be called from a background thread.
+ * method here is blocking and must be called from a background thread; transport, auth and error
+ * handling live in [LoopbackHttp] so this object only parses the OpenCode payloads.
  */
 object OpenCodeApi {
 
     private const val TAG = "OpenCodeApi"
     private const val UPDATE_URL = "https://opencode.ai/update/api/latest/cli/npm"
+    private const val SESSION_PATH = "/api/session"
 
     data class Session(
         val id: String,
@@ -42,14 +43,12 @@ object OpenCodeApi {
     }
 
     fun sessionList(port: Int, secret: String, timeoutMs: Int = 5000): List<Session>? {
-        val body = get("http://127.0.0.1:$port/api/session", secret, timeoutMs) ?: return null
+        val body = body(port, SESSION_PATH, secret, timeoutMs) ?: return null
         return try {
-            val root = JSONObject(body)
-            val data = root.optJSONArray("data") ?: JSONArray()
+            val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
             val sessions = ArrayList<Session>(data.length())
             for (index in 0 until data.length()) {
-                val item = data.optJSONObject(index) ?: continue
-                sessions.add(parseSession(item))
+                data.optJSONObject(index)?.let { sessions.add(parseSession(it)) }
             }
             sessions.sortedByDescending { it.updated }
         } catch (e: Exception) {
@@ -60,10 +59,9 @@ object OpenCodeApi {
 
     fun session(port: Int, secret: String, id: String, timeoutMs: Int = 5000): Session? {
         if (id.isEmpty()) return null
-        val body = get("http://127.0.0.1:$port/api/session/$id", secret, timeoutMs) ?: return null
+        val body = body(port, "$SESSION_PATH/$id", secret, timeoutMs) ?: return null
         return try {
-            val data = JSONObject(body).optJSONObject("data") ?: return null
-            parseSession(data)
+            JSONObject(body).optJSONObject("data")?.let { parseSession(it) }
         } catch (e: Exception) {
             Log.w(TAG, "Could not parse the session $id", e)
             null
@@ -76,32 +74,17 @@ object OpenCodeApi {
      *
      * @return the HTTP status code of the request.
      */
-    fun createSession(
-        port: Int,
-        secret: String,
-        directory: String,
-        cookie: String? = null,
-    ): Int {
+    fun createSession(port: Int, secret: String, directory: String): Int {
         val payload = JSONObject()
             .put("location", JSONObject().put("directory", directory))
             .toString()
-        return request(
-            url = "http://127.0.0.1:$port/api/session",
+        return LoopbackHttp.post(
+            port = port,
+            path = SESSION_PATH,
             secret = secret,
-            method = "POST",
             body = payload,
-            cookie = cookie,
             timeoutMs = 15000,
-        )
-    }
-
-    fun serverVersion(port: Int, secret: String, timeoutMs: Int = 4000): String? {
-        val body = get("http://127.0.0.1:$port/api/info", secret, timeoutMs) ?: return null
-        return try {
-            JSONObject(body).optString("version", "").ifEmpty { null }
-        } catch (e: Exception) {
-            null
-        }
+        ).code
     }
 
     /** The latest OpenCode version published by the update endpoint, or null when offline. */
@@ -143,6 +126,32 @@ object OpenCodeApi {
         }
     }
 
+    /** Human readable duration since [since], used for a session that is working. */
+    fun elapsed(since: Long): String {
+        if (since <= 0L) return ""
+        val seconds = TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis() - since)
+            .coerceAtLeast(0L)
+        return when {
+            seconds < 60 -> "$seconds giây"
+            seconds < 3600 -> "${seconds / 60} phút"
+            seconds < 86_400 -> {
+                val hours = seconds / 3600
+                val minutes = (seconds % 3600) / 60
+                if (minutes == 0L) "$hours giờ" else "$hours giờ $minutes phút"
+            }
+            else -> "${seconds / 86_400} ngày"
+        }
+    }
+
+    private fun body(port: Int, path: String, secret: String, timeoutMs: Int): String? {
+        val response = LoopbackHttp.get(port, path, secret, timeoutMs = timeoutMs)
+        if (!response.ok) {
+            if (response.code >= 0) Log.w(TAG, "HTTP ${response.code} for $path")
+            return null
+        }
+        return response.body
+    }
+
     private fun parseSession(item: JSONObject): Session {
         val location = item.optJSONObject("location")
         val model = item.optJSONObject("model")
@@ -161,101 +170,4 @@ object OpenCodeApi {
             outcome = item.optString("outcome", ""),
         )
     }
-
-    /**
-     * Human readable duration since [since], used for a session that is working. The session list
-     * only tells when the work started, so the elapsed time is computed here.
-     */
-    fun elapsed(since: Long): String {
-        if (since <= 0L) return ""
-        val seconds = TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis() - since)
-            .coerceAtLeast(0L)
-        return when {
-            seconds < 60 -> "$seconds giây"
-            seconds < 3600 -> "${seconds / 60} phút"
-            seconds < 86_400 -> {
-                val hours = seconds / 3600
-                val minutes = (seconds % 3600) / 60
-                if (minutes == 0L) "$hours giờ" else "$hours giờ $minutes phút"
-            }
-            else -> "${seconds / 86_400} ngày"
-        }
-    }
-
-    private fun get(url: String, secret: String, timeoutMs: Int): String? =
-        requestBody(url, secret, timeoutMs)
-
-    private fun requestBody(url: String, secret: String, timeoutMs: Int): String? {
-        val connection = try {
-            URL(url).openConnection() as HttpURLConnection
-        } catch (e: Exception) {
-            return null
-        }
-        return try {
-            connection.connectTimeout = timeoutMs
-            connection.readTimeout = timeoutMs
-            connection.useCaches = false
-            connection.requestMethod = "GET"
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("Authorization", basic(secret))
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                Log.w(TAG, "HTTP ${connection.responseCode} for $url")
-                null
-            } else {
-                connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Request failed: $url", e)
-            null
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun request(
-        url: String,
-        secret: String,
-        method: String,
-        body: String?,
-        cookie: String?,
-        timeoutMs: Int,
-    ): Int {
-        val connection = try {
-            URL(url).openConnection() as HttpURLConnection
-        } catch (e: Exception) {
-            return -1
-        }
-        return try {
-            connection.connectTimeout = timeoutMs
-            connection.readTimeout = timeoutMs
-            connection.useCaches = false
-            connection.requestMethod = method
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("Authorization", basic(secret))
-            if (!cookie.isNullOrEmpty()) connection.setRequestProperty("Cookie", cookie)
-            if (body != null) {
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                val bytes = body.toByteArray(StandardCharsets.UTF_8)
-                connection.setFixedLengthStreamingMode(bytes.size)
-                connection.outputStream.use { it.write(bytes) }
-            }
-            val status = connection.responseCode
-            // Drain the answer so the connection can be reused.
-            val stream: InputStream? = if (status >= 400) connection.errorStream else connection.inputStream
-            try {
-                stream?.use { it.readBytes() }
-            } catch (e: Exception) {
-                // Not important.
-            }
-            status
-        } catch (e: Exception) {
-            Log.w(TAG, "Request failed: $method $url", e)
-            -1
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun basic(secret: String): String = OpenCodeHttp.basicAuth(secret)
 }

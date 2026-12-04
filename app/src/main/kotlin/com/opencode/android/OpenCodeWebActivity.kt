@@ -37,7 +37,6 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.webkit.WebViewDatabase
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -199,12 +198,12 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             viewModel.pageLoaded = value
         }
 
-    /** HTTP Basic password of the local OpenCode server, see [OpenCodeBootstrap.getServerPassword]. */
-    private var serverPassword: String
-        get() = viewModel.serverPassword
-        set(value) {
-            viewModel.serverPassword = value
-        }
+    /**
+     * HTTP Basic password of the local OpenCode server. [SessionGateway] owns it; this accessor
+     * only reads the current value, so a rotation or a reinstall cannot leave a second copy
+     * behind in the ViewModel.
+     */
+    private val serverPassword: String get() = gateway.password
 
     /** Number of failed loads of the web UI, the automatic retry stops after a few of them. */
     private var loadFailures = 0
@@ -378,16 +377,9 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
         // Pre-populate the credentials of the realm the server announces
         // (WWW-Authenticate: Basic realm="Secure Area"), so the WebView answers the very first
-        // challenge of the page and of its fetch/XHR calls without a system dialog.
-        serverPassword = gateway.password
-        try {
-            @Suppress("DEPRECATION")
-            WebViewDatabase.getInstance(this).setHttpAuthUsernamePassword(
-                "127.0.0.1", "Secure Area", OpenCodeBootstrap.SERVER_USER, serverPassword,
-            )
-        } catch (e: Exception) {
-            // The callback below is the primary mechanism, this is only a head start.
-        }
+        // challenge of the page and of its fetch/XHR calls without a system dialog. The gateway
+        // owns the credential and the realm; the callback below remains the fallback.
+        gateway.seedHttpAuth()
 
         statusRetry.setOnClickListener { retryInstall() }
         statusDetailsToggle.setOnClickListener { toggleBootDetails() }
@@ -1070,7 +1062,8 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         loadFailures = 0
         probeFailures = 0
         pendingSessionId = sessionId
-        serverPassword = OpenCodeBootstrap.getServerPassword(this)
+        gateway.reloadPassword()
+        gateway.seedHttpAuth()
         bootFailure = null
         webView.visibility = View.GONE
         statusPanel.visibility = View.VISIBLE
@@ -1307,7 +1300,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             getString(R.string.opencode_picker_opening, directory.absolutePath),
             Snackbar.LENGTH_SHORT,
         )
-        val secret = OpenCodeBootstrap.getServerPassword(this)
+        val secret = gateway.password
         backgroundExecutor.execute {
             val status = OpenCodeApi.createSession(PORT, secret, directory.absolutePath)
             handler.post {
@@ -1347,7 +1340,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     private fun registerProject(directory: File) {
         if (!directory.isDirectory) return
         val workspaceChanged = OpenCodeSettings.setWorkspaceDir(this, directory.absolutePath)
-        val secret = OpenCodeBootstrap.getServerPassword(this)
+        val secret = gateway.password
         backgroundExecutor.execute {
             OpenCodeApi.createSession(PORT, secret, directory.absolutePath)
             // The server was spawned with the old cwd; respawn it so exec and the agent see the
@@ -1480,8 +1473,8 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     private fun openSession(id: String) {
         val sessionId = id.trim()
         if (!sessionId.startsWith("ses_")) return
-        OpenCodeSettings.setLastSessionId(this, sessionId)
-        OpenCodeSessionTracker.setActiveSession(sessionId)
+        // The gateway records the id, the tracker and the persisted last session in one step.
+        gateway.remember(sessionId)
         if (::terminalScreen.isInitialized) terminalScreen.hide()
         if (settingsPanel.visibility == View.VISIBLE) closeSettings()
         if (::filesScreen.isInitialized && filesScreen.isVisible) filesScreen.hide()
@@ -1521,12 +1514,12 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pendingSessionId = sessionId
         // The gateway owns the credential and the cookie: rebind the session to the new server,
         // keeping the chat id but dropping the token/cookie of the previous generation.
-        gateway.refreshPassword(OpenCodeBootstrap.getServerPassword(this))
+        gateway.reloadPassword()
         gateway.remember(sessionId)
         gateway.onGenerationChanged(RuntimeStateHolder.state.generation)
         gateway.clearCookies()
         gateway.clearHttpAuth()
-        serverPassword = gateway.password
+        gateway.seedHttpAuth()
         webView.visibility = View.INVISIBLE
         statusPanel.visibility = View.VISIBLE
         showBootStage(BootStage.UI)
@@ -1742,7 +1735,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 realm: String?,
             ) {
                 // The OpenCode 2.x server protects its API with HTTP Basic auth.
-                handler?.proceed(OpenCodeBootstrap.SERVER_USER, serverPassword)
+                handler?.proceed(RuntimeContract.AUTH_USER, serverPassword)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -1854,7 +1847,8 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pairAttempts = 0
         loadFailures = 0
         pendingSessionId = sessionId
-        serverPassword = OpenCodeBootstrap.getServerPassword(this)
+        gateway.reloadPassword()
+        gateway.seedHttpAuth()
         webView.visibility = View.GONE
         statusPanel.visibility = View.VISIBLE
         showBootStage(BootStage.UI)
@@ -1872,8 +1866,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     /** Report the route to the notification tracker and remember it across a process death. */
     private fun reportSession(url: String?) {
-        viewModel.reportSessionFromUrl(url)
-        OpenCodeWebViewModel.sessionIdOf(url)?.let { OpenCodeSettings.setLastSessionId(this, it) }
+        gateway.remember(OpenCodeWebViewModel.sessionIdOf(url))
     }
 
     // ------------------------------------------------------------------ install state
@@ -2080,8 +2073,8 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pairAttempts = 0
         pendingSessionId = null
         loadFailures = 0
-        gateway.refreshPassword(OpenCodeBootstrap.getServerPassword(this))
-        serverPassword = gateway.password
+        gateway.reloadPassword()
+        gateway.seedHttpAuth()
         bootFailure = null
 
         handler.removeCallbacks(bootTimeout)

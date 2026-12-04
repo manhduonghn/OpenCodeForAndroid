@@ -134,9 +134,6 @@ class OpenCodeWebViewModel : ViewModel() {
      */
     var pendingSessionId: String? = null
 
-    /** HTTP Basic password of the local server, the WebView answers its challenges with it. */
-    var serverPassword = ""
-
     /**
      * [OpenCodeService.serverGeneration] of the server the page was paired with. When the server
      * is replaced while the app is in the background (watchdog, restart, another app start), the
@@ -459,11 +456,6 @@ class OpenCodeWebViewModel : ViewModel() {
         } catch (e: Exception) {
             // A destroyed WebView throws here, the next resume creates a new one.
         }
-    }
-
-    /** Report a session from a native URL callback, before the injected script runs. */
-    fun reportSessionFromUrl(url: String?) {
-        OpenCodeSessionTracker.setActiveSession(sessionIdOf(url))
     }
 
     /**

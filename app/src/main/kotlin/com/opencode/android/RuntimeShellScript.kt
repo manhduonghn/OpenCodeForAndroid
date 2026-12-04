@@ -26,18 +26,10 @@ object RuntimeShellScript {
 
     /** Shell-only logic. Nothing here may assign a variable that [RuntimeContract.env] owns. */
     fun shellOnly(contract: RuntimeContract): String = buildString {
-        // The two roots of the sandbox, used by liboc-pathmap.so and oc-gopatch when a program
-        // that was downloaded later still contains the Termux paths. Neither is a process env
-        // variable: they are hints for the path translation preload. Their values come from the
-        // contract, never from a second set of app constants.
-        // These three values are also part of the initial shell environment produced by
-        // RuntimeContract.shellEnvironment(); read them from that one renderer instead of
-        // resolving them a second time here.
+        // OC_PREFIX/OC_USER_HOME (the hints of liboc-pathmap.so and oc-gopatch) are exported by
+        // RuntimeContract.shellExports(); this file must not repeat them. Only side effects that a
+        // process environment cannot express belong here.
         val shellEnv = contract.shellEnvironment()
-        val prefix = shellEnv.getValue("OC_PREFIX")
-        val home = shellEnv.getValue("OC_USER_HOME")
-        append("OC_PREFIX=\"\${OC_PREFIX:-").append(prefix).append("}\"; export OC_PREFIX\n")
-        append("OC_USER_HOME=\"\${OC_USER_HOME:-").append(home).append("}\"; export OC_USER_HOME\n")
         append("[ -d \"\$TMPDIR\" ] || mkdir -p \"\$TMPDIR\" 2>/dev/null\n")
         // targetSdk 36 cannot execve() files in app data. The bionic exec shim from
         // nativeLibraryDir is the replacement for the old "unset LD_PRELOAD" rule: shells

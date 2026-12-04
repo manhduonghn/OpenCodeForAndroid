@@ -149,9 +149,10 @@ data class RuntimeContract(
      * generated shell script. There is deliberately no second list of terminal variables.
      */
     fun shellEnvironment(terminal: Boolean = false): Map<String, String> {
+        // [env] already owns OC_PREFIX/OC_USER_HOME (RuntimeEnv.build writes them once) and the
+        // path-map preload reads those exact keys. Only the exec shim is added here: it is a
+        // process-local launcher detail, not part of the exported contract.
         val result = LinkedHashMap(env)
-        result["OC_PREFIX"] = prefix
-        result["OC_USER_HOME"] = home
         execShim?.let { result["LD_PRELOAD"] = it }
         if (terminal) result["OPENCODE_TERMINAL"] = "1"
         return result
@@ -182,12 +183,30 @@ data class RuntimeContract(
         return result
     }
 
+    /**
+     * The loader search path. Prefix libraries come first so a patched Termux build wins over the
+     * distribution copy, exactly like `oc_library_path()` in native/common/oc_contract.h and the
+     * native launcher. This is the only place the Kotlin side spells it out.
+     */
+    val libraryPathForLoader: String
+        get() = "$prefix/lib:$glibcLibDir"
+
     /** The shell command that executes the downloaded glibc binary through this prefix's loader. */
     fun launchCommand(pidFile: String): String {
-        val preloadArg = preload?.takeIf { it.isNotEmpty() }?.let { " --preload '${shellQuote(it)}'" }.orEmpty()
-        val exec = "exec '$loader'$preloadArg --library-path '${shellQuote(glibcLibDir)}'" +
+        val preloadPath = preload?.takeIf { it.isNotEmpty() }
+        val preloadArg = preloadPath?.let { " --preload '${shellQuote(it)}'" }.orEmpty()
+        // OC_REAL_EXE belongs to the loader route, not to the shared environment: exporting it
+        // here (only when pathmap is really preloaded) keeps it out of the bionic shells that
+        // inherit serverProcessEnvironment(), while the first glibc process still gets the true
+        // /proc/self/exe. pathmap's cmdline fallback covers a launch that omits it.
+        val realExe = if (preloadPath != null) {
+            "export OC_REAL_EXE='${shellQuote(binaryPath)}'; "
+        } else {
+            ""
+        }
+        val exec = "exec '$loader'$preloadArg --library-path '${shellQuote(libraryPathForLoader)}'" +
             " '${shellQuote(binaryPath)}' serve --hostname 127.0.0.1 --port $port"
-        return "echo \$\$ > '${shellQuote(pidFile)}'; $exec"
+        return "echo \$\$ > '${shellQuote(pidFile)}'; $realExe$exec"
     }
 
     /**
@@ -307,6 +326,13 @@ data class RuntimeContract(
         const val OPENCODE_PORT = "OPENCODE_PORT"
         const val BASH_ENV = "BASH_ENV"
 
+        /** The HTTP surface of the local server, in one place for every client. */
+        const val AUTH_USER = "opencode"
+        const val HEALTH_PATH = "/api/info"
+        const val PAIR_PATH = "/api/pair"
+        const val CONNECT_PATH = "/auth/connect/"
+        const val COOKIE_PREFIX = "opencode_session_"
+
         /** Read the hash a spawned server stamped into `$OC_HOME/.server-contract`. */
         fun readHash(file: File): String? = try {
             if (!file.isFile) null else file.readText().trim().ifEmpty { null }
@@ -399,7 +425,11 @@ object RuntimeEnv {
         env[RuntimeContract.BASH_ENV] = inputs.envScriptPath
         env["DEBIAN_FRONTEND"] = "noninteractive"
         env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
-        env["OC_REAL_EXE"] = inputs.binaryPath
+        // OC_REAL_EXE is route-local, not part of the shared environment: only a process that
+        // actually runs with liboc-pathmap.so preloaded may claim a different /proc/self/exe.
+        // native/oc-exec, oc-gopatch and oc-launcher set it on that route; a bionic shell that
+        // inherits this map must never see a stale value. pathmap recovers the target from
+        // /proc/self/cmdline when the loader is started by hand.
         // The W^X shim lives in nativeLibraryDir (apk_data_file). It is exported to shells and
         // child processes, but every glibc route strips LD_PRELOAD before starting ld-linux.
         inputs.execShim?.let { env["OC_EXEC_SHIM"] = it }
@@ -462,10 +492,10 @@ object RuntimeEnv {
             ptySocketDir = inputs.ptySocketDir,
             ripgrepPath = inputs.ripgrepPath,
             pathmapPath = inputs.pathmapPath,
-            healthPath = "/api/info",
-            authUser = "opencode",
-            pairPath = "/api/pair",
-            connectPath = "/auth/connect/",
+            healthPath = RuntimeContract.HEALTH_PATH,
+            authUser = RuntimeContract.AUTH_USER,
+            pairPath = RuntimeContract.PAIR_PATH,
+            connectPath = RuntimeContract.CONNECT_PATH,
             passwordRef = "sharedPreferences:server_password",
             env = env,
             apkStamp = inputs.apkStamp,

@@ -29,13 +29,14 @@ ptrace, không chroot, không sửa uid.
 | `native/gopatch/` | Chọn cách chạy một file: glibc qua loader, script qua interpreter, Go/C tĩnh qua bản vá |
 | `native/gosys/` | Blob và stub cho chương trình tĩnh/Go không dùng libc |
 | `native/pty-c/` | Daemon `opencode-pty` C/bionic của web terminal (không đi qua preload glibc) |
-| `OpenCodeBootstrap.kt` | Relocate chuỗi Termux trong ELF, patch `PT_INTERP`/RUNPATH, alias thư mục, self-heal |
+| `OpenCodeBootstrap.kt` | Relocate chuỗi Termux trong ELF, sửa shebang/`SHELL_PATH`, alias thư mục, self-heal; không patch `PT_INTERP` của OpenCode |
 
 Hai lớp bổ trợ nhau:
 
 - **Sửa file** (APK, lúc cài/self-heal) xử lý những gì đã biết trước: chuỗi Termux trong
-  rodata, interpreter, RUNPATH, shebang. Đây là thay đổi tối thiểu và không ảnh hưởng hành vi
-  chương trình.
+  rodata, shebang, `SHELL_PATH`. `PT_INTERP`/RUNPATH của binary OpenCode không bị sửa: binary
+  được chạy qua loader đã relocate trong APK. Đây là thay đổi tối thiểu và không ảnh hưởng hành
+  vi chương trình.
 - **Dịch lúc chạy** (preload) xử lý những gì đến sau: binary người dùng tải thêm, wheel có ELF,
   tool tự build, đường dẫn FHS, socket, port thấp.
 
@@ -139,11 +140,15 @@ sai chương trình hoặc tính sai thư mục cài đặt.
 
 Thiết kế:
 
-1. `OC_REAL_EXE` được đặt ở `startGlibc` (`native/gopatch/run.go`) và ở `OpenCodeBootstrap` khi
-   start `opencode` — luôn là target thật, không phải loader.
+1. `OC_REAL_EXE` được đặt ở `startGlibc` (`native/gopatch/run.go`), ở `oc-exec`/`oc-launcher`, ở
+   `RuntimeContract.launchCommand()` (chỉ trong lệnh `exec` khi có `--preload`) và ở
+   `OpenCodeBootstrap` khi start `opencode` — chỉ khi pathmap thực sự được preload, và luôn là
+   target thật, không phải loader. Env dùng chung (`RuntimeEnv.build`) không mang biến này, nên
+   shell bionic không bao giờ thừa hưởng một `/proc/self/exe` giả.
 2. Trong constructor, đọc `OC_REAL_EXE`; nếu trống thì suy ra từ `/proc/self/cmdline`, bỏ
    `argv[0]` (loader) và các option `--preload/--library-path/--argv0`, lấy argument đầu tiên
-   là file tồn tại.
+   là file tồn tại. Loader APK tên `liboc_ld.so` cũng phải được nhận là loader; chỉ so
+   `ld-linux`/`ld.so` sẽ khiến route này mất virtualize.
 3. `readlink`/`readlinkat` trả `g_real_exe` theo đúng ngữ nghĩa `readlink` (không NUL, cắt theo
    `size`) cho `/proc/self/exe`, `/proc/thread-self/exe` và `/proc/<pid-của-mình>/exe`.
 4. `open`/`openat`/`openat2`/`realpath` thay path bằng `g_real_exe`, giữ nguyên `errno` nếu file

@@ -33,23 +33,38 @@ The app combines the two techniques that make this possible:
 
    No `apt`/`dpkg` is involved, they would write into the real Termux prefix.
 
-2. **Running OpenCode** (the opencode-termux technique). The official npm
-   platform package is downloaded **once** (its `sha512` integrity value from
-   the registry is checked), the binary is extracted and its `PT_INTERP`
-   is pointed at the glibc loader of the toolchain:
+2. **Running OpenCode.** The official npm platform package is downloaded
+   **once** (its `sha512` integrity value from the registry is checked) and
+   extracted unchanged:
 
    ```
-   $PREFIX/glibc/lib/ld-linux-aarch64.so.1   <- PT_INTERP of the binary
    $HOME/.opencode/installed/opencode-v<ver>
    ```
 
-   Patching the interpreter (and only the interpreter, never `--set-rpath`) is
-   what makes the binary start **directly**. This matters for
-   `opencode serve`: the CLI spawns its own background server through
-   `/proc/self/exe`, and when the loader is passed explicitly that path is
-   `ld-linux`, so the child runs `ld-linux serve` and exits with
-   `serve: cannot open shared object file`. A directly started binary reports
-   itself as `/proc/self/exe` and the self-spawn works.
+   The binary keeps its Termux `PT_INTERP`. It is never patched, so an update
+   or downgrade only has to move the `installed` symlink. Every launch goes
+   through the relocated glibc loader shipped in the APK
+   (`nativeLibraryDir/liboc_ld.so`), with the prefix libraries and the
+   path-map preload:
+
+   ```
+   exec <nativeLibraryDir>/liboc_ld.so \
+       --preload $PREFIX/lib/liboc-pathmap.so \
+       --library-path $PREFIX/lib:$PREFIX/glibc/lib \
+       $HOME/.opencode/installed/opencode-v<ver> serve ...
+   ```
+
+   The APK copy is labelled `apk_data_file`, which targetSdk 36 may execute;
+   `$PREFIX` is app data and may not be exec'd directly. The same launcher is
+   used by `oc-run` for downloaded programs and by the exec shim for glibc
+   children.
+
+   Starting through the loader does not break `opencode serve`: the CLI
+   re-executes itself through `/proc/self/exe`, and `liboc-pathmap.so` makes
+   that path report the real program instead of `ld-linux`. On the next
+   `execve()` the path map routes the target back through the same loader, so
+   the self-spawn starts the CLI, not `ld-linux serve`. No `PT_INTERP` rewrite
+   and no `--set-rpath` are involved.
 
    The Termux glibc loader has `/data/data/com.termux/files/usr/glibc/...`
    compiled into its rodata. That prefix and the sandbox root
@@ -62,10 +77,11 @@ The app combines the two techniques that make this possible:
    `<dataDir>/etc -> $PREFIX/etc`, `bin`, `lib`, `share`, …). `app/build.gradle.kts`
    fails the build when the applicationId or a build type suffix makes that path a
    different length, and a replacement that would be longer than the string it
-   replaces is refused instead of moving every ELF offset. If the patch fails, the
-   app falls back to the explicit `ld-linux --library-path …` invocation for its
-   managed server; the terminal entry point is a direct symlink, so it needs a
-   successfully patched binary.
+   replaces is refused instead of moving every ELF offset. The relocation is
+   mandatory, not an optimization: the loader and `libc.so.6` resolve their own
+   support files from that compiled-in prefix. The APK ships the relocated loader
+   copy, and `ensureGlibcRelocated()` rewrites the prefix objects before every
+   spawn, so a package update is repaired before the server starts.
 
    The same replacement is applied to **every runtime object of the glibc
    directory**, not only to the loader. `libc.so.6` carries 21 compiled-in

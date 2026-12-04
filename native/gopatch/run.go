@@ -12,39 +12,22 @@ import (
 	"unsafe"
 )
 
-// The sandbox of this app. The values are also what the app exports as
-// OC_PREFIX / OC_USER_HOME; the constants are only a fallback for a shell that
-// starts oc-gopatch without the environment of the login profile.
-const (
-	defaultPrefix   = "/data/data/com.opencode.android/files/usr"
-	defaultUserHome = "/data/data/com.opencode.android/files/home"
-
-	// The roots that a program built for Termux still contains. A shebang or a
-	// path argument can name them even though they do not exist on the device.
-	termuxPrefix = "/data/data/com.termux/files/usr"
-	termuxHome   = "/data/data/com.termux/files/home"
-
-	systemLinker = "/system/bin/linker64"
-)
-
-func ocPrefix() string {
-	if v := os.Getenv("OC_PREFIX"); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	return defaultPrefix
-}
-
-func ocUserHome() string {
-	if v := os.Getenv("OC_USER_HOME"); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	return defaultUserHome
-}
-
 func runEnv() []string {
-	env := os.Environ()
-	env = setIfEmpty(env, "OC_PREFIX", ocPrefix())
-	env = setIfEmpty(env, "OC_USER_HOME", ocUserHome())
+	source := os.Environ()
+	env := make([]string, 0, len(source)+3)
+	// OC_REAL_EXE belongs to a route through liboc-pathmap.so. It is set again
+	// only by startGlibc(), so a stale value from a routed parent must not leak
+	// into a static, bionic or patched child.
+	realExe := ocEnvRealExe + "="
+	for _, entry := range source {
+		if strings.HasPrefix(entry, realExe) {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = setIfEmpty(env, ocEnvPrefix, ocPrefix())
+	env = setIfEmpty(env, ocEnvHome, ocUserHome())
+	env = setIfEmpty(env, ocEnvLibDir, ocGlibcLibDir())
 	return env
 }
 
@@ -67,12 +50,12 @@ func setIfEmpty(env []string, name, value string) []string {
 func realExeEnv(env []string, path string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, entry := range env {
-		if strings.HasPrefix(entry, "OC_REAL_EXE=") {
+		if strings.HasPrefix(entry, ocEnvRealExe+"=") {
 			continue
 		}
 		out = append(out, entry)
 	}
-	return append(out, "OC_REAL_EXE="+path)
+	return append(out, ocEnvRealExe+"="+path)
 }
 
 // withoutRealExe drops the override before an exec that does not go through the
@@ -80,7 +63,7 @@ func realExeEnv(env []string, path string) []string {
 func withoutRealExe(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
-		if strings.HasPrefix(entry, "OC_REAL_EXE=") {
+		if strings.HasPrefix(entry, ocEnvRealExe+"=") {
 			continue
 		}
 		out = append(out, entry)
@@ -107,10 +90,10 @@ func resolveProgram(name string) (string, error) {
 // sandbox, and unlike a patched Go program or a glibc program under the preload,
 // the helper has no path translation of its own.
 func resolveInputPath(name string) string {
-	if mapped, ok := mapRoot(name, termuxPrefix, ocPrefix()); ok {
+	if mapped, ok := mapRoot(name, ocTermuxPrefix, ocPrefix()); ok {
 		return mapped
 	}
-	if mapped, ok := mapRoot(name, termuxHome, ocUserHome()); ok {
+	if mapped, ok := mapRoot(name, ocTermuxHome, ocUserHome()); ok {
 		return mapped
 	}
 	return name
@@ -182,7 +165,7 @@ func startScript(path string, args []string, env []string, detail string) error 
 	}
 	interp := fields[0]
 	extra := fields[1:]
-	if filepath.Base(interp) == "env" {
+	if ocBaseName(interp) == "env" {
 		options := true
 		for len(extra) > 0 && options {
 			option := extra[0]
@@ -231,10 +214,10 @@ func startScript(path string, args []string, env []string, detail string) error 
 			if fileExists("/system/bin/sh") {
 				interp = "/system/bin/sh"
 			}
-		case strings.HasPrefix(interp, termuxPrefix):
-			interp = ocPrefix() + strings.TrimPrefix(interp, termuxPrefix)
-		case strings.HasPrefix(interp, termuxHome):
-			interp = ocUserHome() + strings.TrimPrefix(interp, termuxHome)
+		case strings.HasPrefix(interp, ocTermuxPrefix):
+			interp = ocPrefix() + strings.TrimPrefix(interp, ocTermuxPrefix)
+		case strings.HasPrefix(interp, ocTermuxHome):
+			interp = ocUserHome() + strings.TrimPrefix(interp, ocTermuxHome)
 		default:
 			relative := strings.TrimPrefix(interp, "/")
 			for _, root := range []string{ocPrefix(), ocUserHome()} {
@@ -253,7 +236,8 @@ func startScript(path string, args []string, env []string, detail string) error 
 	// A glibc interpreter needs the loader and the preload just like a direct
 	// glibc program. A dynamic bionic interpreter in app data needs Android's
 	// linker: execve() of app_data_file is denied with targetSdk >= 29.
-	switch kind, _, err := classifyFile(interp); {
+	kind, _, err := classifyFile(interp)
+	switch {
 	case err == nil && kind == "glibc":
 		return startGlibc(interp, argv, env)
 	case err == nil && (kind == "bionic" || kind == "dynamic"):
@@ -265,8 +249,8 @@ func startScript(path string, args []string, env []string, detail string) error 
 // startBionic runs a dynamic ELF from the app prefix through Android's linker.
 // The linker mmap()s the file, which W^X allows even though execve() is denied.
 func startBionic(path string, args []string, env []string) error {
-	argv := append([]string{systemLinker, path}, args[1:]...)
-	return syscall.Exec(systemLinker, argv, withoutRealExe(env))
+	argv := append([]string{ocSystemLinker, path}, args[1:]...)
+	return syscall.Exec(ocSystemLinker, argv, withoutRealExe(env))
 }
 
 // memfdCreate is the raw form of syscall.MemfdCreate, which is not exported by
@@ -334,10 +318,9 @@ func startGlibc(path string, args []string, env []string) error {
 		// error instead of hiding the real problem.
 		return syscall.Exec(path, args, withoutRealExe(env))
 	}
-	prefix := ocPrefix()
 	argv := []string{loader}
 	preloaded := false
-	if preload := filepath.Join(prefix, "lib", "liboc-pathmap.so"); fileExists(preload) {
+	if preload := ocPathmapPath(); fileExists(preload) {
 		argv = append(argv, "--preload", preload)
 		preloaded = true
 	}
@@ -348,7 +331,7 @@ func startGlibc(path string, args []string, env []string) error {
 		argv = append(argv, "--argv0", args[0])
 	}
 	argv = append(argv,
-		"--library-path", prefix+"/lib:"+prefix+"/glibc/lib",
+		"--library-path", ocLibraryPath(),
 		path,
 	)
 	if len(args) > 1 {
@@ -376,10 +359,13 @@ func loaderSupportsArgv0(loader string) bool {
 func findLoader() string {
 	// The app ships a relocated copy in nativeLibraryDir (apk_data_file). The
 	// copy in the prefix is app_data_file and cannot be exec'd with targetSdk 36.
-	if loader := os.Getenv("OC_GLIBC_LOADER"); loader != "" && fileExists(loader) {
-		if st, err := os.Stat(loader); err == nil && st.Mode().Perm()&0o111 != 0 {
-			return loader
-		}
+	if loader := os.Getenv(ocEnvLoader); loader != "" && ocIsExecutable(loader) {
+		return loader
+	}
+	// OC_GLIBC_LOADER may be stale after an APK update; the sibling of
+	// OC_EXEC_SHIM is the fresh loader from the same nativeLibraryDir.
+	if loader := ocShimLoader(); loader != "" {
+		return loader
 	}
 	dir := filepath.Join(ocPrefix(), "glibc", "lib")
 	entries, err := os.ReadDir(dir)
@@ -392,7 +378,7 @@ func findLoader() string {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		if st, err := os.Stat(path); err == nil && st.Mode()&0o111 != 0 {
+		if ocIsExecutable(path) {
 			return path
 		}
 	}

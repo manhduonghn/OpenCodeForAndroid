@@ -4,7 +4,8 @@ Tài liệu ghi lại các bản vá, bài học và giới hạn của những 
 prefix của app. Nội dung được đúc kết từ việc kiểm chứng trên thiết bị thật và từ thiết kế
 nội bộ của repo:
 
-- **Sửa file** (relocation, `PT_INTERP`, RUNPATH, shebang) cho những gì đã biết trước.
+- **Sửa file** (relocation chuỗi Termux, shebang, `SHELL_PATH`) cho những gì đã biết trước.
+  `PT_INTERP` của binary OpenCode **không** bị vá: nó luôn chạy qua loader trong APK.
 - **Dịch đường dẫn lúc chạy** (`liboc-pathmap.so`) cho binary tải thêm, wheel có ELF và các
   đường dẫn FHS phát sinh sau khi cài.
 - **Vá binary tĩnh/Go** (`native/gosys`, `native/gopatch`) cho chương trình không dùng libc.
@@ -16,7 +17,7 @@ Các cơ chế đã có trong repo (đánh dấu để tham chiếu, không cầ
 | Cơ chế | Vị trí trong code |
 | --- | --- |
 | Relocation cùng độ dài `com.termux/files/usr` (31) → `DATA_DIR` (31) trong rodata của ELF | `OpenCodeBootstrap.relocateLoader` / `relocateGlibc`, `ElfStrings` |
-| Patch PT_INTERP về loader glibc của prefix + fallback `ld-linux --library-path` | `installBinary`, `repairNativeInterp` |
+| Không vá `PT_INTERP`; chạy binary qua loader đã relocate trong APK (`liboc_ld.so --library-path --preload liboc-pathmap`) | `RuntimeContract.launchCommand`, `OpenCodeBootstrap.wrapExecutable`, `runOpenCodeBinary` |
 | Alias cấp 1: mọi thư mục top-level của prefix được symlink vào `DATA_DIR` vì không đủ độ dài cho 1 alias duy nhất | `ensurePathAliases` |
 | Exec/path translation qua loader glibc + `liboc-pathmap.so` cho OpenCode | `runOpenCodeBinary`, `OpenCodeService`, `oc-launcher` |
 | Symlink tuyệt đối của Termux → tương đối; shebang → `$PREFIX`; ELF của git mang `SHELL_PATH` được vá | `OpenCodePackages` (extractor + `repair`) |
@@ -207,7 +208,7 @@ quyết định chính.
 
 | Thư viện / binary | Vấn đề áp lên prefix | Điều kiện xuất hiện | App đã vá? |
 | --- | --- | --- | --- |
-| glibc loader + libc | PT_INTERP / thư viện theo com.termux | mọi pkg cài qua core | ✅ relocation + alias |
+| glibc loader + libc | đường dẫn `com.termux` cắm trong loader/libc | mọi pkg cài qua core | ✅ relocation + alias; binary chạy qua loader APK |
 | OpenSSL (node/curl/gh) | config/modules path cũ | cài `openssl`, `nodejs`… | ✅ OPENSSL_CONF/MODULES/ENGINES |
 | libcurl | CA file cứng cert.pem prefix cũ | mọi HTTPS | ✅ GIT_CONFIG sslCAInfo + SSL_CERT_FILE/CURL_CA_BUNDLE (đã đủ) |
 | git | GIT_EXEC_PATH/SHELL_PATH/templates/system config/gitattributes | cài git | ✅ hết |

@@ -119,6 +119,11 @@ if [ -n "$loader_src" ] && [ -e "$loader_src" ]; then
   mkdir -p "$OC_PREFIX/glibc/lib"
   ln -sfn "$loader_src" "$OC_PREFIX/glibc/lib/$loader_name"
   export OC_TEST_LOADER="$OC_PREFIX/glibc/lib/$loader_name"
+  # The APK ships the loader as liboc_ld.so; /proc/self/exe reports that name,
+  # so pathmap must recognise it and still virtualize the real target.
+  cp -f "$loader_src" "$build/liboc_ld.so"
+  chmod 0755 "$build/liboc_ld.so"
+  export OC_TEST_APK_LOADER="$build/liboc_ld.so"
   # --argv0 arrived in glibc 2.33; the routing only adds it when it is present.
   if grep -aq -- '--argv0' "$loader_src"; then
     export OC_TEST_EXPECT_ARGV0=oc-route-fixture

@@ -80,3 +80,47 @@ func TestLoaderSupportsArgv0(t *testing.T) {
 		t.Fatal("a loader without --argv0 should not report support")
 	}
 }
+
+func TestPrefixContractPrecedence(t *testing.T) {
+	t.Setenv("OC_PREFIX", "/oc/prefix")
+	t.Setenv("PREFIX", "/termux/prefix")
+	if got := ocPrefix(); got != "/oc/prefix" {
+		t.Fatalf("ocPrefix = %q, want the OC_PREFIX contract key", got)
+	}
+	t.Setenv("OC_PREFIX", "")
+	if got := ocPrefix(); got != "/termux/prefix" {
+		t.Fatalf("ocPrefix without OC_PREFIX = %q, want the PREFIX fallback", got)
+	}
+}
+
+func TestFindLoaderRecoversFromStaleApkLoader(t *testing.T) {
+	prefix := t.TempDir()
+	t.Setenv("OC_PREFIX", prefix)
+	prefixLoader := filepath.Join(prefix, "glibc", "lib", "ld-linux-aarch64.so.1")
+	if err := os.MkdirAll(filepath.Dir(prefixLoader), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prefixLoader, []byte("loader"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	appDir := t.TempDir()
+	apkLoader := filepath.Join(appDir, "liboc_ld.so")
+	if err := os.WriteFile(apkLoader, []byte("loader"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OC_EXEC_SHIM", filepath.Join(appDir, "liboc_exec.so"))
+	t.Setenv("OC_GLIBC_LOADER", filepath.Join(appDir, "stale-loader"))
+
+	if got := findLoader(); got != apkLoader {
+		t.Fatalf("findLoader = %q, want the loader beside OC_EXEC_SHIM", got)
+	}
+}
+
+func TestLibraryPathUsesPrefixLibAndGlibcOverride(t *testing.T) {
+	t.Setenv("OC_PREFIX", "/oc/prefix")
+	t.Setenv("OC_GLIBC_LIB_DIR", "/oc/glibc/lib")
+	if got, want := ocLibraryPath(), "/oc/prefix/lib:/oc/glibc/lib"; got != want {
+		t.Fatalf("ocLibraryPath = %q, want %q", got, want)
+	}
+}

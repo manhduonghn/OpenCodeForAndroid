@@ -92,6 +92,21 @@ class RuntimeContractTest {
     }
 
     @Test
+    fun shellScriptDefinesTheSandboxHintsExactlyOnce() {
+        val script = RuntimeShellScript.render(RuntimeEnv.build(inputs()))
+        // The old script repeated OC_PREFIX/OC_USER_HOME after RuntimeContract had already
+        // exported them. Two definitions with the same name are how the shell and the server
+        // environment drifted apart, so the count is part of the contract.
+        for (key in listOf("OC_PREFIX", "OC_USER_HOME")) {
+            assertEquals(
+                "$key must be defined by RuntimeContract.shellExports only",
+                1,
+                Regex("\\b$key=").findAll(script).count(),
+            )
+        }
+    }
+
+    @Test
     fun generatedShellScriptKeepsOnlyShellBehaviourOutsideTheContract() {
         val script = RuntimeShellScript.render(RuntimeEnv.build(inputs()))
         assertTrue(script.contains("Generated from RuntimeContract"))
@@ -277,6 +292,18 @@ class RuntimeContractTest {
         assertTrue(command.contains("exec '"))
         assertTrue(command.contains("--preload '"))
         assertTrue(command.contains("--library-path '"))
+        assertTrue(
+            command.contains(
+                "--library-path '/data/data/com.opencode.android/files/usr/lib:" +
+                    "/data/data/com.opencode.android/files/usr/glibc/lib'",
+            ),
+        )
         assertTrue(command.contains("serve --hostname 127.0.0.1 --port 49374"))
+        // The override lives in the exec command, not in the shared environment.
+        assertTrue(command.contains("export OC_REAL_EXE='"))
+        assertFalse(contract.env.containsKey("OC_REAL_EXE"))
+
+        val withoutPreload = RuntimeEnv.build(inputs().copy(preload = null)).launchCommand("/pid")
+        assertFalse(withoutPreload.contains("OC_REAL_EXE"))
     }
 }

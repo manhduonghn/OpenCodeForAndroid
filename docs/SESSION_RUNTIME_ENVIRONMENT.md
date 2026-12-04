@@ -334,14 +334,20 @@ retry cold-start (native cấp `allowRetry`), làm **P0+P1+P2** cùng một đ�
   LD_PRELOAD`, cache npm/pip, PERL5LIB/RUBYLIB), không còn bản sao `export` nào của `env`.
   Trong `OpenCodeService`:
   - `buildContract()` là adapter Android duy nhất (đọc bootstrap, stamp APK/packages/native);
-  - `writeRuntimeContract()` ghi `$OC_HOME/runtime.json` + `.server-contract` (hash) lúc spawn;
+  - `writeRuntimeContract(contract, stampServer)` tách hai việc: `runtime.json` luôn được cập
+    nhật trước quyết định adopt/spawn, còn `.server-contract` **chỉ** được ghi sau một spawn.
+    Trước đây hàm này ghi cả hash trước khi kiểm tra adopt, nên `serverEnvironmentCurrent()` so
+    contract hiện tại với chính nó và luôn cho rằng orphan của bản cũ là "current";
   - `serverEnvironmentCurrent()` giờ chỉ so `readHash(.server-contract) == contractHash()`,
     thay cho danh sách `expected` cũ; adopt vẫn bắt buộc `/api/info` 200 + password đúng.
 - **Tầng B — `RuntimeState.kt` + service/watchdog:** `RuntimeStateMachine`/`RuntimeStateHolder`
-  là nguồn chân lý. Service phát `BOOTSTRAP_STARTED`/`RUNTIME_READY`/`START_REQUESTED`/
-  `STOP_REQUESTED`, `STARTING` lúc spawn, generation **tăng đúng 1** trong `markServerRunning()`,
-  và `confirmHealthy()` chuyển `HEALTHY` chỉ sau `/api/info` 200. `checkServerAlive()` và
-  `OpenCodeService.ensureHealthy()` (watchdog dùng) đều gọi `/api/info`, không còn TCP-only.
+  là nguồn chân lý. Service chỉ phát event (`bootstrapStarted()`, `runtimeReady()`,
+  `startRequested()`, `serverSpawned()`, `healthOk()`, …); không còn `publishState()` hay
+  `RuntimeState(...)` tự dựng. `RESTART_REQUESTED` cấp generation mới ngay, spawn kế tiếp giữ
+  nguyên số đó, nên một lần restart **tăng đúng 1**. `STOPPED` là trạng thái cuối: mọi event tự
+  động bị bỏ qua. `confirmHealthy()` chuyển `HEALTHY` chỉ sau `/api/info` 200 và chỉ khi
+  generation chưa đổi. `checkServerAlive()` và `OpenCodeService.ensureHealthy()` (watchdog dùng)
+  đều dùng `LoopbackHttp.healthy()`, không còn TCP-only hay `serverVersion()` song song.
 - **Tầng C — `SessionGateway.kt` (mới):** pair/redeem/verify/cookie/URL chỉ ở một class.
   `SessionRef` giữ `id`, xoá `token` khi đổi generation. Activity không còn tự sửa cookie hay
   đọc `serverGeneration()` theo đồng hồ.
@@ -353,11 +359,14 @@ retry cold-start (native cấp `allowRetry`), làm **P0+P1+P2** cùng một đ�
 
 ### Kiểm chứng đã thêm
 
-- `RuntimeStateMachineTest.kt` — transition, generation +1, `SessionRef` giữ id/bỏ token.
+- `RuntimeStateMachineTest.kt` — boot, health loss/recovery, restart tăng đúng 1, spawn tự phát
+  sinh, adopt orphan, `STOPPED` thắng mọi event tự động, health của process cũ không lọt vào
+  restart, `SessionRef` giữ id/bỏ token.
 - `RuntimeContractTest.kt` — render lặp lại giống nhau, hash đổi khi sửa 1 biến, secret không
   xuất hiện trong `toJson()`/`shellExports()` nhưng có trong `spawnEnvironment()`, shell-quote,
-  launch command; script sinh ra có đúng một `export` cho mỗi biến của contract, chỉ chứa helper
-  thuần shell, và export cả path tuỳ chọn (JDK/SDK/OpenSSL/Git).
+  launch command; script sinh ra có đúng một `export` cho mỗi biến của contract **và đúng một
+  định nghĩa cho `OC_PREFIX`/`OC_USER_HOME`**, chỉ chứa helper thuần shell, và export cả path
+  tuỳ chọn (JDK/SDK/OpenSSL/Git).
 
 ### Chưa làm được trong môi trường này
 
@@ -382,7 +391,8 @@ restart server đúng một lần theo contract.
 
 - `RuntimeContract.shellEnvironment()` là renderer duy nhất cho env của **terminal native** và
   của **shell do `opencode-pty` spawn** (cả PTY lẫn pipe của tool `shell`): lấy trực tiếp
-  `contract.env`, thêm `OC_PREFIX`/`OC_USER_HOME` và `LD_PRELOAD` (exec shim). `TerminalLauncher`
+  `contract.env` (đã có `OC_PREFIX`/`OC_USER_HOME`), chỉ thêm `LD_PRELOAD` (exec shim) và
+  `OPENCODE_TERMINAL`. `TerminalLauncher`
   bỏ bản đồ `HOME`/`PATH`/`LD_LIBRARY_PATH`/`TERMINFO` tự dựng trước đây; phần fallback chỉ ghi
   đè `PATH`, `SHELL`, `PS1`, `ENV` của Android.
 - `RuntimeEnv.build()` đưa `TERMINFO` vào contract thay vì để terminal tự tính. Vì

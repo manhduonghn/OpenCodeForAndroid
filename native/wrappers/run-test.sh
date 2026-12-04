@@ -67,4 +67,30 @@ printf '#!/bin/sh\necho rg-ok\n' > "$work/prefix/bin/rg"
 chmod 0755 "$work/prefix/bin/rg"
 [ "$(PREFIX="$work/prefix" "$work/oc-rg" --version)" = "rg-ok" ]
 
+echo "wrapper-test: oc-rg rebuilds LD_LIBRARY_PATH for the prefix ripgrep"
+mkdir -p "$work/rg-lib/prefix/bin" "$work/rg-lib/prefix/lib"
+printf '#!/bin/sh\nprintf "%%s\\n" "$LD_LIBRARY_PATH"\n' > "$work/rg-lib/prefix/bin/rg"
+chmod 0755 "$work/rg-lib/prefix/bin/rg"
+rg_lib=$(env -u LD_LIBRARY_PATH OC_PREFIX="$work/rg-lib/prefix" "$work/oc-rg")
+[ "$rg_lib" = "$work/rg-lib/prefix/lib" ]
+
+echo "wrapper-test: OC_PREFIX wins over PREFIX for argv[0] dispatch"
+mkdir -p "$work/contract/app/bin" "$work/contract/legacy/bin"
+: > "$work/contract/app/bin/choice"
+: > "$work/contract/legacy/bin/choice"
+chmod 0755 "$work/contract/app/bin/choice" "$work/contract/legacy/bin/choice"
+ln -sf "$work/oc-run" "$work/choice"
+export OC_WRAPPER_TEST_LOG="$work/contract.args"
+PREFIX="$work/contract/legacy" OC_PREFIX="$work/contract/app" \
+  "$work/choice" arg
+expected=$(printf 'run\n--\n%s/bin/choice\narg' "$work/contract/app")
+[ "$(cat "$OC_WRAPPER_TEST_LOG")" = "$expected" ]
+
+echo "wrapper-test: oc-rg uses OC_PREFIX before PREFIX"
+mkdir -p "$work/rg-app/bin" "$work/rg-legacy/bin"
+printf '#!/bin/sh\necho rg-app\n' > "$work/rg-app/bin/rg"
+printf '#!/bin/sh\necho rg-legacy\n' > "$work/rg-legacy/bin/rg"
+chmod 0755 "$work/rg-app/bin/rg" "$work/rg-legacy/bin/rg"
+[ "$(OC_PREFIX="$work/rg-app" PREFIX="$work/rg-legacy" "$work/oc-rg")" = "rg-app" ]
+
 echo "wrapper-test: ok"

@@ -1,20 +1,20 @@
 package com.opencode.android
 
 import android.util.Base64
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.nio.charset.StandardCharsets
 
 /**
- * Small HTTP helpers that the loopback client, the activity and the services share.
+ * Credential and socket helpers shared by the loopback client, the activity and the services.
  *
- * Keeping the credentials and the port probe in one place matters: the server accepts a request
- * only when the user name and the password are encoded exactly the same way everywhere.
+ * Keeping the user name and password encoding in one place matters: the server accepts a request
+ * only when they are encoded exactly the same way everywhere. The actual requests live in
+ * [LoopbackHttp]; the port probe is re-exported here so callers that only need reachability do not
+ * depend on the HTTP client.
  */
 object OpenCodeHttp {
 
     /** Value of the `Authorization` header for the local OpenCode server. */
-    fun basicAuth(secret: String): String = basicAuth(OpenCodeBootstrap.SERVER_USER, secret)
+    fun basicAuth(secret: String): String = basicAuth(RuntimeContract.AUTH_USER, secret)
 
     /** Value of the `Authorization` header for an arbitrary user, eg. a GitHub token. */
     fun basicAuth(user: String, secret: String): String =
@@ -24,10 +24,6 @@ object OpenCodeHttp {
         )
 
     /** True when something accepts a TCP connection on the loopback [port]. */
-    fun isPortOpen(port: Int, timeoutMs: Int = 500): Boolean = try {
-        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), timeoutMs) }
-        true
-    } catch (e: Exception) {
-        false
-    }
+    fun isPortOpen(port: Int, timeoutMs: Int = 500): Boolean =
+        LoopbackHttp.isPortOpen(port, timeoutMs)
 }

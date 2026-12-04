@@ -1,77 +1,90 @@
 /*
- * liboc_rg.so -- ripgrep cache entry for targetSdk 36.
+ * oc-rg.c -- the ripgrep entry point for targetSdk 36.
  *
  * OpenCode (a glibc process) execs its configured ripgrep binary directly. A
- * script or binary under $PREFIX is app_data_file and cannot be executed with
- * targetSdk >= 29. The cache entry is therefore a symlink to this APK library.
- * It starts the prefix ripgrep through Android's system linker, which may mmap
- * the app-data ELF even though it may not execve() it.
+ * binary or script under $PREFIX is app_data_file and cannot be execve'd with
+ * targetSdk 29+. The installer therefore points the ripgrep cache entry at this
+ * APK library, and the wrapper starts $PREFIX/bin/rg through Android's system
+ * linker. The linker mmap()s the app-data ELF without execve().
+ *
+ * The contract gives the bionic shim and the APK loader to the ripgrep process:
+ * a bionic ripgrep can then start prefix programs itself, and a glibc child still
+ * finds the relocated loader.
  */
 #define _GNU_SOURCE
-#include <limits.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
+#include <sys/syscall.h>
 
-#define DEFAULT_PREFIX "/data/data/com.opencode.android/files/usr"
-#define SYSTEM_LINKER "/system/bin/linker64"
-#define SHIM "liboc_exec.so"
-#define LOADER "liboc_ld.so"
+#include "../common/oc_contract.h"
 
-/* Avoid snprintf here: gcc -Wformat-truncation cannot prove the fixed suffix fits. */
-static int join_path(char *out, size_t size, const char *dir, const char *suffix) {
-    size_t dir_len = strlen(dir);
-    size_t suffix_len = strlen(suffix);
-    if (dir_len + 1 + suffix_len + 1 > size) return -1;
-    memcpy(out, dir, dir_len);
-    out[dir_len] = '/';
-    memcpy(out + dir_len + 1, suffix, suffix_len + 1);
-    return 0;
+extern char **environ;
+
+static void set_default(const char *name, const char *value) {
+    const char *current = getenv(name);
+    if (current == NULL || current[0] == '\0') setenv(name, value, 1);
 }
 
 int main(int argc, char **argv) {
-    const char *prefix = getenv("PREFIX");
-    if (prefix == NULL || prefix[0] == '\0') prefix = getenv("OC_PREFIX");
-    if (prefix == NULL || prefix[0] == '\0') prefix = DEFAULT_PREFIX;
+    const char *prefix = oc_prefix();
+    const char *home = oc_home();
+    set_default(OC_ENV_PREFIX, prefix);
+    set_default(OC_ENV_HOME, home);
+    // This process is bionic; a stale OC_REAL_EXE belongs to the glibc parent's
+    // loader route and must not describe the ripgrep process.
+    unsetenv(OC_ENV_REAL_EXE);
 
     char self[PATH_MAX];
-    ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 1);
-    if (length <= 0) return 127;
-    self[length] = '\0';
-    char *slash = strrchr(self, '/');
-    if (slash == NULL) return 127;
-    *slash = '\0';
+    if (oc_self_dir(self, sizeof(self)) != 0) return 127;
 
     char shim[PATH_MAX];
     char loader[PATH_MAX];
-    if (join_path(shim, sizeof(shim), self, SHIM) != 0 ||
-        join_path(loader, sizeof(loader), self, LOADER) != 0) return 127;
-    if (access(shim, F_OK) == 0) {
-        setenv("LD_PRELOAD", shim, 1);
-        setenv("OC_EXEC_SHIM", shim, 1);
+    if (oc_join(shim, sizeof(shim), self, OC_LIB_EXEC) != 0 ||
+        oc_join(loader, sizeof(loader), self, OC_LIB_LOADER) != 0) {
+        return 127;
     }
-    if (access(loader, F_OK) == 0) setenv("OC_GLIBC_LOADER", loader, 1);
+    if (oc_is_executable(shim)) {
+        setenv("LD_PRELOAD", shim, 1);
+        setenv(OC_ENV_SHIM, shim, 1);
+    }
+    if (oc_is_executable(loader)) setenv(OC_ENV_LOADER, loader, 1);
+
+    char glibc_dir[PATH_MAX];
+    if (oc_join(glibc_dir, sizeof(glibc_dir), prefix, "glibc/lib") == 0) {
+        set_default(OC_ENV_LIB_DIR, glibc_dir);
+    }
+
+    /*
+     * The glibc server strips LD_LIBRARY_PATH before it starts ld-linux, so the
+     * cache entry it execs has none. The prefix ripgrep is a bionic Termux build
+     * with DT_NEEDED libraries in $PREFIX/lib; rebuild the path before the linker
+     * loads it.
+     */
+    char lib_dir[PATH_MAX];
+    if (oc_join(lib_dir, sizeof(lib_dir), prefix, "lib") == 0) {
+        oc_prepend_library_path(lib_dir);
+    }
 
     char binary[PATH_MAX];
-    if (join_path(binary, sizeof(binary), prefix, "bin/rg") != 0) return 127;
-    if (access(binary, F_OK) != 0) {
+    if (oc_join(binary, sizeof(binary), prefix, "bin/rg") != 0) return 127;
+    if (!oc_is_regular(binary)) {
         fprintf(stderr, "oc-rg: missing %s\n", binary);
         return 127;
     }
 
     char **next = calloc((size_t)argc + 3, sizeof(char *));
     if (next == NULL) return 125;
-    next[0] = (char *)SYSTEM_LINKER;
+    next[0] = (char *)OC_SYSTEM_LINKER;
     next[1] = binary;
     for (int i = 1; i < argc; i++) next[i + 1] = argv[i];
     next[argc + 1] = NULL;
-    execv(SYSTEM_LINKER, next);
+    syscall(SYS_execve, OC_SYSTEM_LINKER, next, environ);
 
-    /* Fallback for a static ripgrep build, which the linker cannot load. */
+    /*
+     * A static ripgrep build cannot be loaded by the linker. Fall back to the
+     * kernel route; on the host this also runs a script-based test double.
+     */
     char **fallback = calloc((size_t)argc + 1, sizeof(char *));
     if (fallback == NULL) return 125;
-    fallback[0] = argc > 0 && argv[0] != NULL ? argv[0] : (char *)"rg";
+    fallback[0] = (argc > 0 && argv[0] != NULL) ? argv[0] : (char *)"rg";
     for (int i = 1; i < argc; i++) fallback[i] = argv[i];
     execv(binary, fallback);
     perror("oc-rg");

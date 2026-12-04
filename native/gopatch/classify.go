@@ -203,7 +203,7 @@ func classifyFile(path string) (string, string, error) {
 	}
 	if img.Interp != "" {
 		switch {
-		case strings.Contains(img.Interp, "ld-linux") || strings.Contains(img.Interp, "ld.so"):
+		case ocIsGlibcLoader(img.Interp):
 			return "glibc", img.Interp, nil
 		case strings.Contains(img.Interp, "linker"):
 			return "bionic", img.Interp, nil

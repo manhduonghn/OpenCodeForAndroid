@@ -116,6 +116,14 @@ extern char **environ;
 #define OC_SEMAPHORE_FD 9
 
 /*
+ * The APK ships the relocated loader as liboc_ld.so. /proc/self/exe reports that
+ * name, not the Termux ld-linux name, so loader detection must recognise it;
+ * otherwise a server started through the APK loader looks like a normal process
+ * and loses the /proc/self/exe virtualisation (and the cmdline fallback).
+ */
+#define OC_APK_LOADER "liboc_ld.so"
+
+/*
  * The relocated libandroid-posix-semaphore.so builds names below
  * /proc/self/fd/9/ (padded to 40 bytes). The descriptor is inherited across execve because this
  * helper never sets FD_CLOEXEC. Use a raw syscall here so the call does not go
@@ -812,6 +820,7 @@ static ssize_t read_cmdline_raw(char *buf, size_t size) {
 static int name_is_loader(const char *base) {
     if (base == NULL) return 0;
     if (strstr(base, "ld-linux") != NULL) return 1;
+    if (strcmp(base, OC_APK_LOADER) == 0) return 1;
     if (strcmp(base, "ld.so") == 0) return 1;
     return strncmp(base, "ld-", 3) == 0 && strstr(base, ".so") != NULL;
 }
