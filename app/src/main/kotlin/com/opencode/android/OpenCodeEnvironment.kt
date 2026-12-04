@@ -113,7 +113,7 @@ internal object OpenCodeEnvironment {
     private fun writePackageEnvironment(context: Context?) {
         val etc = File(OpenCodeBootstrap.PREFIX, "etc")
         if (!etc.isDirectory && !etc.mkdirs()) {
-            Log.w(LOG_TAG, "Could not create $etc")
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not create $etc")
             return
         }
         // Seed the trust store and the git config first: the contract reads both files when it
@@ -163,13 +163,13 @@ internal object OpenCodeEnvironment {
             try {
                 Files.createSymbolicLink(link.toPath(), wrapper.toPath())
             } catch (e: IOException) {
-                Log.w(LOG_TAG, "Could not create exec wrapper $link: ${e.message}")
+                Log.w(OpenCodeBootstrap.LOG_TAG, "Could not create exec wrapper $link: ${e.message}")
             }
         }
         try {
             File(dir, ".stamp").writeText("")
         } catch (e: IOException) {
-            Log.w(LOG_TAG, "Could not stamp exec wrapper dir: ${e.message}")
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not stamp exec wrapper dir: ${e.message}")
         }
     }
 
@@ -250,23 +250,23 @@ internal object OpenCodeEnvironment {
         val data = try {
             assets.open(OpenCodeBootstrap.CA_BUNDLE_ASSET).use { it.readBytes() }
         } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not read $OpenCodeBootstrap.CA_BUNDLE_ASSET from the APK", e)
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read $OpenCodeBootstrap.CA_BUNDLE_ASSET from the APK", e)
             return
         }
         val digest = try {
             toHex(MessageDigest.getInstance("SHA-256").digest(data))
         } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not hash $OpenCodeBootstrap.CA_BUNDLE_ASSET", e)
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not hash $OpenCodeBootstrap.CA_BUNDLE_ASSET", e)
             return
         }
         if (digest != OpenCodeBootstrap.CA_BUNDLE_SHA256) {
-            Log.e(LOG_TAG, "The CA bundle asset does not match its SHA-256, ignoring it.")
+            Log.e(OpenCodeBootstrap.LOG_TAG, "The CA bundle asset does not match its SHA-256, ignoring it.")
             return
         }
 
         val parent = target.parentFile ?: return
         if (!parent.isDirectory && !parent.mkdirs()) {
-            Log.w(LOG_TAG, "Could not create the directory $parent")
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not create the directory $parent")
             return
         }
         var temp: File? = null
@@ -290,9 +290,9 @@ internal object OpenCodeEnvironment {
                 }
             }
             temp = null
-            Log.i(LOG_TAG, "Installed the CA bundle of the app at $target")
+            Log.i(OpenCodeBootstrap.LOG_TAG, "Installed the CA bundle of the app at $target")
         } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not install the CA bundle", e)
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not install the CA bundle", e)
         } finally {
             temp?.let { OpenCodeFiles.deleteQuietly(it) }
         }
@@ -313,11 +313,11 @@ internal object OpenCodeEnvironment {
     private fun isUsableCaBundle(file: File): Boolean {
         if (!file.isFile || file.length() < OpenCodeBootstrap.MIN_CA_BUNDLE_SIZE) return false
         return try {
-            val text = file.readText(StandardCharsets.US_ASCII)
+            val text = file.readText(Charsets.US_ASCII)
             text.contains("-----BEGIN CERTIFICATE-----") &&
                 text.contains("-----END CERTIFICATE-----")
         } catch (e: Exception) {
-            Log.w(LOG_TAG, "Could not read $file", e)
+            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read $file", e)
             false
         }
     }
@@ -406,7 +406,7 @@ internal object OpenCodeEnvironment {
     fun installedBinary(): File? {
         val link = File(OpenCodeBootstrap.LINK_PATH)
         if (!link.exists()) {
-            return File(INSTALL_DIR).listFiles()
+            return File(OpenCodeBootstrap.INSTALL_DIR).listFiles()
                 ?.firstOrNull { it.isFile && it.name.startsWith("opencode-v") }
         }
         return OpenCodeBootstrap.resolveLink(link)
