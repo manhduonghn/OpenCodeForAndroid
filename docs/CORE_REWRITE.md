@@ -255,7 +255,7 @@ Một contract duy nhất cho 4 lớp:
 - `OpenCodeWebActivity` tách thành các controller nhỏ.
 - Thống nhất storage/settings/preferences thành một schema có version.
 
-Trạng thái thực tế sau các commit `b630357`…`181ded4` (đối chiếu code, không chỉ docs):
+Trạng thái thực tế sau các commit tách lõi (đối chiếu code, không chỉ docs):
 
 | Mục | Trạng thái | Bằng chứng |
 | --- | --- | --- |
@@ -267,8 +267,8 @@ Trạng thái thực tế sau các commit `b630357`…`181ded4` (đối chiếu 
 | Path/const tách khỏi bootstrap | ✅ | `RuntimePaths.kt`; bootstrap giữ alias `internal const val X = RuntimePaths.X` |
 | Một client release/version dùng chung | ✅ | `OpenCodeRelease.kt`; installer và `OpenCodeApi.latestVersion()` cùng đọc |
 | JSON settings (repo/editor) có version | ✅ | `VersionedJson.kt` (`schemaVersion` + đọc dữ liệu cũ) |
-| Installer/repair/entrypoints/notification | ✅ | `OpenCodeInstaller.kt`; `OpenCodeBootstrap` còn ~890 dòng facade + state |
-| `OpenCodeWebActivity` controller | 🟡 | `BootStepper.kt` tách phần stepper; activity còn ~2.220 dòng |
+| Installer/repair/entrypoints/notification | ✅ | `OpenCodeInstaller.kt`; state ở `InstallStateStore.kt`, quyết định ở `InstallCoordinator.kt`, hằng số ở `RuntimeConfig.kt`; `OpenCodeBootstrap` còn ~230 dòng facade |
+| `OpenCodeWebActivity` controller | ✅ | `BootStepper.kt`, `UpdatesController.kt`, `BatteryController.kt`, `StorageAccessController.kt`; activity còn ~2.150 dòng web shell/session/install |
 
 Đợt này đã sửa thêm một lỗi hồi quy do lần tách trước để lại: profile đăng nhập sinh ra
 `export OpenCodeBootstrap.HOME=…` (tên biến shell có dấu chấm), làm hỏng `$HOME`/`$PREFIX` của
@@ -277,7 +277,9 @@ shell login. Đúng phải là `HOME`, `PREFIX`, `$PREFIX/...`; cùng lỗi đư
 
 Việc còn lại của Đợt 5 giữ nguyên thứ tự an toàn: tách activity controller khỏi
 `OpenCodeWebActivity`. Mỗi bước giữ nguyên API công khai của `OpenCodeBootstrap` và chỉ di
-chuyển code, không đổi hành vi trong cùng commit.
+chuyển code, không đổi hành vi trong cùng commit. Các nhóm settings (update, battery/keep-alive,
+storage access) đã tách xong; activity còn lại phần web shell, session/GitHub navigation và bảng
+install vốn gắn chặt với `WebView`/`SessionGateway`.
 
 ---
 
