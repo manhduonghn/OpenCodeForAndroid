@@ -737,7 +737,7 @@ object OpenCodeBootstrap {
 
     internal fun ensureRipgrepRuntime(context: Context? = appContext) = NativeRuntime.ensureRipgrepRuntime(context)
 
-    private fun apkStamp(context: Context?): String = NativeRuntime.apkStamp(context)
+    internal fun apkStamp(context: Context?): String = NativeRuntime.apkStamp(context)
 
     /* -------------------------------------------------------------- glibc runtime */
 
