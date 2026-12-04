@@ -18,7 +18,7 @@ import java.security.SecureRandom
 /** Package environment, resolver, certs, and contract inputs for the app-private prefix. */
 internal object OpenCodeEnvironment {
 
-    private const val TAG = OpenCodeBootstrap.LOG_TAG
+    private const val TAG = RuntimeConfig.LOG_TAG
     private val PUBLIC_DNS_SERVERS = listOf("1.1.1.1", "8.8.8.8")
     private const val MAX_RESOLV_SERVERS = 3
 
@@ -32,11 +32,11 @@ internal object OpenCodeEnvironment {
             try {
                 OpenCodeFiles.writeTextAtomically(file.canonicalFile, content)
             } catch (e: IOException) {
-                Log.w(OpenCodeBootstrap.LOG_TAG, "Could not write $path", e)
+                Log.w(RuntimeConfig.LOG_TAG, "Could not write $path", e)
             }
         }
         val nameservers = content.lineSequence().filter { it.startsWith("nameserver") }.joinToString()
-        Log.i(OpenCodeBootstrap.LOG_TAG, "Resolver configuration: $nameservers")
+        Log.i(RuntimeConfig.LOG_TAG, "Resolver configuration: $nameservers")
     }
 
     private fun buildResolvConf(context: Context?): String? {
@@ -66,7 +66,7 @@ internal object OpenCodeEnvironment {
                     if (host !in target) target.add(host)
                 }
             } catch (e: Exception) {
-                Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read the DNS servers of the active network", e)
+                Log.w(RuntimeConfig.LOG_TAG, "Could not read the DNS servers of the active network", e)
             }
         }
         val servers = ArrayList<String>()
@@ -95,7 +95,7 @@ internal object OpenCodeEnvironment {
                 }
             }
         } catch (e: Exception) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not inspect the IPv6 addresses of this device", e)
+            Log.w(RuntimeConfig.LOG_TAG, "Could not inspect the IPv6 addresses of this device", e)
         }
         return false
     }
@@ -116,7 +116,7 @@ internal object OpenCodeEnvironment {
     private fun writePackageEnvironment(context: Context?) {
         val etc = File(RuntimePaths.PREFIX, "etc")
         if (!etc.isDirectory && !etc.mkdirs()) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not create $etc")
+            Log.w(RuntimeConfig.LOG_TAG, "Could not create $etc")
             return
         }
         // Seed the trust store and the git config first: the contract reads both files when it
@@ -166,13 +166,13 @@ internal object OpenCodeEnvironment {
             try {
                 Files.createSymbolicLink(link.toPath(), wrapper.toPath())
             } catch (e: IOException) {
-                Log.w(OpenCodeBootstrap.LOG_TAG, "Could not create exec wrapper $link: ${e.message}")
+                Log.w(RuntimeConfig.LOG_TAG, "Could not create exec wrapper $link: ${e.message}")
             }
         }
         try {
             File(dir, ".stamp").writeText("")
         } catch (e: IOException) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not stamp exec wrapper dir: ${e.message}")
+            Log.w(RuntimeConfig.LOG_TAG, "Could not stamp exec wrapper dir: ${e.message}")
         }
     }
 
@@ -253,23 +253,23 @@ internal object OpenCodeEnvironment {
         val data = try {
             assets.open(RuntimePaths.CA_BUNDLE_ASSET).use { it.readBytes() }
         } catch (e: Exception) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read ${RuntimePaths.CA_BUNDLE_ASSET} from the APK", e)
+            Log.w(RuntimeConfig.LOG_TAG, "Could not read ${RuntimePaths.CA_BUNDLE_ASSET} from the APK", e)
             return
         }
         val digest = try {
             toHex(MessageDigest.getInstance("SHA-256").digest(data))
         } catch (e: Exception) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not hash ${RuntimePaths.CA_BUNDLE_ASSET}", e)
+            Log.w(RuntimeConfig.LOG_TAG, "Could not hash ${RuntimePaths.CA_BUNDLE_ASSET}", e)
             return
         }
-        if (digest != OpenCodeBootstrap.CA_BUNDLE_SHA256) {
-            Log.e(OpenCodeBootstrap.LOG_TAG, "The CA bundle asset does not match its SHA-256, ignoring it.")
+        if (digest != RuntimeConfig.CA_BUNDLE_SHA256) {
+            Log.e(RuntimeConfig.LOG_TAG, "The CA bundle asset does not match its SHA-256, ignoring it.")
             return
         }
 
         val parent = target.parentFile ?: return
         if (!parent.isDirectory && !parent.mkdirs()) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not create the directory $parent")
+            Log.w(RuntimeConfig.LOG_TAG, "Could not create the directory $parent")
             return
         }
         var temp: File? = null
@@ -293,9 +293,9 @@ internal object OpenCodeEnvironment {
                 }
             }
             temp = null
-            Log.i(OpenCodeBootstrap.LOG_TAG, "Installed the CA bundle of the app at $target")
+            Log.i(RuntimeConfig.LOG_TAG, "Installed the CA bundle of the app at $target")
         } catch (e: Exception) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not install the CA bundle", e)
+            Log.w(RuntimeConfig.LOG_TAG, "Could not install the CA bundle", e)
         } finally {
             temp?.let { OpenCodeFiles.deleteQuietly(it) }
         }
@@ -314,13 +314,13 @@ internal object OpenCodeEnvironment {
 
     /** True when [file] is a complete PEM bundle, not a missing or truncated file. */
     private fun isUsableCaBundle(file: File): Boolean {
-        if (!file.isFile || file.length() < OpenCodeBootstrap.MIN_CA_BUNDLE_SIZE) return false
+        if (!file.isFile || file.length() < RuntimeConfig.MIN_CA_BUNDLE_SIZE) return false
         return try {
             val text = file.readText(Charsets.US_ASCII)
             text.contains("-----BEGIN CERTIFICATE-----") &&
                 text.contains("-----END CERTIFICATE-----")
         } catch (e: Exception) {
-            Log.w(OpenCodeBootstrap.LOG_TAG, "Could not read $file", e)
+            Log.w(RuntimeConfig.LOG_TAG, "Could not read $file", e)
             false
         }
     }
@@ -358,26 +358,26 @@ internal object OpenCodeEnvironment {
         nativeStamp: String = "",
         context: Context? = null,
         /**
-         * False for commands that prepare the helper itself: calling [OpenCodeBootstrap.ensureTerminalRuntime] there
+         * False for commands that prepare the helper itself: calling [NativeRuntime.ensureTerminalRuntime] there
          * would recurse into [runCommand]. The already installed path is enough for those inputs.
          */
         resolvePty: Boolean = true,
     ): RuntimeInputs = RuntimeInputs(
-        abi = OpenCodeBootstrap.getOpenCodeArch().orEmpty(),
+        abi = OpenCodeRelease.arch().orEmpty(),
         prefix = RuntimePaths.PREFIX,
         home = RuntimePaths.HOME,
         ocHome = RuntimePaths.OC_HOME,
         port = port,
         binaryPath = installedBinary()?.absolutePath.orEmpty(),
         // The prefix loader is app_data_file and cannot be exec'd with targetSdk 36.
-        // The relocated copy in OpenCodeBootstrap.nativeLibraryDir is apk_data_file and stays executable.
-        loader = OpenCodeBootstrap.nativeGlibcLoader(context) ?: OpenCodeBootstrap.findGlibcLoader().orEmpty(),
+        // The relocated copy in nativeLibraryDir is apk_data_file and stays executable.
+        loader = NativeRuntime.nativeGlibcLoader(context) ?: GlibcRuntime.findLoader().orEmpty(),
         preload = File(RuntimePaths.PATHMAP_PATH).takeIf { it.isFile }?.absolutePath,
         glibcLibDir = RuntimePaths.GLIBC_LIB_DIR,
-        nativeLibraryDir = OpenCodeBootstrap.nativeLibraryDir(context).orEmpty(),
-        execShim = OpenCodeBootstrap.execShim(context),
-        execWrapperBin = OpenCodeBootstrap.nativeOcRun(context),
-        ptyBin = if (resolvePty) OpenCodeBootstrap.ensureTerminalRuntime(context) else OpenCodeBootstrap.terminalRuntimePath(context),
+        nativeLibraryDir = NativeRuntime.nativeLibraryDir(context).orEmpty(),
+        execShim = NativeRuntime.execShim(context),
+        execWrapperBin = NativeRuntime.nativeOcRun(context),
+        ptyBin = if (resolvePty) NativeRuntime.ensureTerminalRuntime(context) else NativeRuntime.terminalRuntimePath(context),
         ptySocketDir = RuntimePaths.PTY_SOCKET_DIR,
         javaHome = javaHome(),
         javaToolOptions = javaToolOptions(),
@@ -412,7 +412,7 @@ internal object OpenCodeEnvironment {
             return File(RuntimePaths.INSTALL_DIR).listFiles()
                 ?.firstOrNull { it.isFile && it.name.startsWith("opencode-v") }
         }
-        return OpenCodeBootstrap.resolveLink(link)
+        return GlibcRuntime.resolveLink(link)
     }
 
     /**
@@ -499,7 +499,7 @@ internal object OpenCodeEnvironment {
         if (profile.isFile && !foreign && !ours) return
 
         val content = buildString {
-            append(OpenCodeBootstrap.PROFILE_MARKER).append('\n')
+            append(RuntimeConfig.PROFILE_MARKER).append('\n')
             append("export HOME=\"\${HOME:-").append(RuntimePaths.HOME).append("}\"\n")
             append("export PREFIX=\"\${PREFIX:-").append(RuntimePaths.PREFIX).append("}\"\n")
             append("export SHELL=\"\${SHELL:-\$PREFIX/bin/bash}\"\n")
@@ -523,7 +523,7 @@ internal object OpenCodeEnvironment {
         if (!bashrc.isFile) return
 
         val current = OpenCodeFiles.readTextQuietly(bashrc)
-        val start = current.indexOf(OpenCodeBootstrap.BASHRC_BLOCK_BEGIN)
+        val start = current.indexOf(RuntimeConfig.BASHRC_BLOCK_BEGIN)
         var base = if (start >= 0) current.substring(0, start) else current
         // Trim the trailing whitespace of the package file so the block starts on a clean line.
         while (base.endsWith("\n") || base.endsWith("\r") || base.endsWith(" ")) {
@@ -533,11 +533,11 @@ internal object OpenCodeEnvironment {
         val updated = buildString {
             append(base)
             if (isNotEmpty()) append("\n\n")
-            append(OpenCodeBootstrap.BASHRC_BLOCK_BEGIN).append('\n')
+            append(RuntimeConfig.BASHRC_BLOCK_BEGIN).append('\n')
             append("if [ -r \"").append(RuntimePaths.ENV_SCRIPT_PATH).append("\" ]; then\n")
             append("  . \"").append(RuntimePaths.ENV_SCRIPT_PATH).append("\"\n")
             append("fi\n")
-            append(OpenCodeBootstrap.BASHRC_BLOCK_END).append('\n')
+            append(RuntimeConfig.BASHRC_BLOCK_END).append('\n')
         }
         if (updated != current) OpenCodeFiles.writeTextQuietly(bashrc, updated)
     }

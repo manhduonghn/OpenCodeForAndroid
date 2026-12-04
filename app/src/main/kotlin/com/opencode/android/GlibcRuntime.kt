@@ -21,7 +21,7 @@ import java.nio.charset.StandardCharsets
  */
 internal object GlibcRuntime {
 
-    private const val TAG = "OpenCodeBootstrap"
+    private const val TAG = RuntimeConfig.LOG_TAG
 
     /** Entries of the sandbox root that belong to Android, they must never become an alias. */
     private val SANDBOX_RESERVED_ENTRIES = setOf(

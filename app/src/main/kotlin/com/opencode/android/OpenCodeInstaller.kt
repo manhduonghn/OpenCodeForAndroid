@@ -47,86 +47,85 @@ import java.util.regex.Pattern
  * reading the same constants and helpers without making the facade responsible for the 1,300
  * lines of workflow itself.
  */
-private const val BRIDGE_MARKER_PATH = OpenCodeBootstrap.BRIDGE_MARKER_PATH
-private const val BRIDGE_PATH = OpenCodeBootstrap.BRIDGE_PATH
-private const val BRIDGE_VERSION = OpenCodeBootstrap.BRIDGE_VERSION
-private const val ETC_ALIAS_DIR = OpenCodeBootstrap.ETC_ALIAS_DIR
-private const val GLIBC_LIBRARY_PATH = OpenCodeBootstrap.GLIBC_LIBRARY_PATH
-private const val GLIBC_LIB_DIR = OpenCodeBootstrap.GLIBC_LIB_DIR
-private const val HOME = OpenCodeBootstrap.HOME
-private const val HOME_TERMUX = OpenCodeBootstrap.HOME_TERMUX
-private const val HTTP_CONNECT_TIMEOUT_MS = OpenCodeBootstrap.HTTP_CONNECT_TIMEOUT_MS
-private const val HTTP_READ_TIMEOUT_MS = OpenCodeBootstrap.HTTP_READ_TIMEOUT_MS
-private const val INSTALL_DIR = OpenCodeBootstrap.INSTALL_DIR
-private const val LAUNCHER_MARKER_PATH = OpenCodeBootstrap.LAUNCHER_MARKER_PATH
-private const val LAUNCHER_PATH = OpenCodeBootstrap.LAUNCHER_PATH
-private const val LAUNCHER_VERSION = OpenCodeBootstrap.LAUNCHER_VERSION
-private const val LEGACY_SETUP_SCRIPT_PATH = OpenCodeBootstrap.LEGACY_SETUP_SCRIPT_PATH
-private const val LINK_DIR = OpenCodeBootstrap.LINK_DIR
-private const val LINK_PATH = OpenCodeBootstrap.LINK_PATH
-private const val LOG_TAG = OpenCodeBootstrap.LOG_TAG
-private const val MAINTENANCE_STAMP_PATH = OpenCodeBootstrap.MAINTENANCE_STAMP_PATH
-private const val MAINTENANCE_VERSION = OpenCodeBootstrap.MAINTENANCE_VERSION
-private const val MAX_DETAIL_CHARS = OpenCodeBootstrap.MAX_DETAIL_CHARS
-private const val MAX_OUTPUT_CHARS = OpenCodeBootstrap.MAX_OUTPUT_CHARS
-private const val NOTIFICATION_CHANNEL_ID = OpenCodeBootstrap.NOTIFICATION_CHANNEL_ID
-private const val NOTIFICATION_CHANNEL_NAME = OpenCodeBootstrap.NOTIFICATION_CHANNEL_NAME
-private const val NOTIFICATION_ID = OpenCodeBootstrap.NOTIFICATION_ID
-private const val OPENCODE_BIN_PATH = OpenCodeBootstrap.OPENCODE_BIN_PATH
-private const val PATHMAP_PATH = OpenCodeBootstrap.PATHMAP_PATH
-private const val PKG_PATH = OpenCodeBootstrap.PKG_PATH
-private const val PREFIX = OpenCodeBootstrap.PREFIX
-private const val PREFIX_TERMUX = OpenCodeBootstrap.PREFIX_TERMUX
-private const val PROCESS_POLL_INTERVAL_MS = OpenCodeBootstrap.PROCESS_POLL_INTERVAL_MS
-private const val READY_MARKER_PATH = OpenCodeBootstrap.READY_MARKER_PATH
-private const val SERVER_PASSWORD_PATH = OpenCodeBootstrap.SERVER_PASSWORD_PATH
-private const val TMP_DIR = OpenCodeBootstrap.TMP_DIR
-private const val VERIFY_TIMEOUT_MS = OpenCodeBootstrap.VERIFY_TIMEOUT_MS
+private const val BRIDGE_MARKER_PATH = RuntimePaths.BRIDGE_MARKER_PATH
+private const val BRIDGE_PATH = RuntimePaths.BRIDGE_PATH
+private const val BRIDGE_VERSION = RuntimeConfig.BRIDGE_VERSION
+private const val ETC_ALIAS_DIR = RuntimePaths.ETC_ALIAS_DIR
+private const val GLIBC_LIBRARY_PATH = RuntimePaths.GLIBC_LIBRARY_PATH
+private const val GLIBC_LIB_DIR = RuntimePaths.GLIBC_LIB_DIR
+private const val HOME = RuntimePaths.HOME
+private const val HOME_TERMUX = RuntimePaths.HOME_TERMUX
+private const val HTTP_CONNECT_TIMEOUT_MS = RuntimeConfig.HTTP_CONNECT_TIMEOUT_MS
+private const val HTTP_READ_TIMEOUT_MS = RuntimeConfig.HTTP_READ_TIMEOUT_MS
+private const val INSTALL_DIR = RuntimePaths.INSTALL_DIR
+private const val LAUNCHER_MARKER_PATH = RuntimePaths.LAUNCHER_MARKER_PATH
+private const val LAUNCHER_PATH = RuntimePaths.LAUNCHER_PATH
+private const val LAUNCHER_VERSION = RuntimeConfig.LAUNCHER_VERSION
+private const val LEGACY_SETUP_SCRIPT_PATH = RuntimePaths.LEGACY_SETUP_SCRIPT_PATH
+private const val LINK_DIR = RuntimePaths.LINK_DIR
+private const val LINK_PATH = RuntimePaths.LINK_PATH
+private const val LOG_TAG = RuntimeConfig.LOG_TAG
+private const val MAINTENANCE_STAMP_PATH = RuntimePaths.MAINTENANCE_STAMP_PATH
+private const val MAINTENANCE_VERSION = RuntimeConfig.MAINTENANCE_VERSION
+private const val MAX_DETAIL_CHARS = RuntimeConfig.MAX_DETAIL_CHARS
+private const val MAX_OUTPUT_CHARS = RuntimeConfig.MAX_OUTPUT_CHARS
+private const val NOTIFICATION_CHANNEL_ID = RuntimeConfig.NOTIFICATION_CHANNEL_ID
+private const val NOTIFICATION_CHANNEL_NAME = RuntimeConfig.NOTIFICATION_CHANNEL_NAME
+private const val NOTIFICATION_ID = RuntimeConfig.NOTIFICATION_ID
+private const val OPENCODE_BIN_PATH = RuntimePaths.OPENCODE_BIN_PATH
+private const val PATHMAP_PATH = RuntimePaths.PATHMAP_PATH
+private const val PKG_PATH = RuntimePaths.PKG_PATH
+private const val PREFIX = RuntimePaths.PREFIX
+private const val PREFIX_TERMUX = RuntimePaths.PREFIX_TERMUX
+private const val PROCESS_POLL_INTERVAL_MS = RuntimeConfig.PROCESS_POLL_INTERVAL_MS
+private const val READY_MARKER_PATH = RuntimePaths.READY_MARKER_PATH
+private const val SERVER_PASSWORD_PATH = RuntimePaths.SERVER_PASSWORD_PATH
+private const val TMP_DIR = RuntimePaths.TMP_DIR
+private const val VERIFY_TIMEOUT_MS = RuntimeConfig.VERIFY_TIMEOUT_MS
 
-private val CORE_PACKAGES = OpenCodeBootstrap.CORE_PACKAGES
-private val VERSION_OUTPUT_PATTERN = OpenCodeBootstrap.VERSION_OUTPUT_PATTERN
+private val CORE_PACKAGES = RuntimeConfig.CORE_PACKAGES
+private val VERSION_OUTPUT_PATTERN = Regex("(?s).*\\d+\\.\\d+.*")
 
-private val sLock: Any get() = OpenCodeBootstrap.sLock
-private val sState: OpenCodeInstallState get() = OpenCodeBootstrap.sState
-private val sInstallWaiters: ArrayList<() -> Unit> get() = OpenCodeBootstrap.sInstallWaiters
+private val sLock: Any get() = InstallStateStore.lock
+private val sState: OpenCodeInstallState get() = InstallStateStore.state
+private val sInstallWaiters: ArrayList<() -> Unit> get() = InstallStateStore.installWaiters
 private var sInstaller: OpenCodeInstaller?
-    get() = OpenCodeBootstrap.sInstaller
+    get() = InstallStateStore.installer
     set(value) {
-        OpenCodeBootstrap.sInstaller = value
+        InstallStateStore.installer = value
     }
 
-private fun commandInputs(context: Context?): RuntimeInputs = OpenCodeBootstrap.commandInputs(context)
-private fun ensurePackageEnvironment(context: Context?) = OpenCodeBootstrap.ensurePackageEnvironment(context)
-private fun ensureRipgrepRuntime(context: Context?) = OpenCodeBootstrap.ensureRipgrepRuntime(context)
-private fun ensureTerminalRuntime(context: Context? = OpenCodeBootstrap.appContext): String? =
-    OpenCodeBootstrap.ensureTerminalRuntime(context)
-private fun nativeGlibcLoader(context: Context?): String? = OpenCodeBootstrap.nativeGlibcLoader(context)
-private fun formatTransferDetail(done: Long, total: Long, rate: Double, etaSeconds: Long): String =
-    OpenCodeBootstrap.formatTransferDetail(done, total, rate, etaSeconds)
-private fun publishState() = OpenCodeBootstrap.publishState()
+private fun commandInputs(context: Context?): RuntimeInputs = OpenCodeEnvironment.commandInputs(context)
+private fun ensurePackageEnvironment(context: Context?) = OpenCodeEnvironment.ensurePackageEnvironment(context)
+private fun ensureRipgrepRuntime(context: Context?) = NativeRuntime.ensureRipgrepRuntime(context)
+private fun ensureTerminalRuntime(context: Context? = InstallStateStore.appContext): String? =
+    NativeRuntime.ensureTerminalRuntime(context)
+private fun nativeGlibcLoader(context: Context?): String? = NativeRuntime.nativeGlibcLoader(context)
+private fun formatTransferDetail(done: Long, total: Long, rate: Double, etaSeconds: Long): String { val mb = 1024.0 * 1024.0; fun sz(b: Long) = if (b <= 0) "0 B" else String.format(java.util.Locale.US, "%.1f MB", b / mb); return buildString { append("OpenCode: ").append(sz(done)); if (total > 0) append(" / ").append(sz(total)); if (rate > 0.01) append(" - ").append(String.format(java.util.Locale.US, "%.2f MB/s", rate)); if (etaSeconds > 0) { val m = etaSeconds / 60; val s = etaSeconds % 60; append(" - ").append(if (m <= 0) "${s}s" else "${m}m${s}s").append(" left") } } }
+private fun publishState() = InstallStateStore.publishState()
 private fun runOnUiThread(context: Context?, runnable: (() -> Unit)?) =
-    OpenCodeBootstrap.runOnUiThread(context, runnable)
-private fun tail(text: String?, count: Int): String = OpenCodeBootstrap.tail(text, count)
-private fun readTrimmed(file: File): String = OpenCodeBootstrap.readTrimmed(file)
-private fun writeTextFile(file: File, content: String) = OpenCodeBootstrap.writeTextFile(file, content)
+    InstallStateStore.runOnUiThread(context, runnable)
+private fun tail(text: String?, count: Int): String { if (text == null) return ""; val split = text.split("\n"); val from = maxOf(0, split.size - count); return split.subList(from, split.size).joinToString("\n", postfix = "\n") }
+private fun readTrimmed(file: File): String = OpenCodeFiles.readTrimmed(file)
+private fun writeTextFile(file: File, content: String) = OpenCodeFiles.writeText(file, content)
 private fun writeTextFileQuietly(file: File, content: String) =
-    OpenCodeBootstrap.writeTextFileQuietly(file, content)
+    OpenCodeFiles.writeTextQuietly(file, content)
 private fun writeTextFileIfChanged(file: File, content: String) =
-    OpenCodeBootstrap.writeTextFileIfChanged(file, content)
-private fun readTextFile(file: File): String? = OpenCodeBootstrap.readTextFile(file)
-private fun readTextFileQuietly(file: File): String = OpenCodeBootstrap.readTextFileQuietly(file)
-private fun copyFile(source: File, target: File): Boolean = OpenCodeBootstrap.copyFile(source, target)
-private fun deleteQuietly(file: File?) = OpenCodeBootstrap.deleteQuietly(file)
+    OpenCodeFiles.writeTextIfChanged(file, content)
+private fun readTextFile(file: File): String? = OpenCodeFiles.readText(file)
+private fun readTextFileQuietly(file: File): String = OpenCodeFiles.readTextQuietly(file)
+private fun copyFile(source: File, target: File): Boolean = OpenCodeFiles.copy(source, target)
+private fun deleteQuietly(file: File?) = OpenCodeFiles.deleteQuietly(file)
 private fun patchFileStrings(file: File?, vararg replacements: String): Int =
-    OpenCodeBootstrap.patchFileStrings(file, *replacements)
-private fun getServerPassword(context: Context?): String = OpenCodeBootstrap.getServerPassword(context)
-private fun getInstalledVersion(): String = OpenCodeBootstrap.getInstalledVersion()
-private fun getOpenCodeArch(): String? = OpenCodeBootstrap.getOpenCodeArch()
-private fun refreshResolvConf(context: Context?) = OpenCodeBootstrap.refreshResolvConf(context)
-private fun runtimeProblems(): List<String> = OpenCodeBootstrap.runtimeProblems()
-private fun findGlibcLoader(): String? = OpenCodeBootstrap.findGlibcLoader()
-private fun isExecutable(file: File?): Boolean = OpenCodeBootstrap.isExecutable(file)
-private fun resolveLink(link: File): File = OpenCodeBootstrap.resolveLink(link)
+    GlibcRuntime.patchFileStrings(file, *replacements)
+private fun getServerPassword(context: Context?): String = InstallCoordinator.getServerPassword(context)
+private fun getInstalledVersion(): String = OpenCodeFiles.readTrimmed(File(RuntimePaths.READY_MARKER_PATH))
+private fun getOpenCodeArch(): String? = OpenCodeRelease.arch()
+private fun refreshResolvConf(context: Context?) = OpenCodeEnvironment.refreshResolvConf(context)
+private fun runtimeProblems(): List<String> = InstallCoordinator.runtimeProblems()
+private fun findGlibcLoader(): String? = GlibcRuntime.findLoader()
+private fun isExecutable(file: File?): Boolean = GlibcRuntime.isExecutable(file)
+private fun resolveLink(link: File): File = GlibcRuntime.resolveLink(link)
 
 /** Called for every line of the output of a process. */
 private fun interface LineListener {
@@ -1099,10 +1098,10 @@ internal class OpenCodeInstaller(context: Context?, private val forceUpdate: Boo
      * programs. Both are optional: an APK built without the native job keeps starting
      * downloaded programs unmodified, and a helper of an older APK stays in place.
      */
-    private fun installNativeTools(): Boolean = OpenCodeBootstrap.installNativeTools(context)
+    private fun installNativeTools(): Boolean = NativeRuntime.installNativeTools(context)
 
     /** Stamp of the installed APK, it changes on every update even with the same version code. */
-    private fun apkStamp(): String = OpenCodeBootstrap.apkStamp(context)
+    private fun apkStamp(): String = NativeRuntime.apkStamp(context)
 
     /**
      * Replace [link] with a symlink to [target]. `rename` is atomic on the app file system, a

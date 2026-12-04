@@ -23,10 +23,10 @@ import java.io.InputStreamReader
  */
 internal object NativeRuntime {
 
-    private const val LOG_TAG = "OpenCodeBootstrap"
+    private const val LOG_TAG = RuntimeConfig.LOG_TAG
 
-    private const val PROCESS_POLL_INTERVAL_MS = OpenCodeBootstrap.PROCESS_POLL_INTERVAL_MS
-    private const val MAX_OUTPUT_CHARS = OpenCodeBootstrap.MAX_OUTPUT_CHARS
+    private const val PROCESS_POLL_INTERVAL_MS = RuntimeConfig.PROCESS_POLL_INTERVAL_MS
+    private const val MAX_OUTPUT_CHARS = RuntimeConfig.MAX_OUTPUT_CHARS
 
     /** Timeout for `opencode-pty --version`, also the sanity check of the helper. */
     private const val PTY_VERIFY_TIMEOUT_MS = 20_000L
@@ -47,38 +47,38 @@ internal object NativeRuntime {
     private const val NATIVE_RIPGREP_LIB = "liboc_rg.so"
 
     /** @return `applicationInfo.nativeLibraryDir`, where files stay executable with targetSdk 36. */
-    fun nativeLibraryDir(context: Context? = OpenCodeBootstrap.appContext): String? = try {
-        (context ?: OpenCodeBootstrap.appContext)?.applicationInfo?.nativeLibraryDir
+    fun nativeLibraryDir(context: Context? = InstallStateStore.appContext): String? = try {
+        (context ?: InstallStateStore.appContext)?.applicationInfo?.nativeLibraryDir
             ?.takeIf { it.isNotEmpty() && File(it).isDirectory }
     } catch (e: Exception) {
         null
     }
 
-    private fun nativeFile(name: String, context: Context? = OpenCodeBootstrap.appContext): File? =
+    private fun nativeFile(name: String, context: Context? = InstallStateStore.appContext): File? =
         nativeLibraryDir(context)?.let { File(it, name).takeIf { file -> file.isFile } }
 
     /** Bionic W^X exec shim, always loaded from the APK and never from the writable prefix. */
-    fun execShim(context: Context? = OpenCodeBootstrap.appContext): String? =
+    fun execShim(context: Context? = InstallStateStore.appContext): String? =
         nativeFile(NATIVE_EXEC_LIB, context)?.absolutePath
 
     /** Relocated glibc loader packaged in the APK (the prefix copy is no longer executable). */
-    fun nativeGlibcLoader(context: Context? = OpenCodeBootstrap.appContext): String? =
+    fun nativeGlibcLoader(context: Context? = InstallStateStore.appContext): String? =
         nativeFile(NATIVE_GLIBC_LOADER_LIB, context)?.takeIf { it.canExecute() }?.absolutePath
 
     /** Static Go patcher packaged in the APK; ET_EXEC cannot go through Android's linker. */
-    fun nativeGopatch(context: Context? = OpenCodeBootstrap.appContext): String? =
+    fun nativeGopatch(context: Context? = InstallStateStore.appContext): String? =
         nativeFile(NATIVE_GOPATCH_LIB, context)?.takeIf { it.canExecute() }?.absolutePath
 
     /** Bionic PIE in the APK that exports the shim and calls [nativeGopatch]. */
-    fun nativeOcRun(context: Context? = OpenCodeBootstrap.appContext): String? =
+    fun nativeOcRun(context: Context? = InstallStateStore.appContext): String? =
         nativeFile(NATIVE_OCRUN_LIB, context)?.takeIf { it.canExecute() }?.absolutePath
 
     /** Bionic terminal daemon packaged in the APK (spawned directly by the glibc server). */
-    fun nativePty(context: Context? = OpenCodeBootstrap.appContext): String? =
+    fun nativePty(context: Context? = InstallStateStore.appContext): String? =
         nativeFile(NATIVE_PTY_LIB, context)?.takeIf { it.canExecute() }?.absolutePath
 
     /** Bionic PIE in the APK that starts the prefix ripgrep through the system linker. */
-    fun nativeRipgrep(context: Context? = OpenCodeBootstrap.appContext): String? =
+    fun nativeRipgrep(context: Context? = InstallStateStore.appContext): String? =
         nativeFile(NATIVE_RIPGREP_LIB, context)?.takeIf { it.canExecute() }?.absolutePath
 
     /**
@@ -219,7 +219,7 @@ internal object NativeRuntime {
      * Install `oc-run`, the entry point for programs that were downloaded later. It uses the
      * patcher when this APK shipped one and starts the command unchanged otherwise.
      */
-    private fun installOcRun(context: Context? = OpenCodeBootstrap.appContext) {
+    private fun installOcRun(context: Context? = InstallStateStore.appContext) {
         val file = File(RuntimePaths.OCRUN_PATH)
         // targetSdk 36 cannot exec a script that lives in app data. The APK ships a tiny
         // bionic PIE in nativeLibraryDir: it exports the shim and calls the static Go
@@ -290,7 +290,7 @@ internal object NativeRuntime {
     /** Stamp of the installed APK, it changes on every update even with the same version code. */
     fun apkStamp(context: Context?): String {
         val apk = try {
-            (context ?: OpenCodeBootstrap.appContext)?.applicationInfo?.sourceDir?.let { File(it) }
+            (context ?: InstallStateStore.appContext)?.applicationInfo?.sourceDir?.let { File(it) }
         } catch (e: Exception) {
             null
         }
@@ -303,7 +303,7 @@ internal object NativeRuntime {
      * programs. Both are optional: an APK built without the native job keeps starting downloaded
      * programs unmodified, and a helper of an older APK stays in place.
      */
-    fun installNativeTools(context: Context? = OpenCodeBootstrap.appContext): Boolean {
+    fun installNativeTools(context: Context? = InstallStateStore.appContext): Boolean {
         installOcRun(context)
         val abi = when (arch()) {
             "arm64" -> "arm64-v8a"
@@ -319,7 +319,7 @@ internal object NativeRuntime {
         val marker = File(RuntimePaths.NATIVE_TOOLS_MARKER_PATH)
         if (OpenCodeFiles.readTrimmed(marker) == "$stamp $state") return installed
 
-        val assets = (context ?: OpenCodeBootstrap.appContext)?.assets
+        val assets = (context ?: InstallStateStore.appContext)?.assets
         try {
             if (assets == null) throw IOException("No app assets")
             // The APK copy is preferred: a static ET_EXEC in app data cannot be executed
@@ -341,7 +341,7 @@ internal object NativeRuntime {
     private val sPtyLock = Any()
 
     /** The prepared terminal helper, without doing any work, or null when it is missing. */
-    fun terminalRuntimePath(context: Context? = OpenCodeBootstrap.appContext): String? {
+    fun terminalRuntimePath(context: Context? = InstallStateStore.appContext): String? {
         nativePty(context)?.let { return it }
         val binary = File(RuntimePaths.PTY_BIN_PATH)
         return if (binary.isFile && binary.canExecute()) binary.absolutePath else null
@@ -357,10 +357,10 @@ internal object NativeRuntime {
      *
      * @return the absolute path of the helper, or null when it could not be prepared.
      */
-    fun ensureTerminalRuntime(context: Context? = OpenCodeBootstrap.appContext): String? =
+    fun ensureTerminalRuntime(context: Context? = InstallStateStore.appContext): String? =
         synchronized(sPtyLock) { prepareTerminalRuntime(context) }
 
-    private fun prepareTerminalRuntime(context: Context? = OpenCodeBootstrap.appContext): String? {
+    private fun prepareTerminalRuntime(context: Context? = InstallStateStore.appContext): String? {
         // The daemon creates its unix socket below this directory and dies with EACCES when it is
         // missing. It cannot live in $PREFIX/tmp either: `pkg install` empties it.
         val socketDir = File(RuntimePaths.PTY_SOCKET_DIR)
@@ -391,7 +391,7 @@ internal object NativeRuntime {
             return native
         }
 
-        val assets = (context ?: OpenCodeBootstrap.appContext)?.assets
+        val assets = (context ?: InstallStateStore.appContext)?.assets
         if (assets == null) {
             Log.w(LOG_TAG, "Cannot prepare the terminal helper: no app assets")
             OpenCodeFiles.deleteQuietly(target)
@@ -442,7 +442,7 @@ internal object NativeRuntime {
      * the prefix and must also work when OpenCode starts it without the environment of the
      * terminal.
      */
-    fun ensureRipgrepRuntime(context: Context? = OpenCodeBootstrap.appContext) {
+    fun ensureRipgrepRuntime(context: Context? = InstallStateStore.appContext) {
         val binary = File("${RuntimePaths.PREFIX}/bin/rg")
         if (!GlibcRuntime.isExecutable(binary)) {
             Log.w(LOG_TAG, "Cannot prepare the ripgrep cache: $binary is not executable")
@@ -500,7 +500,7 @@ internal object NativeRuntime {
             val builder = ProcessBuilder(*wrapExecutable(cmd.toTypedArray()))
             builder.directory(File(RuntimePaths.HOME))
             builder.redirectErrorStream(true)
-            val commandEnv = RuntimeEnv.build(OpenCodeBootstrap.commandInputs()).bootstrapEnvironment(
+            val commandEnv = RuntimeEnv.build(OpenCodeEnvironment.commandInputs()).bootstrapEnvironment(
                 mapOf("TMPDIR" to RuntimePaths.TMP_DIR),
             )
             builder.environment().apply {
