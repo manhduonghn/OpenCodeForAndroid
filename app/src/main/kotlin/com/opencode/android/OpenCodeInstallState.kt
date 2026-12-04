@@ -91,6 +91,7 @@ class OpenCodeInstallState {
 
     /** The state as a JSON object. */
     fun toJson(): JSONObject = JSONObject().apply {
+        put("schemaVersion", SCHEMA_VERSION)
         put("stage", stage)
         put("stagePercent", stagePercent)
         put("overallPercent", overallPercent)
@@ -107,6 +108,8 @@ class OpenCodeInstallState {
     }
 
     companion object {
+        const val SCHEMA_VERSION = 1
+
         private const val TAG = "OpenCodeInstallState"
 
         /** Nothing is being installed. */
@@ -151,6 +154,12 @@ class OpenCodeInstallState {
         fun fromJson(json: JSONObject?): OpenCodeInstallState {
             val state = OpenCodeInstallState()
             if (json == null) return state
+            val version = json.optInt("schemaVersion", 0)
+            if (version > SCHEMA_VERSION) {
+                Log.w(TAG, "Ignoring install state schema $version > $SCHEMA_VERSION")
+                return state
+            }
+
 
             state.stage = json.optString("stage", STAGE_IDLE)
             state.stagePercent = json.optInt("stagePercent", 0)
@@ -196,8 +205,7 @@ class OpenCodeInstallState {
             val file = File(STATE_FILE_PATH)
             if (!file.isFile) return OpenCodeInstallState()
             return try {
-                val text = file.readText(Charsets.UTF_8)
-                fromJson(JSONObject(text))
+                fromJson(JSONObject(OpenCodeFiles.readTextQuietly(file)))
             } catch (e: Exception) {
                 Log.e(TAG, "Could not read the install state", e)
                 OpenCodeInstallState()
@@ -206,13 +214,8 @@ class OpenCodeInstallState {
 
         /** Remove the saved state, used when the runtime is complete. */
         fun clear() {
-            try {
-                File(STATE_FILE_PATH).delete()
-            } catch (e: Exception) {
-                Log.e(TAG, "Could not delete the install state", e)
-            }
+            OpenCodeFiles.deleteQuietly(File(STATE_FILE_PATH))
         }
-
         private fun clampPercent(value: Int): Int = value.coerceIn(0, 100)
 
         /** True if the given message is empty or only contains spaces. */
