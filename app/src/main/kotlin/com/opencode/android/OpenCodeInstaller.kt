@@ -101,7 +101,25 @@ private fun ensureRipgrepRuntime(context: Context?) = NativeRuntime.ensureRipgre
 private fun ensureTerminalRuntime(context: Context? = InstallStateStore.appContext): String? =
     NativeRuntime.ensureTerminalRuntime(context)
 private fun nativeGlibcLoader(context: Context?): String? = NativeRuntime.nativeGlibcLoader(context)
-private fun formatTransferDetail(done: Long, total: Long, rate: Double, etaSeconds: Long): String { val mb = 1024.0 * 1024.0; fun sz(b: Long) = if (b <= 0) "0 B" else String.format(java.util.Locale.US, "%.1f MB", b / mb); return buildString { append("OpenCode: ").append(sz(done)); if (total > 0) append(" / ").append(sz(total)); if (rate > 0.01) append(" - ").append(String.format(java.util.Locale.US, "%.2f MB/s", rate)); if (etaSeconds > 0) { val m = etaSeconds / 60; val s = etaSeconds % 60; append(" - ").append(if (m <= 0) "${s}s" else "${m}m${s}s").append(" left") } } }
+private fun formatTransferDetail(done: Long, total: Long, rate: Double, etaSeconds: Long): String {
+    val mb = 1024.0 * 1024.0
+    fun size(bytes: Long): String =
+        if (bytes <= 0) "0 B" else String.format(java.util.Locale.US, "%.1f MB", bytes / mb)
+    return buildString {
+        append("OpenCode: ").append(size(done))
+        if (total > 0) append(" / ").append(size(total))
+        if (rate > 0.01) {
+            append(" - ").append(String.format(java.util.Locale.US, "%.2f MB/s", rate))
+        }
+        if (etaSeconds > 0) {
+            val minutes = etaSeconds / 60
+            val seconds = etaSeconds % 60
+            append(" - ")
+                .append(if (minutes <= 0) "${seconds}s" else "${minutes}m${seconds}s")
+                .append(" left")
+        }
+    }
+}
 private fun publishState() = InstallStateStore.publishState()
 private fun runOnUiThread(context: Context?, runnable: (() -> Unit)?) =
     InstallStateStore.runOnUiThread(context, runnable)
@@ -868,7 +886,7 @@ internal class OpenCodeInstaller(context: Context?, private val forceUpdate: Boo
 
 
     private fun looksLikeAVersion(result: CmdResult): Boolean =
-        result.exitCode == 0 && VERSION_OUTPUT_PATTERN.matcher(result.output).matches()
+        result.exitCode == 0 && VERSION_OUTPUT_PATTERN.matches(result.output)
 
     private fun linkTo(target: File) {
         try {
