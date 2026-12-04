@@ -2062,9 +2062,6 @@ object OpenCodeBootstrap {
     /** @return the glibc loader of the toolchain, or null if the glibc runtime is not installed. */
     fun findGlibcLoader(): String? = GlibcRuntime.findLoader()
 
-    @Suppress("UNUSED_PARAMETER")
-    fun isNativeBinary(binary: File?): Boolean = false
-
     fun installNativeTools(context: Context? = appContext): Boolean = NativeRuntime.installNativeTools(context)
 
     fun terminalRuntimePath(context: Context? = appContext): String? = NativeRuntime.terminalRuntimePath(context)

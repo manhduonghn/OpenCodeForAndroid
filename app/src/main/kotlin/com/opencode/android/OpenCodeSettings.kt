@@ -172,12 +172,7 @@ object OpenCodeSettings {
      */
     fun repoPath(context: Context, repo: String): String? {
         val raw = prefs(context).getString(KEY_REPO_PATHS, null) ?: return null
-        return try {
-            val json = JSONObject(raw)
-            json.optString(repo, "").takeIf { it.isNotEmpty() }
-        } catch (e: Exception) {
-            null
-        }
+        return VersionedJson.decodeObject(raw).optString(repo, "").takeIf { it.isNotEmpty() }
     }
 
     fun setRepoPath(context: Context, repo: String, path: String) {
@@ -185,7 +180,7 @@ object OpenCodeSettings {
         val json = readRepoPaths(context)
         try {
             json.put(repo, path)
-            prefs(context).edit().putString(KEY_REPO_PATHS, json.toString()).apply()
+            prefs(context).edit().putString(KEY_REPO_PATHS, VersionedJson.encodeObject(json)).apply()
         } catch (e: Exception) {
             // A broken preference must not break the screen.
         }
@@ -195,17 +190,11 @@ object OpenCodeSettings {
         val json = readRepoPaths(context)
         if (!json.has(repo)) return
         json.remove(repo)
-        prefs(context).edit().putString(KEY_REPO_PATHS, json.toString()).apply()
+        prefs(context).edit().putString(KEY_REPO_PATHS, VersionedJson.encodeObject(json)).apply()
     }
 
-    private fun readRepoPaths(context: Context): JSONObject {
-        val raw = prefs(context).getString(KEY_REPO_PATHS, null) ?: return JSONObject()
-        return try {
-            JSONObject(raw)
-        } catch (e: Exception) {
-            JSONObject()
-        }
-    }
+    private fun readRepoPaths(context: Context): JSONObject =
+        VersionedJson.decodeObject(prefs(context).getString(KEY_REPO_PATHS, null))
 
     /** The folder the previous clone dialog used, falling back to the app HOME. */
     fun lastCloneDir(context: Context): String? =
@@ -274,16 +263,12 @@ object OpenCodeSettings {
     /** Paths of the files opened most recently, newest first, at most 20 entries. */
     fun editorRecentFiles(context: Context): List<String> {
         val raw = prefs(context).getString(KEY_EDITOR_RECENT, null) ?: return emptyList()
-        return try {
-            val array = JSONArray(raw)
-            buildList {
-                for (index in 0 until array.length()) {
-                    val path = array.optString(index, "")
-                    if (path.isNotEmpty()) add(path)
-                }
+        val array = VersionedJson.decodeArray(raw)
+        return buildList {
+            for (index in 0 until array.length()) {
+                val path = array.optString(index, "")
+                if (path.isNotEmpty()) add(path)
             }
-        } catch (e: Exception) {
-            emptyList()
         }
     }
 
@@ -295,7 +280,9 @@ object OpenCodeSettings {
         while (recent.size > 20) recent.removeAt(recent.size - 1)
         val array = JSONArray()
         for (item in recent) array.put(item)
-        prefs(context).edit().putString(KEY_EDITOR_RECENT, array.toString()).apply()
+        prefs(context).edit()
+            .putString(KEY_EDITOR_RECENT, VersionedJson.encodeArray(array))
+            .apply()
     }
 
     fun clearEditorRecentFiles(context: Context) {
@@ -304,23 +291,19 @@ object OpenCodeSettings {
 
     fun editorLanguageOverride(context: Context, path: String): String? {
         val raw = prefs(context).getString(KEY_EDITOR_LANGUAGES, null) ?: return null
-        return try {
-            JSONObject(raw).optString(path, "").takeIf { it.isNotEmpty() }
-        } catch (e: Exception) {
-            null
-        }
+        return VersionedJson.decodeObject(raw).optString(path, "").takeIf { it.isNotEmpty() }
     }
 
     fun setEditorLanguageOverride(context: Context, path: String, languageId: String?) {
         if (path.isEmpty()) return
-        val json = try {
-            prefs(context).getString(KEY_EDITOR_LANGUAGES, null)?.let { JSONObject(it) } ?: JSONObject()
-        } catch (e: Exception) {
-            JSONObject()
-        }
+        val json = VersionedJson.decodeObject(
+            prefs(context).getString(KEY_EDITOR_LANGUAGES, null),
+        )
         try {
             if (languageId.isNullOrEmpty()) json.remove(path) else json.put(path, languageId)
-            prefs(context).edit().putString(KEY_EDITOR_LANGUAGES, json.toString()).apply()
+            prefs(context).edit()
+                .putString(KEY_EDITOR_LANGUAGES, VersionedJson.encodeObject(json))
+                .apply()
         } catch (e: Exception) {
             // A broken preference must not break the editor.
         }
