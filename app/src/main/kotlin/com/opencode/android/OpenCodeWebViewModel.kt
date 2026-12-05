@@ -40,6 +40,12 @@ class OpenCodeWebViewModel : ViewModel() {
      */
     var pendingSessionId: String? = null
 
+    /** True when a launcher shortcut asked for a fresh session once the server is ready. */
+    var pendingNewSession = false
+
+    /** Text handed over by an Android share target, consumed when the chat opens. */
+    var pendingShareText: String? = null
+
     /**
      * [OpenCodeService.serverGeneration] of the server the chat is connected to. When the server
      * is replaced while the app is in the background (watchdog, restart, another app start), the

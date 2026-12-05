@@ -189,6 +189,20 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             viewModel.pendingSessionId = value
         }
 
+    /** True when a launcher shortcut asked for a fresh session once the chat is ready. */
+    private var pendingNewSession: Boolean
+        get() = viewModel.pendingNewSession
+        set(value) {
+            viewModel.pendingNewSession = value
+        }
+
+    /** Text an Android share target handed over, applied to the next new session. */
+    private var pendingShareText: String?
+        get() = viewModel.pendingShareText
+        set(value) {
+            viewModel.pendingShareText = value
+        }
+
     /** Guards the listeners while the switches are filled from the preferences. */
     private var suppressSettingsCallbacks = false
 
@@ -329,6 +343,8 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         // lose it.
         val requestedSession = consumeSessionIntent(intent)
         if (requestedSession != null) pendingSessionId = requestedSession
+        if (consumeNewSessionIntent(intent)) pendingNewSession = true
+        consumeShareIntent(intent)?.let { pendingShareText = it }
 
         // A rotation keeps the native chat that is already open. A rotation while the server is
         // still booting keeps the boot screen until the probe succeeds.
@@ -341,6 +357,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 pendingSessionId,
             )
             pendingSessionId = null
+            applyPendingSystemActions()
             handler.removeCallbacks(bootTimeout)
             updateStatusSubtitle(ConnectionState.RUNNING)
         } else {
@@ -1201,10 +1218,15 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         val requestedSession = consumeSessionIntent(intent)
         if (!pageLoaded) {
             if (requestedSession != null) pendingSessionId = requestedSession
+            if (consumeNewSessionIntent(intent)) pendingNewSession = true
+            consumeShareIntent(intent)?.let { pendingShareText = it }
             handler.removeCallbacks(poll)
             handler.post(poll)
-        } else if (requestedSession != null) {
-            openSession(requestedSession)
+        } else {
+            if (requestedSession != null) openSession(requestedSession)
+            if (consumeNewSessionIntent(intent)) pendingNewSession = true
+            consumeShareIntent(intent)?.let { pendingShareText = it }
+            applyPendingSystemActions()
         }
     }
 
@@ -1300,6 +1322,27 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             ?.takeIf { it.startsWith("ses_") }
         intent?.removeExtra(EXTRA_SESSION_ID)
         return id
+    }
+
+    /** Reads the launcher shortcut's action once, so a resume does not create another session. */
+    private fun consumeNewSessionIntent(intent: Intent?): Boolean {
+        if (intent?.action != ACTION_NEW_SESSION) return false
+        intent.action = null
+        return true
+    }
+
+    /**
+     * Reads text shared into the app once. The next new session opens with the text in its
+     * composer, leaving the user in control of sending it.
+     */
+    private fun consumeShareIntent(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        val shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+            ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+        val text = shared?.toString()?.trim()
+        intent.action = null
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        return text?.takeIf { it.isNotEmpty() }
     }
 
     /**
@@ -1585,6 +1628,24 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             pendingSessionId,
         )
         pendingSessionId = null
+        applyPendingSystemActions()
+    }
+
+    /**
+     * Applies a launcher shortcut or share target that arrived before or after the chat loaded.
+     * A share wins over a plain new-session request, because it already carries the prompt.
+     */
+    private fun applyPendingSystemActions() {
+        if (!::chatScreen.isInitialized || !pageLoaded) return
+        val shared = pendingShareText
+        if (shared != null) {
+            pendingShareText = null
+            pendingNewSession = false
+            chatScreen.shareText(shared)
+        } else if (pendingNewSession) {
+            pendingNewSession = false
+            chatScreen.newSession()
+        }
     }
 
     /** Cross-fade from the boot panel to the native chat. */
@@ -1665,6 +1726,9 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
          * content intent, so tapping the notification continues exactly the chat it reports.
          */
         const val EXTRA_SESSION_ID = "session_id"
+
+        /** Action of the launcher shortcut that starts a fresh conversation. */
+        const val ACTION_NEW_SESSION = "com.opencode.android.action.NEW_SESSION"
 
         /** How long the chat may take to reconnect after a rotation before the boot retries. */
         private const val BOOT_TIMEOUT_MS = 15_000L

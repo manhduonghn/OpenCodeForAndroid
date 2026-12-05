@@ -115,7 +115,7 @@ marked `n/a` rather than "missing".
 | Area | Status | Notes |
 |---|---|---|
 | Foreground service + notification | Done | |
-| App shortcuts / share targets | Partial | Check the manifest against the reference's share inbox |
+| App shortcuts / share targets | Partial | A **Phiên mới** launcher shortcut and a `text/plain` share target start a new session, the share text landing in the composer; files, App Actions and widgets are still missing; see [APP_SHORTCUTS.md](APP_SHORTCUTS.md) |
 | Push notifications for remote prompts | n/a | Local server |
 | Screen-awake during a run/call | Done | `ChatScreen.updateScreenAwake` holds `FLAG_KEEP_SCREEN_ON` while a reply streams on the visible chat |
 | Voice calls | Missing | Reference feature |

@@ -2,6 +2,10 @@
 <resources>
     <string name="app_name">OpenCode for Android</string>
 
+    <!-- Launcher shortcut -->
+    <string name="shortcut_new_session_short">Phiên mới</string>
+    <string name="shortcut_new_session_long">Bắt đầu phiên trò chuyện mới</string>
+
     <!-- Progress screen -->
     <string name="opencode_preparing">Đang chuẩn bị OpenCode…</string>
     <string name="opencode_preparing_detail">Đang kiểm tra lại các thành phần còn thiếu.</string>

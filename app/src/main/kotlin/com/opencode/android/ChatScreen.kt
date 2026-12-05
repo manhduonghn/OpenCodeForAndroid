@@ -162,7 +162,6 @@ class ChatScreen(
     private var familyIds: Set<String> = emptySet()
     /** Session whose unsent composer text is currently in [composer]. */
     private var composerSessionId: String? = null
-
     /** Slash commands cached for [commandDirectory]; they are directory-sensitive. */
     private var commandDirectory: String? = null
     private var commandCatalog: List<ChatClient.CommandOption> = emptyList()
@@ -181,6 +180,8 @@ class ChatScreen(
     private val agentMentions = LinkedHashMap<String, ChatClient.AgentOption>()
     private val skillMentions = LinkedHashMap<String, ChatClient.SkillOption>()
     private var chosenCommand: String? = null
+    /** Text from an Android share target, applied to the composer of the session it creates. */
+    private var pendingComposerText: String? = null
 
     private data class Suggestion(
         val title: String,
@@ -357,6 +358,20 @@ class ChatScreen(
     }
 
     fun currentSessionId(): String? = session?.id
+
+    /** Starts a fresh session on request from a launcher shortcut. */
+    fun newSession() {
+        if (client == null) return
+        createNewSession()
+    }
+
+    /** Starts a fresh session seeded with text handed over by an Android share target. */
+    fun shareText(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty() || client == null) return
+        pendingComposerText = clean
+        createNewSession()
+    }
 
     fun release() {
         if (released) return
@@ -2163,6 +2178,11 @@ class ChatScreen(
                 pendingForms = emptyList()
                 pendingInputs = emptyList()
                 restoreDraft(created.id)
+                pendingComposerText?.let { text ->
+                    pendingComposerText = null
+                    composer.setText(text)
+                    composer.setSelection(text.length)
+                }
                 listener.onSessionChanged(created.id, created.directory)
                 render(scroll = true)
                 listener.onShowSnack("Đã tạo cuộc trò chuyện mới.")

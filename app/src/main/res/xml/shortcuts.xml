@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static launcher shortcut. The activity consumes the action once and starts a fresh session
+     after the local server is ready. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_note_add"
+        android:shortcutId="new-session"
+        android:shortcutLongLabel="@string/shortcut_new_session_long"
+        android:shortcutShortLabel="@string/shortcut_new_session_short">
+        <intent
+            android:action="com.opencode.android.action.NEW_SESSION"
+            android:targetClass="com.opencode.android.OpenCodeWebActivity"
+            android:targetPackage="com.opencode.android" />
+    </shortcut>
+</shortcuts>
