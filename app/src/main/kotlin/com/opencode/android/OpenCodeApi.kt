@@ -119,9 +119,16 @@ object OpenCodeApi {
     /** Human readable duration since [since], used for a session that is working. */
     fun elapsed(since: Long): String {
         if (since <= 0L) return ""
-        val seconds = TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis() - since)
-            .coerceAtLeast(0L)
+        return duration(since, System.currentTimeMillis())
+    }
+
+    /** Compact duration between two timestamps, used for finished tool calls and replies. */
+    fun duration(startedAt: Long, completedAt: Long): String {
+        if (startedAt <= 0L || completedAt <= startedAt) return ""
+        val millis = completedAt - startedAt
+        val seconds = TimeUnit.MILLISECONDS.toSeconds(millis).coerceAtLeast(0L)
         return when {
+            millis < 1_000L -> "$millis ms"
             seconds < 60 -> "$seconds giây"
             seconds < 3600 -> "${seconds / 60} phút"
             seconds < 86_400 -> {

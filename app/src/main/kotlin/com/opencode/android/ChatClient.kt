@@ -1,8 +1,10 @@
 package com.opencode.android
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -19,6 +21,22 @@ class ChatClient(
 ) {
 
     class ChatApiException(message: String, val statusCode: Int = -1) : Exception(message)
+
+    /**
+     * A file the composer sends inline. The server accepts a `data:` URI in a prompt's `files`
+     * array, which keeps the native client from having to stage uploads through a temp directory.
+     */
+    data class OutgoingAttachment(
+        val name: String,
+        val mime: String,
+        val data: ByteArray,
+    ) {
+        override fun equals(other: Any?): Boolean =
+            other is OutgoingAttachment && other.name == name && other.mime == mime &&
+                other.data.contentEquals(data)
+
+        override fun hashCode(): Int = 31 * name.hashCode() + data.contentHashCode()
+    }
 
     data class ModelOption(
         val id: String,
@@ -115,12 +133,44 @@ class ChatClient(
 
     // ------------------------------------------------------------------ prompts
 
-    fun sendPrompt(sessionID: String, text: String) {
+    fun sendPrompt(sessionID: String, text: String, attachments: List<OutgoingAttachment> = emptyList()) {
         val body = JSONObject()
             .put("id", newMessageID())
-            .put("text", text)
-            .toString()
-        send("POST", "/api/session/${encode(sessionID)}/prompt", body)
+        if (attachments.isEmpty()) {
+            body.put("text", text)
+        } else {
+            val files = JSONArray()
+            val references = JSONArray()
+            val modelText = StringBuilder(text)
+            attachments.forEach { attachment ->
+                val dataURL = "data:${attachment.mime};base64," +
+                    Base64.getEncoder().encodeToString(attachment.data)
+                files.put(
+                    JSONObject()
+                        .put("uri", dataURL)
+                        .put("name", attachment.name),
+                )
+                references.put(
+                    JSONObject()
+                        .put("name", attachment.name)
+                        .put("mime", attachment.mime)
+                        .put("path", attachment.name),
+                )
+                if (modelText.isNotEmpty()) modelText.append('\n')
+                modelText.append("Attached file: `").append(attachment.name).append('`')
+            }
+            // `displayText` is what the transcript shows; the reference lines are model-visible
+            // only. Desktop clients use the same shape, so the reply renders cleanly elsewhere.
+            body.put("text", modelText.toString())
+            body.put("files", files)
+            body.put(
+                "metadata",
+                JSONObject()
+                    .put("displayText", text)
+                    .put("attachments", references),
+            )
+        }
+        send("POST", "/api/session/${encode(sessionID)}/prompt", body.toString())
     }
 
     fun interrupt(sessionID: String) {

@@ -1,9 +1,15 @@
 package com.opencode.android
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.text.Html
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
@@ -137,8 +143,13 @@ object ChatUi {
         layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
     }
 
-    fun markdown(context: Context, value: String, sizeSp: Float = 15f): TextView =
-        text(context, ChatMarkdown.toSpanned(value), sizeSp).apply {
+    fun markdown(
+        context: Context,
+        value: String,
+        sizeSp: Float = 15f,
+        color: Int = onSurface(context),
+    ): TextView =
+        text(context, ChatMarkdown.toSpanned(value), sizeSp, color).apply {
             movementMethod = LinkMovementMethod.getInstance()
             setLineSpacing(dp(context, 3).toFloat(), 1f)
         }
@@ -153,5 +164,72 @@ object ChatUi {
         setTextIsSelectable(true)
         setBackgroundColor(surfaceContainerHighest(context))
         setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8))
+    }
+
+    /**
+     * A unified diff with the lines coloured the way a code review reads them: additions green,
+     * deletions red, hunk headers primary and context muted. One TextView keeps the card cheap
+     * even when a patch is long.
+     */
+    fun diff(context: Context, patch: String): TextView {
+        val body = SpannableStringBuilder()
+        val added = success(context)
+        val removed = error(context)
+        val hunk = primary(context)
+        val contextColor = onSurfaceVariant(context)
+        patch.lineSequence().forEach { line ->
+            val start = body.length
+            body.append(line).append('\n')
+            val color = when {
+                line.startsWith("@@") -> hunk
+                line.startsWith("+") -> added
+                line.startsWith("-") -> removed
+                else -> contextColor
+            }
+            body.setSpan(
+                ForegroundColorSpan(color),
+                start,
+                body.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+            if (line.startsWith("@@")) {
+                body.setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    start,
+                    body.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+        }
+        return text(context, body, 12f, contextColor, mono = true).apply {
+            setTextIsSelectable(true)
+            setBackgroundColor(surfaceContainerHighest(context))
+            setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8))
+        }
+    }
+
+    /** "+12 −3" for a unified diff, or an empty string when the patch has no changed lines. */
+    fun diffStats(patch: String): String {
+        var added = 0
+        var removed = 0
+        patch.lineSequence().forEach { line ->
+            when {
+                line.startsWith("+++"), line.startsWith("---") -> Unit
+                line.startsWith("+") -> added++
+                line.startsWith("-") -> removed++
+            }
+        }
+        return when {
+            added == 0 && removed == 0 -> ""
+            removed == 0 -> "+$added"
+            added == 0 -> "−$removed"
+            else -> "+$added −$removed"
+        }
+    }
+
+    fun copy(context: Context, label: String, value: String) {
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return
+        manager.setPrimaryClip(ClipData.newPlainText(label, value))
     }
 }

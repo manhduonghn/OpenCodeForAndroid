@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -22,6 +23,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.core.content.ContextCompat
 import androidx.core.widget.ImageViewCompat
@@ -75,6 +77,17 @@ class ChatScreen(
     private val stopButton = MaterialButton(activity)
     private val modelButton = MaterialButton(activity)
     private val agentButton = MaterialButton(activity)
+    private val attachmentsScroll = HorizontalScrollView(activity)
+    private val attachmentsRow = LinearLayout(activity)
+    private val jumpButton = MaterialButton(activity)
+    private val pendingAttachments = ArrayList<PendingAttachment>()
+    private val attachmentLauncher = (activity as? androidx.activity.ComponentActivity)?.let { component ->
+        component.activityResultRegistry.register(
+            "opencode-chat-attachments",
+            component,
+            ActivityResultContracts.GetMultipleContents(),
+        ) { uris -> addAttachments(uris) }
+    }
     private val adapter = ChatAdapter(activity, object : ChatAdapter.Listener {
         override fun onPermission(request: PermissionRequest, decision: String) =
             replyPermission(request, decision)
@@ -86,6 +99,8 @@ class ChatScreen(
         override fun onLoadEarlier() = loadEarlier()
 
         override fun onOpenPath(path: String) = openPath(path)
+
+        override fun onCopied() = listener.onShowSnack("Đã sao chép câu trả lời.")
     })
 
     private var client: ChatClient? = null
@@ -243,6 +258,7 @@ class ChatScreen(
         released = true
         handler.removeCallbacksAndMessages(null)
         stopStream()
+        attachmentLauncher?.unregister()
         executor.shutdownNow()
         if (root.parent === container) container.removeView(root)
     }
@@ -285,6 +301,7 @@ class ChatScreen(
                 val manager = recyclerView.layoutManager as? LinearLayoutManager ?: return
                 if (adapter.itemCount == 0) return
                 stickToBottom = manager.findLastVisibleItemPosition() >= adapter.itemCount - 2
+                updateJumpButton()
             }
         })
         transcriptFrame.addView(
@@ -302,6 +319,30 @@ class ChatScreen(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER,
             ),
+        )
+        jumpButton.apply {
+            text = "↓"
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18f)
+            setInsetTop(0)
+            setInsetBottom(0)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            visibility = View.GONE
+            contentDescription = "Xuống tin nhắn mới nhất"
+            setOnClickListener { scrollToBottom() }
+        }
+        transcriptFrame.addView(
+            jumpButton,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END,
+            ).apply {
+                rightMargin = dp(12)
+                bottomMargin = dp(12)
+            },
         )
         root.addView(transcriptFrame)
         root.addView(buildComposer())
@@ -430,6 +471,18 @@ class ChatScreen(
             overScrollMode = View.OVER_SCROLL_NEVER
             setOnFocusChangeListener { _, hasFocus -> if (hasFocus) scrollToBottom() }
         }
+        attachmentsScroll.isHorizontalScrollBarEnabled = false
+        attachmentsScroll.visibility = View.GONE
+        attachmentsScroll.overScrollMode = View.OVER_SCROLL_NEVER
+        attachmentsRow.orientation = LinearLayout.HORIZONTAL
+        attachmentsScroll.addView(
+            attachmentsRow,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        content.addView(attachmentsScroll)
         content.addView(composer)
         val actions = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -448,6 +501,16 @@ class ChatScreen(
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
             setOnClickListener { send() }
         }
+        actions.addView(
+            iconButton(R.drawable.ic_file, "Đính kèm tệp") {
+                val launcher = attachmentLauncher
+                if (launcher == null) {
+                    listener.onShowSnack("Thiết bị không hỗ trợ chọn tệp.")
+                } else {
+                    launcher.launch("*/*")
+                }
+            },
+        )
         actions.addView(stopButton)
         actions.addView(View(activity).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         actions.addView(sendButton)
@@ -497,6 +560,7 @@ class ChatScreen(
 
         val rows = composeRows()
         adapter.submit(rows)
+        updateJumpButton()
 
         val showEmpty = rows.isEmpty()
         emptyView.visibility = if (showEmpty) View.VISIBLE else View.GONE
@@ -566,7 +630,7 @@ class ChatScreen(
 
     private fun updateSendState() {
         val hasText = composer.text?.toString()?.isNotBlank() == true
-        sendButton.isEnabled = hasText
+        sendButton.isEnabled = hasText || pendingAttachments.isNotEmpty()
     }
 
     private fun scrollToBottom() {
@@ -576,6 +640,12 @@ class ChatScreen(
             transcript.scrollToPosition(adapter.itemCount - 1)
         }
         stickToBottom = true
+        updateJumpButton()
+    }
+
+    private fun updateJumpButton() {
+        val show = adapter.itemCount > 0 && !stickToBottom
+        jumpButton.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     // ------------------------------------------------------------------ network
@@ -764,53 +834,240 @@ class ChatScreen(
 
     private fun send() {
         val text = composer.text?.toString()?.trim().orEmpty()
-        if (text.isEmpty()) return
+        val attachments = pendingAttachments.toList()
+        if (text.isEmpty() && attachments.isEmpty()) return
         val active = client ?: return
         composer.setText("")
+        pendingAttachments.clear()
+        renderAttachments()
         updateSendState()
         optimisticRunning = true
         sentAt = System.currentTimeMillis()
-        val id = session?.id
-        if (id == null) {
+        val names = attachments.map { it.name }
+        val current = session
+        if (current == null) {
             val directory = OpenCodeSettings.workspaceDir(activity)
             background {
-                val created = active.createSession(directory)
+                val created = try {
+                    active.createSession(directory)
+                } catch (e: Exception) {
+                    post { sendFailed(e, text, attachments) }
+                    return@background
+                }
+                val outgoing = try {
+                    prepareAttachments(attachments)
+                } catch (e: Exception) {
+                    post { sendFailed(e, text, attachments) }
+                    return@background
+                }
                 post {
+                    if (released) return@post
                     session = created
                     latestRows = listOf(
-                        ChatRow.User(
-                            key = "local-${System.nanoTime()}",
-                            text = text,
-                            attachments = emptyList(),
-                            agent = created.agent,
-                            model = created.modelLabel,
-                            time = System.currentTimeMillis(),
-                        ),
+                        userRow(text, names, created.agent, created.modelLabel),
                     )
                     olderRows = emptyList()
                     olderCursor = null
                     listener.onSessionChanged(created.id, created.directory)
                     render(scroll = true)
-                    background {
-                        active.sendPrompt(created.id, text)
-                        post { scheduleRefresh(350) }
-                    }
+                }
+                try {
+                    active.sendPrompt(created.id, text, outgoing)
+                    post { scheduleRefresh(350) }
+                } catch (e: Exception) {
+                    post { sendFailed(e, text, attachments) }
                 }
             }
             return
         }
-        latestRows = latestRows + ChatRow.User(
-            key = "local-${System.nanoTime()}",
-            text = text,
-            attachments = emptyList(),
-            agent = session?.agent.orEmpty(),
-            model = session?.modelLabel.orEmpty(),
-            time = System.currentTimeMillis(),
+        latestRows = latestRows + userRow(
+            text,
+            names,
+            current.agent,
+            current.modelLabel,
         )
         render(scroll = true)
         background {
-            active.sendPrompt(id, text)
-            post { scheduleRefresh(350) }
+            val outgoing = try {
+                prepareAttachments(attachments)
+            } catch (e: Exception) {
+                post { sendFailed(e, text, attachments) }
+                return@background
+            }
+            try {
+                active.sendPrompt(current.id, text, outgoing)
+                post { scheduleRefresh(350) }
+            } catch (e: Exception) {
+                post { sendFailed(e, text, attachments) }
+            }
+        }
+    }
+
+    private fun userRow(
+        text: String,
+        attachments: List<String>,
+        agent: String,
+        model: String,
+    ): ChatRow.User = ChatRow.User(
+        key = "local-${System.nanoTime()}",
+        text = text,
+        attachments = attachments,
+        agent = agent,
+        model = model,
+        time = System.currentTimeMillis(),
+    )
+
+    private fun sendFailed(
+        error: Throwable,
+        text: String,
+        attachments: List<PendingAttachment> = emptyList(),
+    ) {
+        optimisticRunning = false
+        sentAt = 0L
+        // The composer was cleared for the optimistic send; give the user back both the text and
+        // the files so a transient failure does not silently drop an attachment.
+        if (attachments.isNotEmpty()) {
+            pendingAttachments.clear()
+            pendingAttachments += attachments
+            renderAttachments()
+        }
+        render()
+        if (composer.text.isNullOrBlank() && text.isNotBlank()) {
+            composer.setText(text)
+            updateSendState()
+        }
+        listener.onShowSnack(error.message ?: "Không gửi được tin nhắn.")
+    }
+
+    // ------------------------------------------------------------------ attachments
+
+    private fun addAttachments(uris: List<Uri>) {
+        if (released || uris.isEmpty()) return
+        val room = MAX_ATTACHMENTS - pendingAttachments.size
+        if (room <= 0) {
+            listener.onShowSnack("Chỉ đính kèm tối đa $MAX_ATTACHMENTS tệp.")
+            return
+        }
+        // Read the current total on the UI thread; the background pass must not iterate the live
+        // list while the user adds or removes chips.
+        val existingBytes = pendingAttachments.fold(0L) { sum, item -> sum + item.size }
+        executor.execute {
+            val resolved = ArrayList<PendingAttachment>()
+            var total = existingBytes
+            for (uri in uris.take(room)) {
+                val item = describeAttachment(uri) ?: continue
+                if (total + item.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+                    continue
+                }
+                resolved += item
+                total += item.size
+            }
+            post {
+                if (released) return@post
+                pendingAttachments += resolved
+                renderAttachments()
+                updateSendState()
+                if (resolved.isEmpty()) {
+                    listener.onShowSnack("Không đọc được tệp đã chọn hoặc tệp quá lớn.")
+                }
+            }
+        }
+    }
+
+    private fun describeAttachment(uri: Uri): PendingAttachment? = try {
+        val resolver = activity.contentResolver
+        var name = uri.lastPathSegment.orEmpty().ifBlank { "attachment" }
+        var size = 0L
+        resolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                    cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }?.let { name = it }
+                }
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                    size = cursor.getLong(sizeIndex).coerceAtLeast(0L)
+                }
+            }
+        }
+        if (size > MAX_ATTACHMENT_BYTES) null
+        else PendingAttachment(
+            uri = uri,
+            name = name.substringAfterLast('/'),
+            mime = resolver.getType(uri) ?: "application/octet-stream",
+            size = size,
+        )
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun prepareAttachments(
+        attachments: List<PendingAttachment>,
+    ): List<ChatClient.OutgoingAttachment> {
+        if (attachments.isEmpty()) return emptyList()
+        val result = ArrayList<ChatClient.OutgoingAttachment>(attachments.size)
+        var total = 0L
+        for (attachment in attachments) {
+            val stream = activity.contentResolver.openInputStream(attachment.uri)
+                ?: throw ChatClient.ChatApiException("Không đọc được tệp ${attachment.name}")
+            val bytes = stream.use { it.readBytes() }
+            total += bytes.size
+            if (bytes.size > MAX_ATTACHMENT_BYTES || total > MAX_TOTAL_ATTACHMENT_BYTES) {
+                throw ChatClient.ChatApiException("Tệp đính kèm quá lớn: ${attachment.name}")
+            }
+            result += ChatClient.OutgoingAttachment(attachment.name, attachment.mime, bytes)
+        }
+        return result
+    }
+
+    private fun renderAttachments() {
+        attachmentsRow.removeAllViews()
+        attachmentsScroll.visibility =
+            if (pendingAttachments.isEmpty()) View.GONE else View.VISIBLE
+        pendingAttachments.forEach { attachment ->
+            val chip = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = ContextCompat.getDrawable(activity, R.drawable.bg_chip)
+                setPadding(dp(8), dp(2), dp(4), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { rightMargin = dp(6) }
+            }
+            chip.addView(
+                ChatUi.text(activity, attachment.name, 12f, ChatUi.onSurface(activity)).apply {
+                    typeface = Typeface.MONOSPACE
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    setPadding(0, 0, dp(4), 0)
+                },
+            )
+            chip.addView(
+                AppCompatImageButton(activity).apply {
+                    setImageResource(R.drawable.ic_close)
+                    background = null
+                    ImageViewCompat.setImageTintList(
+                        this,
+                        ColorStateList.valueOf(ChatUi.outline(activity)),
+                    )
+                    contentDescription = "Bỏ đính kèm ${attachment.name}"
+                    setPadding(dp(3), dp(3), dp(3), dp(3))
+                    layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+                    setOnClickListener {
+                        pendingAttachments.remove(attachment)
+                        renderAttachments()
+                        updateSendState()
+                    }
+                },
+            )
+            attachmentsRow.addView(chip)
         }
     }
 
@@ -1402,4 +1659,17 @@ class ChatScreen(
         val required: Boolean,
         val getter: () -> Any?,
     )
+
+    private data class PendingAttachment(
+        val uri: Uri,
+        val name: String,
+        val mime: String,
+        val size: Long,
+    )
+
+    private companion object {
+        const val MAX_ATTACHMENTS = 6
+        const val MAX_ATTACHMENT_BYTES = 4L * 1024 * 1024
+        const val MAX_TOTAL_ATTACHMENT_BYTES = 8L * 1024 * 1024
+    }
 }

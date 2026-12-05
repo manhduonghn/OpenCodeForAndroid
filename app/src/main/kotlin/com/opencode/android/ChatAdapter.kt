@@ -2,12 +2,16 @@ package com.opencode.android
 
 import android.content.Context
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.color.MaterialColors
+import java.util.Locale
 
 /**
  * Paints the transcript rows of the native chat.
@@ -28,6 +32,7 @@ class ChatAdapter(
         fun onDismissForm(request: FormRequest)
         fun onLoadEarlier()
         fun onOpenPath(path: String)
+        fun onCopied()
     }
 
     class RowHolder(val root: LinearLayout) : RecyclerView.ViewHolder(root)
@@ -35,9 +40,38 @@ class ChatAdapter(
     private var rows: List<ChatRow> = emptyList()
     private val expanded = HashSet<String>()
 
+    /**
+     * Reconcile instead of `notifyDataSetChanged`: a streaming session refreshes the transcript
+     * every few hundred milliseconds, and repainting every row on each tick both loses scroll
+     * position and makes selectable text impossible to use. The row keys are stable, so the diff
+     * only rebinds the parts that actually changed.
+     */
     fun submit(newRows: List<ChatRow>) {
+        if (rows === newRows) return
+        if (rows.isEmpty() && newRows.isEmpty()) return
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = rows.size
+
+            override fun getNewListSize(): Int = newRows.size
+
+            override fun areItemsTheSame(oldPosition: Int, newPosition: Int): Boolean {
+                val old = rows[oldPosition]
+                val new = newRows[newPosition]
+                return old.javaClass == new.javaClass && old.key == new.key
+            }
+
+            override fun areContentsTheSame(oldPosition: Int, newPosition: Int): Boolean =
+                rows[oldPosition] == newRows[newPosition]
+        }, false)
         rows = newRows
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
+    }
+
+    /** Repaint one row after an expansion toggle without disturbing the rest of the list. */
+    private fun toggleExpanded(key: String) {
+        if (!expanded.add(key)) expanded.remove(key)
+        val index = rows.indexOfFirst { it.key == key }
+        if (index >= 0) notifyItemChanged(index) else notifyDataSetChanged()
     }
 
     /** Keys that are already expanded, so a new adapter can keep the state across recreation. */
@@ -122,20 +156,23 @@ class ChatAdapter(
             meta.addView(ChatUi.label(context, detail, ChatUi.onSurfaceVariant(context)))
         }
         content.addView(meta)
-        content.addView(
-            ChatUi.text(context, row.text, 15f, ChatUi.onSurface(context)).apply {
-                setTextIsSelectable(true)
-                setPadding(0, dp(context, 4), 0, 0)
-            },
-        )
-        if (row.attachments.isNotEmpty()) {
+        if (row.text.isNotBlank()) {
             content.addView(
-                ChatUi.label(
-                    context,
-                    "Đính kèm: ${row.attachments.joinToString(", ")}",
-                    ChatUi.onSurfaceVariant(context),
-                ).apply { setPadding(0, dp(context, 6), 0, 0) },
+                ChatUi.text(context, row.text, 15f, ChatUi.onSurface(context)).apply {
+                    setTextIsSelectable(true)
+                    setPadding(0, dp(context, 4), 0, 0)
+                },
             )
+        }
+        if (row.attachments.isNotEmpty()) {
+            val chips = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(context, 6), 0, 0)
+            }
+            row.attachments.forEach { name ->
+                chips.addView(attachmentChip(name))
+            }
+            content.addView(chips)
         }
         card.addView(content)
         root.addView(card)
@@ -145,18 +182,45 @@ class ChatAdapter(
 
     private fun bindAssistant(root: LinearLayout, row: ChatRow.Assistant) {
         root.setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 4))
-        val body = ChatUi.markdown(context, row.text)
-        if (row.inProgress) {
-            body.append(" ▍")
+        if (row.text.isNotBlank()) {
+            val body = ChatUi.markdown(context, row.text)
+            if (row.inProgress) {
+                body.append(" ▍")
+            }
+            root.addView(body)
         }
-        root.addView(body)
+        val footer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(context, 4), 0, dp(context, 2))
+        }
+        val details = ArrayList<String>()
+        if (row.model.isNotBlank()) details += row.model
+        if (row.agent.isNotBlank()) details += row.agent
+        if (row.durationMs > 0L) details += formatDuration(row.durationMs)
+        row.tokens?.let { usage ->
+            if (usage.total > 0L) details += "${formatCount(usage.total)} token"
+        }
+        row.cost?.takeIf { it > 0.0 }?.let { details += formatCost(it) }
         val age = OpenCodeApi.relativeAge(row.time)
-        if (age.isNotEmpty()) {
-            root.addView(
-                ChatUi.label(context, age, ChatUi.outline(context)).apply {
-                    setPadding(0, dp(context, 4), 0, dp(context, 2))
+        if (age.isNotEmpty()) details += age
+        if (details.isNotEmpty()) {
+            footer.addView(ChatUi.label(context, details.joinToString(" · "), ChatUi.outline(context)))
+        }
+        footer.addView(ChatUi.weightSpacer(context))
+        if (row.text.isNotBlank()) {
+            footer.addView(
+                ChatUi.text(context, "Sao chép", 11f, ChatUi.primary(context)).apply {
+                    setPadding(dp(context, 8), dp(context, 2), dp(context, 2), dp(context, 2))
+                    setOnClickListener {
+                        ChatUi.copy(context, "OpenCode", row.text)
+                        listener.onCopied()
+                    }
                 },
             )
+        }
+        if (details.isNotEmpty() || row.text.isNotBlank()) {
+            root.addView(footer)
         }
     }
 
@@ -184,16 +248,11 @@ class ChatAdapter(
         header.addView(ChatUi.label(context, if (row.inProgress) "Đang suy luận" else "Suy luận"))
         header.addView(ChatUi.weightSpacer(context))
         header.addView(ChatUi.label(context, if (open) "▾" else "▸", ChatUi.outline(context)))
-        header.setOnClickListener {
-            if (expanded.contains(row.key)) expanded.remove(row.key) else expanded.add(row.key)
-            // The expansion state is global to the adapter, so repaint the whole list: a stale
-            // holder position must never repaint an unrelated row.
-            notifyDataSetChanged()
-        }
+        header.setOnClickListener { toggleExpanded(row.key) }
         content.addView(header)
         if (open) {
             content.addView(
-                ChatUi.text(context, row.text, 13f, ChatUi.onSurfaceVariant(context)).apply {
+                ChatUi.markdown(context, row.text, 13f, ChatUi.onSurfaceVariant(context)).apply {
                     setTextIsSelectable(true)
                     setPadding(0, dp(context, 6), 0, 0)
                 },
@@ -252,37 +311,40 @@ class ChatAdapter(
                 setPadding(dp(context, 8), 0, 0, 0)
             },
         )
-        header.setOnClickListener {
-            if (expanded.contains(row.key)) expanded.remove(row.key) else expanded.add(row.key)
-            notifyDataSetChanged()
-        }
+        header.setOnClickListener { toggleExpanded(row.key) }
         content.addView(header)
 
-        val statusText = when {
-            call.running -> "Đang chạy…"
-            call.failed -> "Thất bại"
-            else -> ""
-        }
-        if (statusText.isNotEmpty() || call.startedAt > 0L) {
-            val line = listOf(
-                statusText.takeIf { it.isNotEmpty() },
-                OpenCodeApi.relativeAge(call.startedAt).takeIf { it.isNotEmpty() },
-            ).filterNotNull().joinToString(" · ")
-            if (line.isNotEmpty()) {
-                content.addView(
-                    ChatUi.label(context, line, statusColor(call)).apply {
-                        setPadding(0, dp(context, 2), 0, 0)
-                    },
-                )
+        val statusBits = ArrayList<String>()
+        when {
+            call.running -> {
+                statusBits += "Đang chạy"
+                if (call.startedAt > 0L) {
+                    OpenCodeApi.elapsed(call.startedAt).takeIf { it.isNotEmpty() }?.let(statusBits::add)
+                }
             }
+            call.failed -> statusBits += "Thất bại"
+            else -> {
+                val duration = OpenCodeApi.duration(call.startedAt, call.completedAt)
+                if (duration.isNotEmpty()) statusBits += duration
+                OpenCodeApi.relativeAge(call.startedAt).takeIf { it.isNotEmpty() }?.let(statusBits::add)
+            }
+        }
+        if (statusBits.isNotEmpty()) {
+            content.addView(
+                ChatUi.label(context, statusBits.joinToString(" · "), statusColor(call)).apply {
+                    setPadding(0, dp(context, 2), 0, 0)
+                },
+            )
         }
 
         if (open) {
             if (call.patches.isNotEmpty()) {
                 call.patches.forEach { patch ->
-                    if (patch.file.isNotBlank()) {
+                    val stats = ChatUi.diffStats(patch.patch)
+                    val label = if (stats.isEmpty()) patch.file else "${patch.file}  $stats"
+                    if (label.isNotBlank()) {
                         content.addView(
-                            ChatUi.label(context, patch.file, ChatUi.primary(context)).apply {
+                            ChatUi.label(context, label, ChatUi.primary(context)).apply {
                                 setPadding(0, dp(context, 8), 0, dp(context, 2))
                                 setOnClickListener { listener.onOpenPath(patch.file) }
                             },
@@ -290,7 +352,7 @@ class ChatAdapter(
                     }
                     if (patch.patch.isNotBlank()) {
                         content.addView(
-                            ChatUi.code(context, patch.patch).apply {
+                            ChatUi.diff(context, patch.patch).apply {
                                 setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
                             },
                         )
@@ -317,8 +379,10 @@ class ChatAdapter(
                 }
             }
             if (call.error != null && call.error.isNotBlank()) {
+                val message = call.errorType?.takeIf { it.isNotBlank() }?.let { "$it: ${call.error}" }
+                    ?: call.error
                 content.addView(
-                    ChatUi.text(context, call.error, 13f, ChatUi.error(context)).apply {
+                    ChatUi.text(context, message, 13f, ChatUi.error(context)).apply {
                         setTextIsSelectable(true)
                         setPadding(0, dp(context, 8), 0, 0)
                     },
@@ -513,6 +577,48 @@ class ChatAdapter(
             },
         )
     }
+
+    private fun attachmentChip(name: String): View {
+        val chip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.bg_chip)
+            setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(context, 4) }
+        }
+        chip.addView(
+            ChatUi.text(context, "📎", 11f, ChatUi.onSurfaceVariant(context)).apply {
+                setPadding(0, 0, dp(context, 6), 0)
+            },
+        )
+        chip.addView(
+            ChatUi.text(context, name, 12f, ChatUi.onSurface(context)).apply {
+                typeface = Typeface.MONOSPACE
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+            },
+        )
+        return chip
+    }
+
+    private fun formatDuration(millis: Long): String = when {
+        millis < 1_000L -> "$millis ms"
+        millis < 60_000L -> String.format(Locale.US, "%.1f giây", millis / 1000.0)
+        else -> "${millis / 60_000L} phút"
+    }
+
+    private fun formatCount(value: Long): String = when {
+        value < 1_000L -> value.toString()
+        value < 1_000_000L -> String.format(Locale.US, "%.1fk", value / 1_000.0)
+        else -> String.format(Locale.US, "%.1fM", value / 1_000_000.0)
+    }
+
+    private fun formatCost(value: Double): String =
+        if (value >= 1.0) String.format(Locale.US, "$%.2f", value)
+        else String.format(Locale.US, "$%.4f", value)
 
     private fun dp(context: Context, value: Int): Int = ChatUi.dp(context, value)
 

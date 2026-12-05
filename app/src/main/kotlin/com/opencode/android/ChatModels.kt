@@ -54,6 +54,17 @@ data class TodoItem(val content: String, val status: String, val priority: Strin
     val active: Boolean get() = status == "in_progress" || status == "active" || status == "running"
 }
 
+/** Token accounting attached to the assistant reply that produced it. */
+data class TokenUsage(
+    val input: Long,
+    val output: Long,
+    val reasoning: Long,
+    val cacheRead: Long,
+    val cacheWrite: Long,
+) {
+    val total: Long get() = input + output + reasoning + cacheRead + cacheWrite
+}
+
 data class ToolCallData(
     val id: String,
     val name: String,
@@ -161,6 +172,11 @@ sealed class ChatRow {
         val text: String,
         val time: Long,
         val inProgress: Boolean,
+        val model: String = "",
+        val agent: String = "",
+        val tokens: TokenUsage? = null,
+        val cost: Double? = null,
+        val durationMs: Long = 0L,
     ) : ChatRow()
 
     data class Reasoning(
@@ -390,27 +406,45 @@ object ChatParser {
                 if (name.isNotEmpty()) attachments += name.substringAfterLast('/')
             }
         }
-        message.optJSONObject("metadata")?.let { metadata ->
-            metadata.optJSONArray("attachments")?.let { array ->
-                for (index in 0 until array.length()) {
-                    val file = array.optJSONObject(index) ?: continue
-                    val name = file.optString("name", "")
-                        .ifEmpty { file.optString("path", "") }
-                        .ifEmpty { file.optString("uri", "") }
-                    if (name.isNotEmpty()) attachments += name.substringAfterLast('/')
-                }
+        val metadata = message.optJSONObject("metadata")
+        metadata?.optJSONArray("attachments")?.let { array ->
+            for (index in 0 until array.length()) {
+                val file = array.optJSONObject(index) ?: continue
+                val name = file.optString("name", "")
+                    .ifEmpty { file.optString("path", "") }
+                    .ifEmpty { file.optString("uri", "") }
+                if (name.isNotEmpty()) attachments += name.substringAfterLast('/')
             }
         }
-        val metadata = message.optJSONObject("metadata")
+        // The prompt's `text` also carries `Attached file: `…`` reference lines for the model.
+        // Clients show `displayText` instead so the transcript keeps the words the user typed.
+        val rawText = message.optString("text", "")
+        val shownText = (metadata?.opt("displayText") as? String)
+            ?.takeIf { it.isNotBlank() }
+            ?: stripReferenceLines(rawText, attachments)
         val model = metadata?.optJSONObject("model")
         return ChatRow.User(
             key = id,
-            text = message.optString("text", ""),
+            text = shownText,
             attachments = attachments.toList(),
             agent = metadata?.optString("agent", "").orEmpty(),
             model = modelLabel(model),
             time = created,
         )
+    }
+
+    private fun stripReferenceLines(text: String, attachments: Set<String>): String {
+        if (attachments.isEmpty() || text.isEmpty()) return text
+        return text.lineSequence()
+            .filterNot { line ->
+                val trimmed = line.trim()
+                // The client appends one model-only reference line per file, using the path it
+                // sent. Match the shape instead of the exact name so a path-based reference is
+                // stripped as well as a bare file name.
+                trimmed.startsWith("Attached file: `") && trimmed.endsWith("`")
+            }
+            .joinToString("\n")
+            .trim()
     }
 
     private fun parseAssistant(message: JSONObject, id: String, created: Long, completed: Long): List<ChatRow> {
@@ -453,11 +487,46 @@ object ChatParser {
                 rows += ChatRow.Assistant("$id-text-0", text, created, inProgress)
             }
         }
+        // Usage belongs to the message, not to each text part. Paint it under the final answer so
+        // a reply split into several Markdown parts does not repeat the same counters.
+        val lastText = rows.indexOfLast { it is ChatRow.Assistant }
+        if (lastText >= 0) {
+            val base = rows[lastText] as ChatRow.Assistant
+            rows[lastText] = base.copy(
+                model = modelLabel(message.optJSONObject("model")),
+                agent = message.optString("agent", ""),
+                tokens = parseTokens(message.optJSONObject("tokens")),
+                cost = if (message.has("cost")) message.optDouble("cost").takeIf { !it.isNaN() } else null,
+                durationMs = if (created > 0L && completed > created) completed - created else 0L,
+            )
+        }
         val error = message.optJSONObject("error")
+        val retry = message.optJSONObject("retry")
         if (error != null) {
             rows += ChatRow.Note("$id-error", errorText(error), isError = true, title = "Lỗi")
+        } else if (retry != null) {
+            val attempt = retry.optInt("attempt", 1).coerceAtLeast(1)
+            val retryError = retry.optJSONObject("error")?.let(::errorText)
+            rows += ChatRow.Note(
+                "$id-retry",
+                retryError ?: "Lượt chạy trước thất bại, máy chủ sẽ thử lại.",
+                title = "Thử lại lần $attempt",
+            )
         }
         return rows
+    }
+
+    private fun parseTokens(tokens: JSONObject?): TokenUsage? {
+        if (tokens == null) return null
+        val cache = tokens.optJSONObject("cache")
+        val usage = TokenUsage(
+            input = tokens.optDouble("input", 0.0).toLong(),
+            output = tokens.optDouble("output", 0.0).toLong(),
+            reasoning = tokens.optDouble("reasoning", 0.0).toLong(),
+            cacheRead = cache?.optDouble("read", 0.0)?.toLong() ?: 0L,
+            cacheWrite = cache?.optDouble("write", 0.0)?.toLong() ?: 0L,
+        )
+        return usage.takeIf { it.total > 0L }
     }
 
     private fun parseTool(part: JSONObject): ToolCallData {
@@ -478,7 +547,12 @@ object ChatParser {
             }
         }
         val outputText = bounded(output.toString(), TOOL_OUTPUT_LIMIT)
-        val error = state?.optJSONObject("error")
+        val errorValue = state?.opt("error")
+        val error = when (errorValue) {
+            is JSONObject -> errorValue
+            is String -> JSONObject().put("message", errorValue)
+            else -> null
+        }
         val metadata = state?.optJSONObject("metadata")
 
         val patches = ArrayList<FilePatch>()
@@ -541,7 +615,8 @@ object ChatParser {
             subject = subject,
             patches = patches,
             todos = todos,
-            startedAt = time?.optLong("ran", 0L) ?: 0L,
+            startedAt = (time?.optLong("ran", 0L) ?: 0L).takeIf { it > 0L }
+                ?: (time?.optLong("created", 0L) ?: 0L),
             completedAt = time?.optLong("completed", 0L) ?: 0L,
             metadataJson = metadata?.takeIf { it.length() > 0 }?.toString(2),
         )
@@ -589,11 +664,16 @@ object ChatParser {
     private fun parseCompaction(message: JSONObject, id: String): ChatRow.Note {
         val status = message.optString("status", "")
         val summary = message.optString("summary", "")
-        val error = message.optString("errorMessage", "")
+        val error = when (val value = message.opt("error")) {
+            is JSONObject -> value.optString("message", "")
+            is String -> value
+            else -> message.optString("errorMessage", "")
+        }
         val text = when {
             error.isNotEmpty() -> error
             summary.isNotEmpty() -> summary
             status == "running" -> "Đang nén ngữ cảnh…"
+            status == "cancelled" -> "Đã huỷ nén ngữ cảnh"
             else -> "Đã nén ngữ cảnh"
         }
         return ChatRow.Note(
