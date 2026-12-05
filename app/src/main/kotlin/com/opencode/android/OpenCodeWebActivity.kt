@@ -73,7 +73,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 RuntimePhase.RESTARTING -> reconnectToRestartedServer()
                 RuntimePhase.STOPPED -> updateProgress()
                 RuntimePhase.DEGRADED -> {
-                    statusPanel.visibility = View.VISIBLE
+                    showStatusPane()
                     showBootPanel(
                         getString(R.string.opencode_status_starting),
                         getString(R.string.opencode_reconnecting_detail),
@@ -334,8 +334,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         // still booting keeps the boot screen until the probe succeeds.
         val pageAlive = viewModel.pageLoaded && viewModel.webReady && !viewModel.transportDown
         if (pageAlive) {
-            statusPanel.visibility = View.GONE
-            chatContainer.visibility = View.VISIBLE
+            showChatPane()
             chatScreen.show(
                 PORT,
                 gateway.password.ifBlank { OpenCodeBootstrap.getServerPassword(this) },
@@ -345,8 +344,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             handler.removeCallbacks(bootTimeout)
             updateStatusSubtitle(ConnectionState.RUNNING)
         } else {
-            statusPanel.visibility = View.VISIBLE
-            chatContainer.visibility = View.GONE
+            showStatusPane()
             if (viewModel.pageLoaded) {
                 showBootPanel(
                     getString(R.string.opencode_loading_ui),
@@ -901,7 +899,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         val sessionId = (if (::chatScreen.isInitialized) chatScreen.currentSessionId() else null)
             ?: OpenCodeSettings.lastSessionId(this)
         if (::chatScreen.isInitialized) chatScreen.hide()
-        chatContainer.visibility = View.GONE
+        showStatusPane()
         pageLoaded = false
         viewModel.webReady = false
         viewModel.transportDown = false
@@ -911,7 +909,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pendingSessionId = sessionId
         gateway.reloadPassword()
         bootStepper.clearFailure()
-        statusPanel.visibility = View.VISIBLE
         showBootStage(BootStage.SERVER)
         showBootPanel(
             getString(R.string.opencode_restarting),
@@ -968,8 +965,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pendingSessionId = null
         bootStepper.clearFailure()
         if (::chatScreen.isInitialized) chatScreen.hide()
-        chatContainer.visibility = View.GONE
-        statusPanel.visibility = View.VISIBLE
+        showStatusPane()
         showBootStage(BootStage.SERVER)
         showBootPanel(
             getString(R.string.opencode_notification_stopped),
@@ -1030,8 +1026,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         if (settingsPanel.visibility == View.VISIBLE) closeSettings()
         if (pageLoaded) return
         if (::chatScreen.isInitialized) chatScreen.hide()
-        chatContainer.visibility = View.GONE
-        statusPanel.visibility = View.VISIBLE
+        showStatusPane()
         if (!OpenCodeBootstrap.isRuntimeComplete()) {
             if (OpenCodeBootstrap.isInstallRunning()) {
                 applyState(OpenCodeBootstrap.getInstallState())
@@ -1291,8 +1286,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             pendingSessionId = sessionId
             return
         }
-        chatContainer.visibility = View.VISIBLE
-        statusPanel.visibility = View.GONE
+        showChatPane()
         chatScreen.openSession(sessionId)
         updateStatusSubtitle(ConnectionState.RUNNING)
     }
@@ -1318,7 +1312,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         val sessionId = (if (::chatScreen.isInitialized) chatScreen.currentSessionId() else null)
             ?: OpenCodeSettings.lastSessionId(this)
         if (::chatScreen.isInitialized) chatScreen.hide()
-        chatContainer.visibility = View.GONE
+        showStatusPane()
         pageLoaded = false
         viewModel.webReady = false
         viewModel.routeReported = false
@@ -1328,7 +1322,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         gateway.reloadPassword()
         gateway.remember(sessionId)
         gateway.onGenerationChanged(RuntimeStateHolder.state.generation)
-        statusPanel.visibility = View.VISIBLE
         showBootStage(BootStage.UI)
         showBootPanel(
             getString(R.string.opencode_status_starting),
@@ -1396,7 +1389,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
         if (state.failed) {
             waitingForInstall = false
-            statusPanel.visibility = View.VISIBLE
+            showStatusPane()
             failBootStage(BootStage.ENVIRONMENT)
             val message = state.error.ifEmpty { state.message }
             showBootPanel(
@@ -1424,7 +1417,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
         if (state.running) {
             waitingForInstall = true
-            statusPanel.visibility = View.VISIBLE
+            showStatusPane()
             bootStepper.clearFailure()
             showBootStage(BootStage.ENVIRONMENT)
             showBootPanel(
@@ -1445,8 +1438,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             handler.removeCallbacks(poll)
             waitingForInstall = false
             if (::chatScreen.isInitialized) chatScreen.hide()
-            chatContainer.visibility = View.GONE
-            statusPanel.visibility = View.VISIBLE
+            showStatusPane()
             bootStepper.clearFailure()
             showBootStage(BootStage.SERVER)
             showBootPanel(
@@ -1496,8 +1488,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         viewModel.transportDown = false
         waitingForInstall = false
         if (::chatScreen.isInitialized) chatScreen.hide()
-        chatContainer.visibility = View.GONE
-        statusPanel.visibility = View.VISIBLE
+        showStatusPane()
         failBootStage(BootStage.UI)
         showBootPanel(title, detail, log = detail)
         updateStatusSubtitle(ConnectionState.OFFLINE)
@@ -1582,9 +1573,8 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         gateway.onGenerationChanged(generation)
         waitingForInstall = false
         statusRetry.visibility = View.GONE
-        statusPanel.visibility = View.GONE
+        showChatPane()
         bootStepper.clearFailure()
-        chatContainer.visibility = View.VISIBLE
         handler.removeCallbacks(bootTimeout)
         handler.removeCallbacks(poll)
         updateStatusSubtitle(ConnectionState.RUNNING)
@@ -1597,6 +1587,16 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pendingSessionId = null
     }
 
+    /** Cross-fade from the boot panel to the native chat. */
+    private fun showChatPane() {
+        OverlayMotion.swap(statusPanel, chatContainer)
+    }
+
+    /** Cross-fade from the chat back to the boot / reconnect panel. */
+    private fun showStatusPane() {
+        OverlayMotion.swap(chatContainer, statusPanel)
+    }
+
     /**
      * Show one of the native boot/reconnect states.
      *
@@ -1604,7 +1604,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
      * transitions leave it empty so a stale error is not shown next to a healthy start.
      */
     private fun showBootPanel(title: String, detail: String, log: String? = null) {
-        statusPanel.visibility = View.VISIBLE
+        OverlayMotion.reveal(statusPanel)
         statusProgress.visibility = View.VISIBLE
         statusProgress.isIndeterminate = true
         statusTitle.text = title

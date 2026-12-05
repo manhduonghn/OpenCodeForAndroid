@@ -324,6 +324,13 @@ position. Assistant replies show model, agent, token usage, cost and duration on
 the final text row; tool rows show status, duration and a coloured unified diff
 with `+N −M` stats; long transcripts load earlier pages on demand.
 
+Motion is part of the native surfaces, not a decoration layer: new rows fade in while streaming
+updates stay still, tool and reasoning cards expand with a height/fade transition and a rotating
+chevron, live rows pulse, the boot stepper animates each stage, the boot panel cross-fades into the
+chat, and the composer, jump button and attachment chips ease in and out. Every animation is
+interruptible and short (90–260 ms), and panels that are already visible skip the reveal so a
+streaming refresh never makes the UI flicker.
+
 `ChatClient` talks to the loopback server with HTTP Basic auth and
 `ChatEventStream` subscribes to the server-sent event stream. An event only
 schedules one debounced read of the current session, so a missed delta frame

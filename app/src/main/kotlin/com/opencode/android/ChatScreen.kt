@@ -9,9 +9,12 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.TextUtils
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -27,6 +30,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.core.content.ContextCompat
 import androidx.core.widget.ImageViewCompat
+import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
@@ -127,6 +131,9 @@ class ChatScreen(
     private var sentAt = 0L
     private var requestToken = 0
     private var stickToBottom = true
+    private var headerRendered = false
+    private var renderedSessionId: String? = null
+    private var sendReady = true
 
     private var refreshPending = false
     private val refreshRunnable = Runnable {
@@ -293,6 +300,14 @@ class ChatScreen(
         transcript.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         transcript.layoutManager = LinearLayoutManager(activity).apply { stackFromEnd = false }
         transcript.adapter = adapter
+        // New rows fade in. Change animations stay off: a streaming delta rebinds a row every few
+        // hundred milliseconds, and a cross-fade there would make the transcript flicker.
+        transcript.itemAnimator = DefaultItemAnimator().apply {
+            supportsChangeAnimations = false
+            addDuration = 220L
+            removeDuration = 140L
+            moveDuration = 220L
+        }
         transcript.setPadding(dp(10), dp(8), dp(10), dp(12))
         transcript.clipToPadding = false
         transcript.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -331,7 +346,7 @@ class ChatScreen(
             setPadding(dp(12), dp(4), dp(12), dp(4))
             visibility = View.GONE
             contentDescription = "Xuống tin nhắn mới nhất"
-            setOnClickListener { scrollToBottom() }
+            setOnClickListener { scrollToBottom(smooth = true) }
         }
         transcriptFrame.addView(
             jumpButton,
@@ -553,9 +568,17 @@ class ChatScreen(
         agentButton.text = "Agent: " + (active?.agent?.takeIf { it.isNotBlank() } ?: "mặc định")
         modelButton.isEnabled = active != null
         agentButton.isEnabled = active != null
+        // Cross-fade the header only when the conversation itself changes; a streaming refresh
+        // updates the same title and must not restart the animation on every tick.
+        val nextSessionId = active?.id
+        if (!headerRendered || nextSessionId != renderedSessionId) {
+            headerRendered = true
+            renderedSessionId = nextSessionId
+            crossfadeHeader()
+        }
 
         val running = isRunning()
-        stopButton.visibility = if (running) View.VISIBLE else View.GONE
+        fadeView(stopButton, running, fromScale = 0.9f)
         updateSendState()
 
         val rows = composeRows()
@@ -563,8 +586,8 @@ class ChatScreen(
         updateJumpButton()
 
         val showEmpty = rows.isEmpty()
-        emptyView.visibility = if (showEmpty) View.VISIBLE else View.GONE
-        emptyProgress.visibility = if (loading) View.VISIBLE else View.GONE
+        fadeView(emptyView, showEmpty)
+        fadeView(emptyProgress, showEmpty && loading, fromScale = 0.85f)
         if (loading) {
             emptyTitle.text = "Đang tải"
             emptyHint.text = "Đang đọc cuộc trò chuyện từ máy chủ…"
@@ -578,6 +601,21 @@ class ChatScreen(
 
         updateBanner()
         if (scroll) scrollToBottom() else if (stickToBottom && rows.isNotEmpty()) scrollToBottom()
+    }
+
+    /** Fade the session title and subtitle in when the user switches conversation. */
+    private fun crossfadeHeader() {
+        listOf(titleView, subtitleView).forEach { view ->
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = -dp(4).toFloat()
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(240L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
     }
 
     private fun composeRows(): List<ChatRow> {
@@ -620,8 +658,20 @@ class ChatScreen(
             loading -> "Đang tải cuộc trò chuyện…"
             else -> ""
         }
+        val show = message.isNotEmpty()
+        // The banner sits above the transcript: expand/collapse it with the same motion as the
+        // rest of the chat instead of snapping a strip in and out.
+        if ((statusBanner.visibility == View.VISIBLE) != show) {
+            TransitionManager.beginDelayedTransition(
+                root,
+                AutoTransition().apply {
+                    duration = 180L
+                    interpolator = DecelerateInterpolator()
+                },
+            )
+        }
         statusBanner.text = message
-        statusBanner.visibility = if (message.isEmpty()) View.GONE else View.VISIBLE
+        statusBanner.visibility = if (show) View.VISIBLE else View.GONE
         statusBanner.setTextColor(
             if (!connected && everConnected) ChatUi.error(activity)
             else ContextCompat.getColor(activity, R.color.oc_warning),
@@ -630,14 +680,47 @@ class ChatScreen(
 
     private fun updateSendState() {
         val hasText = composer.text?.toString()?.isNotBlank() == true
-        sendButton.isEnabled = hasText || pendingAttachments.isNotEmpty()
+        val enabled = hasText || pendingAttachments.isNotEmpty()
+        sendButton.isEnabled = enabled
+        // A gentle scale change makes the button feel alive when the composer becomes sendable.
+        if (enabled != sendReady) {
+            sendReady = enabled
+            sendButton.animate().cancel()
+            sendButton.animate()
+                .scaleX(if (enabled) 1f else 0.94f)
+                .scaleY(if (enabled) 1f else 0.94f)
+                .setDuration(160L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
     }
 
-    private fun scrollToBottom() {
+    /** A short bounce after tapping Gửi, so the send registers even before the transcript updates. */
+    private fun acknowledgeSend() {
+        sendButton.animate().cancel()
+        sendButton.animate()
+            .scaleX(1.08f)
+            .scaleY(1.08f)
+            .setDuration(90L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                sendButton.animate()
+                    .scaleX(0.94f)
+                    .scaleY(0.94f)
+                    .setDuration(160L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
+            .start()
+    }
+
+    private fun scrollToBottom(smooth: Boolean = false) {
         if (adapter.itemCount == 0) return
+        val target = adapter.itemCount - 1
         transcript.post {
             if (released) return@post
-            transcript.scrollToPosition(adapter.itemCount - 1)
+            if (smooth) transcript.smoothScrollToPosition(target)
+            else transcript.scrollToPosition(target)
         }
         stickToBottom = true
         updateJumpButton()
@@ -645,7 +728,50 @@ class ChatScreen(
 
     private fun updateJumpButton() {
         val show = adapter.itemCount > 0 && !stickToBottom
-        jumpButton.visibility = if (show) View.VISIBLE else View.GONE
+        fadeView(jumpButton, show, fromScale = 0.8f)
+    }
+
+    /**
+     * Fade (and optionally scale) a view in or out instead of flipping [View.VISIBLE]/[View.GONE]
+     * on the next frame. Cancelling a running animation first keeps a fast toggle from leaving a
+     * half-transparent button behind.
+     */
+    private fun fadeView(view: View, show: Boolean, fromScale: Float = 1f) {
+        view.animate().cancel()
+        if (show) {
+            val wasVisible = view.visibility == View.VISIBLE
+            view.visibility = View.VISIBLE
+            if (wasVisible && view.alpha == 1f && view.scaleX == 1f && view.scaleY == 1f) return
+            if (!wasVisible) {
+                view.alpha = 0f
+                view.scaleX = fromScale
+                view.scaleY = fromScale
+            }
+            view.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(180L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            if (view.visibility != View.VISIBLE) return
+            view.animate()
+                .alpha(0f)
+                .scaleX(fromScale)
+                .scaleY(fromScale)
+                .setDuration(130L)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    if (view.alpha < 0.01f) {
+                        view.visibility = View.GONE
+                        view.alpha = 1f
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                    }
+                }
+                .start()
+        }
     }
 
     // ------------------------------------------------------------------ network
@@ -841,6 +967,7 @@ class ChatScreen(
         pendingAttachments.clear()
         renderAttachments()
         updateSendState()
+        acknowledgeSend()
         optimisticRunning = true
         sentAt = System.currentTimeMillis()
         val names = attachments.map { it.name }
@@ -1027,10 +1154,9 @@ class ChatScreen(
     }
 
     private fun renderAttachments() {
+        val previousCount = attachmentsRow.childCount
         attachmentsRow.removeAllViews()
-        attachmentsScroll.visibility =
-            if (pendingAttachments.isEmpty()) View.GONE else View.VISIBLE
-        pendingAttachments.forEach { attachment ->
+        pendingAttachments.forEachIndexed { index, attachment ->
             val chip = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1068,7 +1194,20 @@ class ChatScreen(
                 },
             )
             attachmentsRow.addView(chip)
+            // Only a newly appended chip slides in; a removal re-renders the remaining chips
+            // without animating them all over again.
+            if (index >= previousCount) {
+                chip.alpha = 0f
+                chip.translationX = dp(12).toFloat()
+                chip.animate()
+                    .alpha(1f)
+                    .translationX(0f)
+                    .setDuration(180L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
         }
+        fadeView(attachmentsScroll, pendingAttachments.isNotEmpty())
     }
 
     private fun stopRunning() {
@@ -1183,6 +1322,18 @@ class ChatScreen(
             val picked = filtered.getOrNull(position) ?: return@setOnItemClickListener
             dialog.dismiss()
             openSession(picked.id)
+        }
+        dialog.setOnShowListener {
+            // The platform fades the dialog window in; the list itself also settles from a short
+            // offset so switching conversations feels like a panel, not a hard cut.
+            column.alpha = 0f
+            column.translationY = dp(10).toFloat()
+            column.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(220L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
         }
         search.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) =

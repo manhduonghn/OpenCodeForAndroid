@@ -1,12 +1,17 @@
 package com.opencode.android
 
 import android.content.Context
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextUtils
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
@@ -40,6 +45,9 @@ class ChatAdapter(
     private var rows: List<ChatRow> = emptyList()
     private val expanded = HashSet<String>()
 
+    /** True only while a toggled row is being rebound, so streaming refreshes do not re-animate. */
+    private var animatingToggle = false
+
     /**
      * Reconcile instead of `notifyDataSetChanged`: a streaming session refreshes the transcript
      * every few hundred milliseconds, and repainting every row on each tick both loses scroll
@@ -71,7 +79,7 @@ class ChatAdapter(
     private fun toggleExpanded(key: String) {
         if (!expanded.add(key)) expanded.remove(key)
         val index = rows.indexOfFirst { it.key == key }
-        if (index >= 0) notifyItemChanged(index) else notifyDataSetChanged()
+        if (index >= 0) notifyItemChanged(index, PAYLOAD_TOGGLE) else notifyDataSetChanged()
     }
 
     /** Keys that are already expanded, so a new adapter can keep the state across recreation. */
@@ -122,6 +130,26 @@ class ChatAdapter(
             is ChatRow.Form -> bindForm(root, row)
             is ChatRow.Earlier -> bindEarlier(root)
         }
+    }
+
+    /**
+     * A tap on a tool or reasoning header rebinds only that row. The delayed transition turns the
+     * height/fade change into an animation instead of a card that snaps open or closed.
+     */
+    override fun onBindViewHolder(holder: RowHolder, position: Int, payloads: MutableList<Any>) {
+        val toggle = payloads.contains(PAYLOAD_TOGGLE)
+        if (toggle) {
+            TransitionManager.beginDelayedTransition(
+                holder.root,
+                AutoTransition().apply {
+                    duration = TOGGLE_DURATION
+                    interpolator = DecelerateInterpolator()
+                },
+            )
+        }
+        animatingToggle = toggle
+        onBindViewHolder(holder, position)
+        animatingToggle = false
     }
 
     // ------------------------------------------------------------------ user
@@ -182,6 +210,12 @@ class ChatAdapter(
 
     private fun bindAssistant(root: LinearLayout, row: ChatRow.Assistant) {
         root.setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 4))
+        if (row.inProgress) {
+            val live = ChatUi.label(context, "● Đang trả lời", ChatUi.primary(context))
+            pulse(live)
+            live.setPadding(0, 0, 0, dp(context, 2))
+            root.addView(live)
+        }
         if (row.text.isNotBlank()) {
             val body = ChatUi.markdown(context, row.text)
             if (row.inProgress) {
@@ -245,9 +279,23 @@ class ChatAdapter(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(ChatUi.label(context, if (row.inProgress) "Đang suy luận" else "Suy luận"))
+        val headline = ChatUi.label(
+            context,
+            if (row.inProgress) "Đang suy luận" else "Suy luận",
+            if (row.inProgress) ChatUi.primary(context) else ChatUi.onSurfaceVariant(context),
+        )
+        if (row.inProgress) pulse(headline)
+        header.addView(headline)
         header.addView(ChatUi.weightSpacer(context))
-        header.addView(ChatUi.label(context, if (open) "▾" else "▸", ChatUi.outline(context)))
+        header.addView(
+            ChatUi.label(context, if (open) "▾" else "▸", ChatUi.outline(context)).apply {
+                if (animatingToggle) {
+                    rotation = if (open) -90f else 90f
+                    animate().rotation(0f).setDuration(CHEVRON_DURATION)
+                        .setInterpolator(DecelerateInterpolator()).start()
+                }
+            },
+        )
         header.setOnClickListener { toggleExpanded(row.key) }
         content.addView(header)
         if (open) {
@@ -290,11 +338,11 @@ class ChatAdapter(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(
-            ChatUi.text(context, "●", 10f, statusColor(call)).apply {
-                setPadding(0, 0, dp(context, 8), 0)
-            },
-        )
+        val dot = ChatUi.text(context, "●", 10f, statusColor(call)).apply {
+            setPadding(0, 0, dp(context, 8), 0)
+        }
+        if (call.running) pulse(dot)
+        header.addView(dot)
         header.addView(ChatUi.text(context, call.displayName, 14f, ChatUi.onSurface(context)))
         if (call.subject != null && call.subject.isNotBlank()) {
             header.addView(ChatUi.weightSpacer(context))
@@ -309,6 +357,11 @@ class ChatAdapter(
         header.addView(
             ChatUi.label(context, if (open) "▾" else "▸", ChatUi.outline(context)).apply {
                 setPadding(dp(context, 8), 0, 0, 0)
+                if (animatingToggle) {
+                    rotation = if (open) -90f else 90f
+                    animate().rotation(0f).setDuration(CHEVRON_DURATION)
+                        .setInterpolator(DecelerateInterpolator()).start()
+                }
             },
         )
         header.setOnClickListener { toggleExpanded(row.key) }
@@ -422,12 +475,12 @@ class ChatAdapter(
     private fun bindNote(root: LinearLayout, row: ChatRow.Note) {
         root.setPadding(dp(context, 4), dp(context, 4), dp(context, 4), dp(context, 4))
         if (row.title == null) {
-            root.addView(
-                ChatUi.text(context, row.text, 12f, ChatUi.outline(context)).apply {
-                    gravity = Gravity.CENTER
-                    setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
-                },
-            )
+            val body = ChatUi.text(context, row.text, 12f, ChatUi.outline(context)).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
+            }
+            if (row.key == "running") pulse(body)
+            root.addView(body)
             return
         }
         val card = ChatUi.card(context)
@@ -604,6 +657,31 @@ class ChatAdapter(
         return chip
     }
 
+    /**
+     * A soft repeating fade for a live indicator. The animator is tied to the view's attachment:
+     * rebinding the row (a streaming refresh or a scroll) cancels it and restores the alpha.
+     */
+    private fun pulse(view: View) {
+        view.alpha = 1f
+        val animator = ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0.35f).apply {
+            duration = 700L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = DecelerateInterpolator()
+            start()
+        }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (!animator.isStarted) animator.start()
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                animator.cancel()
+                v.alpha = 1f
+            }
+        })
+    }
+
     private fun formatDuration(millis: Long): String = when {
         millis < 1_000L -> "$millis ms"
         millis < 60_000L -> String.format(Locale.US, "%.1f giây", millis / 1000.0)
@@ -631,5 +709,10 @@ class ChatAdapter(
         private const val TYPE_PERMISSION = 5
         private const val TYPE_FORM = 6
         private const val TYPE_EARLIER = 7
+
+        /** Payload of a row that was rebound only because its header was tapped. */
+        private const val PAYLOAD_TOGGLE = 1
+        private const val TOGGLE_DURATION = 180L
+        private const val CHEVRON_DURATION = 180L
     }
 }
