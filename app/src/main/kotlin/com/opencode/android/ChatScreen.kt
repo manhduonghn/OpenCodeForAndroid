@@ -141,11 +141,19 @@ class ChatScreen(
     private var commandDirectory: String? = null
     private var commandCatalog: List<ChatClient.CommandOption> = emptyList()
     private var loadingCommands = false
+    /** Subagents and skills cached for [mentionDirectory]; file results are query-sensitive. */
+    private var mentionDirectory: String? = null
+    private var agentCatalog: List<ChatClient.AgentOption> = emptyList()
+    private var skillCatalog: List<ChatClient.SkillOption> = emptyList()
+    private var loadingMentionCatalog = false
     /** `@` file suggestions keyed by directory + query, so typing back over a prefix is instant. */
     private val fileSuggestionCache = HashMap<String, List<ChatClient.FileOption>>()
     private var suggestionRequest = 0
     /** Chosen `@path` tokens that should be sent as structured file mentions. */
     private val fileMentions = LinkedHashMap<String, ChatClient.FileOption>()
+    /** Chosen `@agent` / `@skill` tokens, sent as their own structured mention arrays. */
+    private val agentMentions = LinkedHashMap<String, ChatClient.AgentOption>()
+    private val skillMentions = LinkedHashMap<String, ChatClient.SkillOption>()
     private var chosenCommand: String? = null
 
     private data class Suggestion(
@@ -154,6 +162,8 @@ class ChatScreen(
         val replace: String,
         val file: ChatClient.FileOption? = null,
         val command: String? = null,
+        val agent: ChatClient.AgentOption? = null,
+        val skill: ChatClient.SkillOption? = null,
     )
 
     private var connected = false
@@ -1128,6 +1138,8 @@ class ChatScreen(
     private fun restoreDraft(id: String?) {
         composerSessionId = id
         fileMentions.clear()
+        agentMentions.clear()
+        skillMentions.clear()
         chosenCommand = null
         hideSuggestions()
         val text = OpenCodeSettings.chatDraft(activity, id)
@@ -1183,9 +1195,23 @@ class ChatScreen(
             }
             return
         }
+        if (mentionDirectory != directory && !loadingMentionCatalog) {
+            loadingMentionCatalog = true
+            background {
+                val agents = runCatching { active.mentionAgents(directory) }.getOrDefault(emptyList())
+                val skills = runCatching { active.skills(directory) }.getOrDefault(emptyList())
+                post {
+                    loadingMentionCatalog = false
+                    mentionDirectory = directory
+                    agentCatalog = agents
+                    skillCatalog = skills
+                    updateAutocomplete()
+                }
+            }
+        }
         val key = directory + "\u0000" + trigger.query
         fileSuggestionCache[key]?.let { files ->
-            showFileSuggestions(trigger, files)
+            showMentionSuggestions(trigger, files)
             return
         }
         val request = ++suggestionRequest
@@ -1197,7 +1223,7 @@ class ChatScreen(
                 if (fileSuggestionCache.size > 40) fileSuggestionCache.clear()
                 fileSuggestionCache[key] = files
                 val now = activeTrigger()
-                if (now == trigger) showFileSuggestions(trigger, files) else updateAutocomplete()
+                if (now == trigger) showMentionSuggestions(trigger, files) else updateAutocomplete()
             }
         }
     }
@@ -1223,23 +1249,50 @@ class ChatScreen(
         )
     }
 
-    private fun showFileSuggestions(trigger: ComposerTrigger, files: List<ChatClient.FileOption>) {
-        if (files.isEmpty()) {
+    private fun showMentionSuggestions(trigger: ComposerTrigger, files: List<ChatClient.FileOption>) {
+        val query = trigger.query.lowercase(Locale.ROOT)
+        val items = ArrayList<Suggestion>()
+        files.take(4).forEach { file ->
+            val token = "@" + file.relativePath
+            val folder = file.relativePath.substringBeforeLast('/', "")
+            items += Suggestion(
+                title = token,
+                subtitle = folder.ifBlank { null },
+                replace = "$token ",
+                file = file,
+            )
+        }
+        agentCatalog
+            .filter { it.name.lowercase(Locale.ROOT).startsWith(query) }
+            .take(2)
+            .forEach { agent ->
+                items += Suggestion(
+                    title = "@" + agent.name,
+                    subtitle = listOf("agent", agent.description)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · "),
+                    replace = "@" + agent.name + " ",
+                    agent = agent,
+                )
+            }
+        skillCatalog
+            .filter { it.name.lowercase(Locale.ROOT).startsWith(query) }
+            .take(2)
+            .forEach { skill ->
+                items += Suggestion(
+                    title = "@" + skill.name,
+                    subtitle = listOf("skill", skill.description)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · "),
+                    replace = "@" + skill.name + " ",
+                    skill = skill,
+                )
+            }
+        if (items.isEmpty()) {
             hideSuggestions()
             return
         }
-        paintSuggestions(
-            files.take(6).map { file ->
-                val token = "@" + file.relativePath
-                val folder = file.relativePath.substringBeforeLast('/', "")
-                Suggestion(
-                    title = token,
-                    subtitle = folder.ifBlank { null },
-                    replace = "$token ",
-                    file = file,
-                )
-            },
-        )
+        paintSuggestions(items.take(6))
     }
 
     private fun paintSuggestions(items: List<Suggestion>) {
@@ -1283,6 +1336,8 @@ class ChatScreen(
         composer.setSelection(trigger.start + item.replace.length)
         item.file?.let { file -> fileMentions["@" + file.relativePath] = file }
         item.command?.let { chosenCommand = it }
+        item.agent?.let { agent -> agentMentions["@" + agent.name] = agent }
+        item.skill?.let { skill -> skillMentions["@" + skill.name] = skill }
         hideSuggestions()
         updateSendState()
     }
@@ -1308,6 +1363,29 @@ class ChatScreen(
         return result
     }
 
+    private fun agentMentionsIn(text: String): List<ChatClient.MentionTarget> =
+        targetsIn(text, agentMentions.mapValues { it.value.id })
+
+    private fun skillMentionsIn(text: String): List<ChatClient.MentionTarget> =
+        targetsIn(text, skillMentions.mapValues { it.value.id })
+
+    private fun targetsIn(
+        text: String,
+        tokens: Map<String, String>,
+    ): List<ChatClient.MentionTarget> {
+        if (tokens.isEmpty()) return emptyList()
+        val result = ArrayList<ChatClient.MentionTarget>()
+        for ((token, id) in tokens) {
+            val start = text.indexOf(token)
+            if (start < 0) continue
+            val end = start + token.length
+            if (start > 0 && !text[start - 1].isWhitespace()) continue
+            if (end < text.length && !text[end].isWhitespace()) continue
+            result += ChatClient.MentionTarget(id, start, end)
+        }
+        return result
+    }
+
     /** The command name and arguments when [text] starts with a known slash command. */
     private fun commandFor(text: String): Pair<String, String>? =
         splitSlashCommand(text, chosenCommand, commandCatalog)
@@ -1318,7 +1396,10 @@ class ChatScreen(
         if (text.isEmpty() && attachments.isEmpty()) return
         val active = client ?: return
         val command = commandFor(text)
-        val mentions = if (command != null) mentionsIn(command.second) else mentionsIn(text)
+        val sentText = command?.second ?: text
+        val mentions = mentionsIn(sentText)
+        val agentTargets = agentMentionsIn(sentText)
+        val skillTargets = skillMentionsIn(sentText)
         composer.setText("")
         OpenCodeSettings.setChatDraft(activity, composerSessionId ?: session?.id, "")
         pendingAttachments.clear()
@@ -1359,9 +1440,24 @@ class ChatScreen(
                 }
                 try {
                     if (command != null) {
-                        active.runCommand(created.id, command.first, command.second, outgoing, mentions)
+                        active.runCommand(
+                            created.id,
+                            command.first,
+                            command.second,
+                            outgoing,
+                            mentions,
+                            agentTargets,
+                            skillTargets,
+                        )
                     } else {
-                        active.sendPrompt(created.id, text, outgoing, mentions)
+                        active.sendPrompt(
+                            created.id,
+                            text,
+                            outgoing,
+                            mentions,
+                            agentTargets,
+                            skillTargets,
+                        )
                     }
                     post { scheduleRefresh(350) }
                 } catch (e: Exception) {
@@ -1386,9 +1482,24 @@ class ChatScreen(
             }
             try {
                 if (command != null) {
-                    active.runCommand(current.id, command.first, command.second, outgoing, mentions)
+                    active.runCommand(
+                        current.id,
+                        command.first,
+                        command.second,
+                        outgoing,
+                        mentions,
+                        agentTargets,
+                        skillTargets,
+                    )
                 } else {
-                    active.sendPrompt(current.id, text, outgoing, mentions)
+                    active.sendPrompt(
+                        current.id,
+                        text,
+                        outgoing,
+                        mentions,
+                        agentTargets,
+                        skillTargets,
+                    )
                 }
                 post { scheduleRefresh(350) }
             } catch (e: Exception) {

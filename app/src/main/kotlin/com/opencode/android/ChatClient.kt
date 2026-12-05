@@ -72,6 +72,13 @@ class ChatClient(
             get() = relativePath.trimEnd('/').substringAfterLast('/')
     }
 
+    /** A skill from `GET /api/skill`, used by `@` mentions. */
+    data class SkillOption(
+        val id: String,
+        val name: String,
+        val description: String,
+    )
+
     /**
      * A `@file` mention carried by a prompt. [start]/[end] are offsets into the sent text and
      * must cover the literal `@path` token the server should treat as the mention.
@@ -80,6 +87,13 @@ class ChatClient(
         val uri: String,
         val name: String,
         val description: String,
+        val start: Int,
+        val end: Int,
+    )
+
+    /** An `@agent` or `@skill` mention span in the sent text. */
+    data class MentionTarget(
+        val id: String,
         val start: Int,
         val end: Int,
     )
@@ -205,9 +219,13 @@ class ChatClient(
         text: String,
         attachments: List<OutgoingAttachment> = emptyList(),
         mentions: List<MentionFile> = emptyList(),
+        agentMentions: List<MentionTarget> = emptyList(),
+        skillMentions: List<MentionTarget> = emptyList(),
     ) {
         val body = JSONObject().put("id", newMessageID())
-        if (attachments.isEmpty() && mentions.isEmpty()) {
+        if (attachments.isEmpty() && mentions.isEmpty() &&
+            agentMentions.isEmpty() && skillMentions.isEmpty()
+        ) {
             body.put("text", text)
         } else {
             val files = JSONArray()
@@ -248,7 +266,13 @@ class ChatClient(
             // `displayText` is what the transcript shows; the reference lines are model-visible
             // only. Desktop clients use the same shape, so the reply renders cleanly elsewhere.
             body.put("text", modelText.toString())
-            body.put("files", files)
+            if (files.length() > 0) body.put("files", files)
+            if (agentMentions.isNotEmpty()) {
+                body.put("agents", mentionTargets(text, agentMentions, "name"))
+            }
+            if (skillMentions.isNotEmpty()) {
+                body.put("skills", mentionTargets(text, skillMentions, "id"))
+            }
             if (attachments.isNotEmpty()) {
                 body.put(
                     "metadata",
@@ -271,6 +295,8 @@ class ChatClient(
         text: String,
         attachments: List<OutgoingAttachment> = emptyList(),
         mentions: List<MentionFile> = emptyList(),
+        agentMentions: List<MentionTarget> = emptyList(),
+        skillMentions: List<MentionTarget> = emptyList(),
     ) {
         val body = JSONObject().put("name", name).put("text", text)
         val files = JSONArray()
@@ -295,6 +321,12 @@ class ChatClient(
             )
         }
         if (files.length() > 0) body.put("files", files)
+        if (agentMentions.isNotEmpty()) {
+            body.put("agents", mentionTargets(text, agentMentions, "name"))
+        }
+        if (skillMentions.isNotEmpty()) {
+            body.put("skills", mentionTargets(text, skillMentions, "id"))
+        }
         send("POST", "/api/session/${encode(sessionID)}/command", body.toString())
     }
 
@@ -455,7 +487,70 @@ class ChatClient(
         return result
     }
 
+    /** Subagents offered by `@` autocomplete (`GET /api/agent`, mode not `primary`). */
+    fun mentionAgents(directory: String): List<AgentOption> {
+        val root = get("/api/agent${location(directory)}")
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val result = ArrayList<AgentOption>(data.length())
+        for (index in 0 until data.length()) {
+            val item = data.optJSONObject(index) ?: continue
+            if (item.optBoolean("hidden", false)) continue
+            val mode = item.optString("mode", "")
+            if (mode == "primary") continue
+            val id = item.optString("id", item.optString("name", ""))
+            if (id.isEmpty()) continue
+            result += AgentOption(
+                id = id,
+                name = item.optString("name", id),
+                description = item.optString("description", ""),
+                mode = mode,
+            )
+        }
+        return result.sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
+
+    /** Skills offered by `@` autocomplete (`GET /api/skill`). */
+    fun skills(directory: String): List<SkillOption> {
+        val root = get("/api/skill${location(directory)}")
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val result = ArrayList<SkillOption>(data.length())
+        for (index in 0 until data.length()) {
+            val item = data.optJSONObject(index) ?: continue
+            val id = item.optString("id", "")
+            if (id.isEmpty()) continue
+            result += SkillOption(
+                id = id,
+                name = item.optString("name", id),
+                description = item.optString("description", ""),
+            )
+        }
+        return result.sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
+
     // ------------------------------------------------------------------ transport
+
+    /** `[{name|id, mention:{text,start,end}}]` for an agent or skill mention array. */
+    private fun mentionTargets(
+        text: String,
+        mentions: List<MentionTarget>,
+        idKey: String,
+    ): JSONArray {
+        val array = JSONArray()
+        mentions.forEach { mention ->
+            array.put(
+                JSONObject()
+                    .put(idKey, mention.id)
+                    .put(
+                        "mention",
+                        JSONObject()
+                            .put("text", text.substring(mention.start, mention.end))
+                            .put("start", mention.start)
+                            .put("end", mention.end),
+                    ),
+            )
+        }
+        return array
+    }
 
     private fun get(path: String, timeoutMs: Int = READ_TIMEOUT_MS): JSONObject {
         val response = LoopbackHttp.get(port, path, secret, timeoutMs = timeoutMs)
