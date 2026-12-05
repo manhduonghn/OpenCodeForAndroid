@@ -1443,7 +1443,14 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             return
         }
         if (OpenCodeWebViewModel.sessionIdOf(webView.url) == sessionId) return
-        webView.loadUrl("$baseUrl/session/$sessionId")
+        webView.loadUrl(sessionUrl(sessionId))
+    }
+
+    /** Build the web UI route for a session. The local web app routes sessions under /server/:serverKey/session/:id. */
+    private fun sessionUrl(sessionId: String): String {
+        // encodeURIComponent-like encoding for the server key path segment.
+        val key = java.net.URLEncoder.encode(baseUrl, Charsets.UTF_8.name()).replace("+", "%20")
+        return "$baseUrl/server/$key/session/$sessionId"
     }
 
     /**
@@ -1718,7 +1725,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                     val pending = pendingSessionId
                     if (pending != null && OpenCodeWebViewModel.sessionIdOf(url) == null) {
                         pendingSessionId = null
-                        webView.loadUrl("$baseUrl/session/$pending")
+                        webView.loadUrl(sessionUrl(pending))
                     }
                 }
             }
