@@ -9,19 +9,13 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Builds a stylesheet that repaints the OpenCode web UI with the Material You palette of the
- * native app.
+ * Resolves the Material You palette used by the editor and its Markdown preview.
  *
- * The web app is themed with CSS custom properties: the semantic `--v2-*` tokens of
- * `packages/ui/src/styles/tokens/theme.css` plus a set of legacy `--text-*` / `--border-*`
- * variables that some components still read. Every value here is resolved from the *activity*
- * theme, so on Android 12+ the stylesheet follows the wallpaper palette that
- * [com.google.android.material.color.DynamicColors] applied, exactly like the native screens.
+ * `EditorThemeBuilder` reads the syntax, markdown and editor colors from [tokens]; the preview
+ * therefore follows dark mode, wallpaper and custom themes without duplicating color values.
  *
- * The result is injected as a document-start script by [OpenCodeWebViewModel], which means the
- * page is painted with the right colors instead of flashing the stock theme first. The script is
- * idempotent: it reuses the `oc-android-theme` style element and can be evaluated again on the
- * live document (a rotation, a dark-mode change or the day the page finished loading).
+ * The historical web stylesheet builder ([resolve]) is retained for the reference web UI but is
+ * no longer injected anywhere: the chat is native and renders with Android Views.
  */
 object OpenCodeWebTheme {
 

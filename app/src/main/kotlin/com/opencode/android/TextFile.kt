@@ -17,7 +17,7 @@ import java.util.Locale
  * A text file opened by the in-app editor.
  *
  * [hash] is the SHA-256 of the bytes on disk at load time. Before a save it is compared again, so
- * a second process (git, the web UI, another editor) cannot be silently overwritten. The BOM and
+ * a second process (git, the terminal, another editor) cannot be silently overwritten. The BOM and
  * the dominant newline are remembered so a save does not rewrite a file with a different encoding
  * or line ending style.
  */

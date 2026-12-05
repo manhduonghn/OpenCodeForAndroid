@@ -237,13 +237,13 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     }
 
     /**
-     * The web UI was loaded but never reported a successful API call. A cold server or a broken
-     * page must not leave the launcher on an endless spinner, so fall back to the retry loop.
+     * The native chat is not ready yet. A cold server or a failed probe must not leave the
+     * launcher on an endless spinner, so fall back to the retry loop.
      */
     private val bootTimeout: Runnable = object : Runnable {
         override fun run() {
             if (destroyed || !pageLoaded || viewModel.webReady) return
-            Log.w(TAG, "The web UI did not become ready in time, reloading the launcher")
+            Log.w(TAG, "The native chat did not become ready in time, retrying")
             failUi(
                 getString(R.string.opencode_ui_unavailable),
                 getString(R.string.opencode_ui_boot_timeout),
@@ -253,7 +253,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     /**
      * After the transport guard has exhausted its retries, keep the native reconnect screen up
-     * for a moment. A successful retry cancels this task; otherwise the server is paired again.
+     * for a moment. A successful retry cancels this task; otherwise the chat is reconnected.
      */
     private val transportWatchdog: Runnable = object : Runnable {
         override fun run() {
@@ -1012,7 +1012,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         return view
     }
 
-    /** True when the runtime and the web UI are ready to open or create a chat. */
+    /** True when the runtime and the native chat are ready to open or create a chat. */
     private fun isChatReady(): Boolean = OpenCodeBootstrap.isRuntimeComplete() && pageLoaded
 
     /**
@@ -1068,7 +1068,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
     }
 
-    /** Create a session in [directory] so the project appears in the web UI, then show it. */
+    /** Create a session in [directory] so the project appears in the chat, then show it. */
     private fun openProject(directory: File) {
         if (!directory.isDirectory) return
         if (!isChatReady()) {
@@ -1487,7 +1487,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     /**
      * The UI could not be loaded: show the reason and let [poll] try again. The service is
-     * restarted by that loop when it is no longer reachable, and the page is paired again.
+     * restarted by that loop when it is no longer reachable, and the chat connects again.
      */
     private fun failUi(title: String, detail: String) {
         if (destroyed) return

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    The WebView and the pairing calls talk to the OpenCode server on the loopback interface.
+    The native chat client talks to the OpenCode server on the loopback interface.
     Cleartext HTTP is allowed for that address only; every other destination still requires TLS.
 -->
 <network-security-config>

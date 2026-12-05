@@ -121,8 +121,8 @@ object OpenCodeSettings {
 
     /**
      * The chat session that was open when the app was last used. It is kept across a process
-     * death so opening the app again continues that chat, like the TUI does; the start page of
-     * the web UI does not clear it.
+     * death so opening the app again continues that chat, like the TUI does; opening the files
+     * screen does not clear it.
      */
     fun lastSessionId(context: Context): String? =
         prefs(context).getString(KEY_LAST_SESSION, null)

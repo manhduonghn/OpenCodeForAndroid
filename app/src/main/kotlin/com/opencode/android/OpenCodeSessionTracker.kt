@@ -43,8 +43,8 @@ object OpenCodeSessionTracker {
     }
 
     /**
-     * Record the session of the current route. A null or empty id means that no chat session is
-     * open (for example the start page or the settings of the web UI).
+     * Record the session of the current screen. A null or empty id means that no chat session is
+     * open (for example the files screen or settings).
      */
     fun setActiveSession(id: String?, title: String? = null) {
         val normalized = id?.trim()?.takeIf { it.isNotEmpty() && it.startsWith("ses_") }

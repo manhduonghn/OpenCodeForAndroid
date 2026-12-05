@@ -6,10 +6,11 @@ natively on Android — no root, no proot, no chroot — inside its **own packag
 
 The app is written **entirely in Kotlin** (no Java sources). Its AndroidX
 dependencies are `activity`/`lifecycle-viewmodel` for the `AppCompatActivity`
-and the `ViewModel` that owns the WebView, `appcompat` + Material 3 for the
-Material You theme and dialogs, and `webkit` for the document-start script that
-themes the web UI — everything else uses the framework, and the app keeps no
-crash log or diagnostics files of its own — see [Logging](#logging).
+and its retained UI state, `appcompat` + Material 3 for the Material You theme
+and dialogs, `recyclerview` for the native chat transcript, and `webkit` only
+for the editor's sandboxed, read-only Markdown preview — everything else uses
+the framework, and the app keeps no crash log or diagnostics files of its own —
+see [Logging](#logging).
 
 ## How it works
 
@@ -107,14 +108,13 @@ The app combines the two techniques that make this possible:
    content changes, so a Wi-Fi/mobile handover does not wake the server for
    nothing.
 
-3. **Pairing the WebView.** `GET /` alone only serves the web app shell, which
-   asks for a server address and password. The app therefore mints a one-time
-   code with `POST /api/pair` (Basic auth), redeems it at
-   `GET /auth/connect/<code>` (`Accept: application/json`) for a session token
-   and loads `/?auth_token=<base64url("opencode:<token>")>` — the same link
-   format `opencode pair` prints. The token is checked against `/api/info`
-   before the UI is loaded and is also written as the
-   `opencode_session_<port>` cookie, so reloads stay authenticated.
+3. **Connecting the native client.** The app does not load a web page: its
+   native chat talks to the loopback server with the HTTP Basic password from
+   the private preferences. Before the chat is shown, the activity queries
+   `/api/info` with that password and compares the supervisor generation, so a
+   server that is still booting (or was replaced behind the app's back) never
+   leaves a dead screen. The `/api/pair` endpoint still exists for external web
+   clients and `opencode pair`, but the Android client does not need a token.
 
 ### What gets installed
 
@@ -264,15 +264,15 @@ through its own shim/loader instead of lowering the target (see
 
 The OpenCode 2.x server requires HTTP Basic auth for its API. A random password
 is generated once and stored in the shared preferences of the app, passed to the
-server as `OPENCODE_SERVER_PASSWORD` and used by the app to mint pairing codes.
-The web UI itself never sees the password: it gets a session cookie through the
-pairing link. The environment exports the same password from
+server as `OPENCODE_SERVER_PASSWORD` and used directly by the native chat client
+(and by the lifecycle probe). The environment exports the same password from
 `$HOME/.opencode/server-password`, so the terminal and the app can talk to the
-same server.
+same server. Web clients that still need the browser flow can mint a pairing
+code with `opencode pair`; the Android client never mints one.
 
-### Web terminal helper
+### Terminal helper
 
-The terminal panel of the web UI does not use the `opencode-pty` copy that OpenCode extracts for
+The server's terminal daemon does not use the `opencode-pty` copy that OpenCode extracts for
 itself. That copy is a glibc executable whose interpreter (`/lib/ld-linux-aarch64.so.1`) does not
 exist on Android, and OpenCode rewrites and revalidates its cache on every server start.
 
@@ -306,42 +306,47 @@ The prefix also ships GNU `grep`, `sed`, `gawk`, `find`, `xargs` and `diff`, whi
 `grep -P`, the BRE `\|` alternative or `sed \s`/`\b`; using the GNU packages avoids those
 surprising "bad regex" errors.
 
-### Installation progress
+### Startup, reconnect and the native chat
 
 The first start downloads ≈27 MB of toolchain and ≈114 MB of OpenCode, so the
-app shows a progress screen instead of a blank WebView. The WebView only loads
-the web UI once the server really accepts connections, which avoids
-`net::ERR_CACHE_MISS` / `ERR_CONNECTION_REFUSED`.
+app shows a three-step boot card (environment → server → chat) instead of a
+blank screen. The card only gives way to the chat once the supervisor is
+`HEALTHY`, the credential belongs to that exact server generation and the
+authenticated `/api/info` probe succeeds, so a server that is still starting
+never leaves a dead screen.
 
-The activity is an `AppCompatActivity` themed with Material 3 and the WebView lives in a
-`ViewModel` (`OpenCodeWebViewModel`). Rotating the phone, switching apps or changing the dark
-mode / font size recreates the activity, but not the WebView: the new instance re-attaches the
-very same view, so the UI, the scroll position, the open session and a half written message are
-kept and nothing is fetched again. The WebView is created with the application context, so the
-ViewModel cannot keep a destroyed activity alive; its `alert()`/`confirm()` dialogs are forwarded
-to the activity that is on screen. The view is destroyed only when the activity is finished for
-good (`ViewModel.onCleared`).
+The activity is an `AppCompatActivity` themed with Material 3. The chat itself is
+native (`ChatScreen`): a session header, a live transcript, tool cards, pending
+permission/form prompts and a composer, all built from ordinary Views.
+`ChatAdapter` reconciles the transcript with `DiffUtil`, so streaming deltas
+update only the row that changed and expanded tool output keeps its scroll
+position. Assistant replies show model, agent, token usage, cost and duration on
+the final text row; tool rows show status, duration and a coloured unified diff
+with `+N −M` stats; long transcripts load earlier pages on demand.
 
-The activity is `singleTop`, and the notification's content intent carries the id of the session
-it reports. Tapping the notification therefore reuses the running WebView and opens exactly that
-chat (`OpenCodeWebActivity.EXTRA_SESSION_ID`) instead of stacking a second activity with a second
-WebView, a second pairing and a second event stream. While the app is in the background Android can
-drop the event streams of the page or kill its renderer without killing the server; on return the
-activity dispatches the `visibilitychange`/`focus`/`online`/`pageshow` events so the single page
-app reconnects and refetches what it missed, and `onRenderProcessGone` builds a new WebView and
-reopens the last session instead of leaving an empty surface. A three-second generation check
-re-pairs the page when the heartbeat or the notification restarted the server behind its back.
+`ChatClient` talks to the loopback server with HTTP Basic auth and
+`ChatEventStream` subscribes to the server-sent event stream. An event only
+schedules one debounced read of the current session, so a missed delta frame
+never corrupts the screen. Attachments come from the system picker and are sent
+inline as `data:` URIs, with their names also written into the prompt so the
+agent can refer to them.
 
-Taps inside the page stay confined to the server as well. `WebViewLinks` classifies every
-navigation: a URL of the paired loopback origin (same host and port) loads in the WebView, while
-other web URLs and `mailto:`/`tel:` links are handed to the system (browser, mail client). The chat
-renders every link with `target="_blank"`, so the WebView supports multiple windows and
-`onCreateWindow` resolves the popup URL with a throwaway view and hands it to the same code path
-instead of dropping it. A file path a message refers to opens in the app's own file manager:
-directories in the Files screen, text in the editor, images in the preview, everything else in the
-system chooser. The chat renders such a path without an `href`, so a capture-phase script reports
-an absolute path (`/data/...`) to the app; a relative path is left to the web UI, which resolves it
-against the project root. `javascript:`, `content:` and `intent:` URLs are dropped.
+The activity is `singleTop`, and the notification's content intent carries the id
+of the session it reports. Tapping the notification reuses the running activity
+and opens exactly that chat (`OpenCodeWebActivity.EXTRA_SESSION_ID`) instead of
+stacking a second client and a second event stream. Rotating the phone recreates
+the activity but keeps the open chat, the session and the pending destination in
+`OpenCodeWebViewModel`. While the app is in the background Android can drop the
+event stream or stop the server; on return the activity compares the supervisor
+generation, reloads the password and resumes the stream, and the foreground
+notification keeps the server alive.
+
+Links and paths in a message stay in the app: directories open in the Files
+screen, text in the editor, images in the preview, everything else in the system
+chooser; `http`/`https`/`mailto`/`tel` links are handed to the system. The only
+remaining WebView is the editor's read-only Markdown preview: JavaScript,
+storage, file and network access are all disabled, the HTML is escaped by
+`MarkdownRenderer`, and every link asks for confirmation before it is opened.
 
 ### Material You
 
@@ -350,17 +355,10 @@ The native screens use `Theme.Material3.DayNight.NoActionBar`. On Android 12+ th
 bars take the tones derived from the user's wallpaper. Older releases keep the orange seed palette
 from `app/src/main/res/values/colors.xml` (dark variant in `values-night/`).
 
-The web UI is painted with the same palette. `OpenCodeWebTheme` reads the resolved Material 3
-roles from the activity theme and turns them into the CSS custom properties of the OpenCode web
-app: the semantic `--v2-*` tokens (backgrounds, text, icons, borders, overlays, state and agent
-colors), the `--v2-blue-*` accent ramp, the legacy `--background-*` / `--text-*` / `--icon-*` /
-`--border-*` / `--surface-*` names the OC-2 components still read, and the syntax / markdown
-colors. The stylesheet is registered with `androidx.webkit` as a document-start script, so the
-first paint already matches; it is evaluated again on `onPageFinished` and whenever the retained
-WebView is re-attached (rotation, dark-mode change), because the page itself was never reloaded.
-The script also pins `data-color-scheme` to the native light/dark mode, so the web app cannot
-pick a palette that disagrees with the system. The WebView background is set to the native
-surface color so the transparent gap before the page renders does not flash white.
+The editor and its Markdown preview share the same palette. `OpenCodeWebTheme` reads the resolved
+Material 3 roles from the activity theme and exposes the syntax, markdown and editor colors as
+`EditorTheme`; the preview therefore follows dark mode, wallpaper and custom themes without
+duplicating color values, and stays legible without loading any remote stylesheet.
 
 
 ### Terminal usage
@@ -385,7 +383,7 @@ place, so the migration needs no reinstall.
 ### Native terminal
 
 The Terminal button in the toolbar opens a native shell that does not depend on the
-web UI or on the server being reachable. It is a pseudo-terminal in the app process:
+chat or on the server being reachable. It is a pseudo-terminal in the app process:
 
 - `libopencode_pty.so` (`app/src/main/cpp/pty.cpp`) opens `/dev/ptmx`, forks, makes
   the child a session leader with the slave as its controlling terminal, and execs
@@ -422,8 +420,9 @@ web UI or on the server being reachable. It is a pseudo-terminal in the app proc
 The native part of the in-app terminal is built only when NDK `27.2.12479018` and
 CMake `3.22.1` are installed in the Android SDK. Without them Gradle skips that block,
 the APK still builds, and the in-app Terminal reports that PTY support is missing.
-The web terminal uses a separate pure-C `opencode-pty` asset built by `native/pty-c/build.sh`
-in the `Native helpers` workflow; CI packages it under `assets/native/<abi>/`.
+The server's terminal daemon uses a separate pure-C `opencode-pty` asset built by
+`native/pty-c/build.sh` in the `Native helpers` workflow; CI packages it under
+`assets/native/<abi>/`.
 
 The PTY bridge, xterm emulator and terminal view are an original implementation.
 The terminal core follows the behaviour described by xterm's control-sequence
@@ -440,10 +439,10 @@ fail with `EADDRINUSE`. A server of an older binary is stopped first, and the
 service waits until the port is free before spawning.
 
 When the server is replaced (a restart, or a new app process adopting an
-orphan), the page that the retained WebView shows is paired with the old
-server: its cookie and pairing token are stale. A generation counter on the
-service lets the UI notice the replacement on resume, mint a new token and
-reopen the same chat instead of leaving a page that only receives 401s.
+orphan), the password changes and the supervisor bumps a generation counter. On
+resume the activity compares that generation with the one the chat is connected
+to, reloads the password and reopens the same session, so the client never keeps
+talking to a server that would only answer 401s.
 
 A server inherits the environment it is spawned with, which is why
 `$HOME/.opencode/.server-env` records what the last spawn exported: an orphan
@@ -453,11 +452,9 @@ reboot.
 
 Once the runtime is installed, a start is cheap: `opencode --version` needs
 ≈0.25 s, `serve` accepts a TCP connection in ≈0.5 s and answers `/api/info` in
-≈0.7 s. Minting a pairing code (`POST /api/pair`) and redeeming it
-(`/auth/connect/<code>`) takes ≈50 ms each. The activity spawns the server and
-runs the first pairing probe in parallel, so the web UI is on screen about a
-second after launch. The slow first start is the download of the runtime, not
-the server.
+≈0.7 s. The activity spawns the server and runs the authenticated probe in
+parallel, so the native chat is on screen about a second after launch. The slow
+first start is the download of the runtime, not the server.
 
 ### Screen off and background
 
@@ -490,11 +487,10 @@ lists up to five sessions — the active one, then every other working session,
 then the most recently updated ones — so a turn started from the terminal or a
 second tab is visible without opening the app. The service polls `/api/session`
 every four seconds and posts only when the fingerprint changes, plus once a
-minute while something runs so the elapsed time advances. When the WebView is
-gone the notification follows a session that is still working (then the
-persisted last session, then the most recently updated one), and tapping it
-opens that exact session in the existing WebView instead of stacking a second
-one.
+minute while something runs so the elapsed time advances. When no chat is open
+the notification follows a session that is still working (then the persisted
+last session, then the most recently updated one), and tapping it opens that
+exact session in the existing activity instead of stacking a second one.
 
 ## Security notes
 
@@ -502,10 +498,10 @@ one.
   permits cleartext only for `127.0.0.1`/`localhost` (the local OpenCode
   server); the base configuration still requires TLS, and the manifest no longer
   sets `android:usesCleartextTraffic="true"`.
-* **Limited file access in the WebView.** `allowFileAccess` stays off (no
-  `file://` URLs), but `allowContentAccess` is on so the attach button of the
-  composer can read the `content://` URIs that the system file picker returns.
-  Only the loopback origin is loaded in the WebView.
+* **Sandboxed Markdown preview only.** The editor preview disables JavaScript,
+  DOM storage, file and network access, and renders escaped HTML with
+  `MarkdownRenderer`; every link needs confirmation. The chat itself is native
+  and never loads a web page.
 * **No exported services.** Both foreground services are `exported="false"`;
   the `pkg` bridge talks to them from the same UID.
 * **Secrets stay in the sandbox.** The server password is generated once, kept in
@@ -550,7 +546,7 @@ separate Android NDK is needed for the bridge; the binaries are packaged under
 `assets/cli/<abi>/oc-bridge` and extracted by the app.
 
 The app has one Gradle/NDK module (the PTY bridge of the in-app terminal) and one
-CI-built C executable (`native/pty-c`, the web terminal daemon). The former needs
+CI-built C executable (`native/pty-c`, the server's terminal daemon). The former needs
 Android NDK `27.2.12479018` and CMake `3.22.1`; a checkout without them still builds,
 just without the in-app terminal. The latter is built by the `Native helpers` workflow.
 Install the NDK/CMake once with:
@@ -560,7 +556,7 @@ Install the NDK/CMake once with:
   "ndk;27.2.12479018" "cmake;3.22.1"
 ```
 
-To build the web terminal helper locally, point `NDK` at an Android NDK and run:
+To build the terminal helper locally, point `NDK` at an Android NDK and run:
 
 ```sh
 NDK="$ANDROID_HOME/ndk/27.2.12479018" \
@@ -617,7 +613,7 @@ The first two fix Gradle's metrics directory and Robolectric's download lock (bo
 point at `/data/data/com.termux/files/home`, which does not exist here). The third disables the
 Conscrypt provider, whose JNI library is only published for x86_64. Existing options are kept;
 only missing `-D` flags are added. The OpenCode server starts its terminal with the same
-environment, so a build launched from the web terminal needs no extra flags either. A Gradle
+environment, so a build launched from the in-app terminal needs no extra flags either. A Gradle
 daemon that was started before this update keeps its old JVM; stop it once with
 `./gradlew --stop`.
 

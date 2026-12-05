@@ -71,7 +71,7 @@ object OpenCodeApi {
 
     /**
      * Create a session in [directory]. The server derives the project list from the sessions, so
-     * opening a folder this way makes it appear in the web UI.
+     * opening a folder this way makes it appear in the chat's project list.
      *
      * The id is needed by the caller that wants to open the new chat immediately; a caller that
      * only registers the project can check [SessionCreation.ok].

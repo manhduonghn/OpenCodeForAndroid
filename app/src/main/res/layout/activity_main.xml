@@ -717,7 +717,7 @@
     </androidx.core.widget.NestedScrollView>
     </LinearLayout>
 
-    <!-- Files screen: a full-height overlay so the retained WebView stays attached. -->
+    <!-- Files screen: a full-height overlay over the native chat. -->
     <LinearLayout
         android:id="@+id/files_panel"
         android:layout_width="match_parent"

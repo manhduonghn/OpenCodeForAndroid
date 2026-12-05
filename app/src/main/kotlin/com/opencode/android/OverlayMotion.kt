@@ -5,8 +5,8 @@ import android.view.View
 /**
  * Small, interruptible fade shared by the native full-screen overlays.
  *
- * The overlays are plain views above the retained WebView, so the animation only touches their
- * alpha; it never detaches or reloads the page below them.
+ * The overlays are plain views above the native chat, so the animation only touches their alpha;
+ * it never detaches or reloads the screen below them.
  */
 internal object OverlayMotion {
 
