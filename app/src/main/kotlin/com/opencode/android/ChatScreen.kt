@@ -129,6 +129,8 @@ class ChatScreen(
     private var pendingForms: List<FormRequest> = emptyList()
     /** The open session plus its subagents; their requests belong in this transcript too. */
     private var familyIds: Set<String> = emptySet()
+    /** Session whose unsent composer text is currently in [composer]. */
+    private var composerSessionId: String? = null
 
     private var connected = false
     private var everConnected = false
@@ -234,6 +236,7 @@ class ChatScreen(
             scheduleRefresh(0)
             return
         }
+        saveDraft()
         requestToken++
         val token = requestToken
         familyIds = setOf(clean)
@@ -254,6 +257,7 @@ class ChatScreen(
                 olderRows = emptyList()
                 olderCursor = page.nextCursor
                 familyIds = family
+                restoreDraft(clean)
                 pendingPermissions = permissions.filter { it.sessionID in family }
                 pendingForms = forms.filter { it.sessionID in family || it.sessionID == "global" }
                 loading = false
@@ -273,6 +277,7 @@ class ChatScreen(
 
     fun release() {
         if (released) return
+        saveDraft()
         released = true
         handler.removeCallbacksAndMessages(null)
         stopStream()
@@ -981,12 +986,14 @@ class ChatScreen(
                 if (chosen != null) {
                     openSession(chosen)
                 } else {
+                    saveDraft()
                     session = null
                     latestRows = emptyList()
                     olderRows = emptyList()
                     olderCursor = null
                     pendingPermissions = emptyList()
                     pendingForms = emptyList()
+                    restoreDraft(null)
                     loading = false
                     connected = true
                     everConnected = true
@@ -1055,12 +1062,28 @@ class ChatScreen(
 
     // ------------------------------------------------------------------ composer
 
+    /** Keep the text of the session we are leaving, so switching back restores it. */
+    private fun saveDraft() {
+        val id = composerSessionId ?: session?.id ?: return
+        OpenCodeSettings.setChatDraft(activity, id, composer.text?.toString().orEmpty())
+    }
+
+    /** Show [id]'s saved draft, or an empty composer when there is none. */
+    private fun restoreDraft(id: String?) {
+        composerSessionId = id
+        val text = OpenCodeSettings.chatDraft(activity, id)
+        composer.setText(text)
+        composer.setSelection(text.length)
+        updateSendState()
+    }
+
     private fun send() {
         val text = composer.text?.toString()?.trim().orEmpty()
         val attachments = pendingAttachments.toList()
         if (text.isEmpty() && attachments.isEmpty()) return
         val active = client ?: return
         composer.setText("")
+        OpenCodeSettings.setChatDraft(activity, composerSessionId ?: session?.id, "")
         pendingAttachments.clear()
         renderAttachments()
         updateSendState()
@@ -1087,6 +1110,7 @@ class ChatScreen(
                 post {
                     if (released) return@post
                     session = created
+                    composerSessionId = created.id
                     latestRows = listOf(
                         userRow(text, names, created.agent, created.modelLabel),
                     )
@@ -1160,6 +1184,7 @@ class ChatScreen(
             composer.setText(text)
             updateSendState()
         }
+        OpenCodeSettings.setChatDraft(activity, composerSessionId ?: session?.id, text)
         listener.onShowSnack(error.message ?: "Không gửi được tin nhắn.")
     }
 
@@ -1449,6 +1474,7 @@ class ChatScreen(
         val active = client ?: return
         val directory = session?.directory?.takeIf { it.isNotBlank() }
             ?: OpenCodeSettings.workspaceDir(activity)
+        saveDraft()
         background {
             val created = active.createSession(directory)
             post {
@@ -1458,6 +1484,7 @@ class ChatScreen(
                 olderCursor = null
                 pendingPermissions = emptyList()
                 pendingForms = emptyList()
+                restoreDraft(created.id)
                 listener.onSessionChanged(created.id, created.directory)
                 render(scroll = true)
                 listener.onShowSnack("Đã tạo cuộc trò chuyện mới.")

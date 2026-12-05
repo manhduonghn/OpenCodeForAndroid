@@ -43,6 +43,7 @@ object OpenCodeSettings {
     private const val KEY_EDITOR_WORD_WRAP = "editor_word_wrap"
     private const val KEY_EDITOR_RECENT = "editor_recent_files"
     private const val KEY_EDITOR_LANGUAGES = "editor_language_overrides"
+    private const val KEY_CHAT_DRAFT_PREFIX = "chat_draft_"
 
     private fun prefs(context: Context) = AppPreferences.store(context)
 
@@ -133,6 +134,25 @@ object OpenCodeSettings {
         val normalized = id.trim()
         if (!normalized.startsWith("ses_")) return
         prefs(context).edit().putString(KEY_LAST_SESSION, normalized).apply()
+    }
+
+    /** The unsent composer text of one session, empty when it has no draft. */
+    fun chatDraft(context: Context, sessionID: String?): String {
+        val id = sessionID?.trim().orEmpty()
+        if (!id.startsWith("ses_")) return ""
+        return prefs(context).getString(KEY_CHAT_DRAFT_PREFIX + id, "").orEmpty()
+    }
+
+    fun setChatDraft(context: Context, sessionID: String?, text: String) {
+        val id = sessionID?.trim().orEmpty()
+        if (!id.startsWith("ses_")) return
+        val editor = prefs(context).edit()
+        if (text.isBlank()) {
+            editor.remove(KEY_CHAT_DRAFT_PREFIX + id)
+        } else {
+            editor.putString(KEY_CHAT_DRAFT_PREFIX + id, text)
+        }
+        editor.apply()
     }
 
     /** True once the battery exemption was offered. Kept for older installs and the UI. */

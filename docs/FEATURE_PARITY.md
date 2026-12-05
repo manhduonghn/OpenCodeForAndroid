@@ -77,7 +77,7 @@ marked `n/a` rather than "missing".
 | Agent picker | Done | |
 | Slash commands / autocomplete | Missing | Reference autocompletes commands, mentions and sessions |
 | `@file` / `@agent` mentions | Missing | |
-| Draft persistence per session | Partial | Last session is remembered; per-session drafts are not |
+| Draft persistence per session | Done | Each session keeps its unsent composer text in preferences; the last session is also remembered |
 | Queued prompts while running | Missing | Reference queues undelivered prompts |
 | Voice dictation | Missing | Reference has live dictation |
 | Request dock in the composer | Partial | The first pending form docks above the composer, with one-tap options for a single-choice question; permissions still render only in the transcript |
@@ -137,7 +137,7 @@ Priorities are ordered by how much they block normal use of the local runtime.
 1. **Question/permission answering** — inline options, multiselect/custom answers, validation,
    conditional fields and subagent questions landed in this change; next are multi-question
    paging and a composer request dock.
-2. **Composer parity** — per-session drafts, queued prompts, slash/`@` autocomplete.
+2. **Composer parity** — queued prompts, slash/`@` autocomplete.
 3. **Transcript parity** — render the answered `question` tool result, subagent stack,
    unread state.
 4. **Session drawer** — unread badges, archived page, bulk actions.
