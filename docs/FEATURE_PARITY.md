@@ -49,7 +49,7 @@ marked `n/a` rather than "missing".
 | Session list, create, rename, archive, delete | Done | Native drawer in `ChatScreen` |
 | Search sessions | Done | By title or project directory |
 | Session lineage / subagents | Partial | Pending questions/permissions from child sessions are surfaced (`ChatClient.descendantSessionIds`); a child transcript stack is still missing |
-| Unread/badge state | Missing | Reference tracks unread sessions and app icon badges |
+| Unread/badge state | Partial | The session chooser marks sessions changed after their per-session read watermark and shows an unread count; no launcher icon badge |
 | Inbox sidebar / saved filters | Missing | Reference experiment |
 | Share a session | Done | Header menu exports Markdown or JSON through the system share sheet; see [SESSION_EXPORT.md](SESSION_EXPORT.md) |
 
@@ -141,7 +141,7 @@ Priorities are ordered by how much they block normal use of the local runtime.
    mentions and queued prompts.
 3. **Transcript parity** — render the answered `question` tool result, subagent stack,
    unread state.
-4. **Session drawer** — unread badges, archived page, bulk actions.
+4. **Session drawer** — unread markers, archived page, bulk actions.
 5. **Media** — image/file viewer, video/audio gallery; session export/share has landed.
 6. **Settings** — a single settings surface for theme, model defaults, agent defaults,
    experimental flags.

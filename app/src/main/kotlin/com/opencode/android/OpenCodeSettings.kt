@@ -15,6 +15,10 @@ internal const val BATTERY_PROMPT_COOLDOWN_MS = 24L * 60 * 60 * 1000
 internal fun shouldOfferBatteryPrompt(shown: Boolean, lastMs: Long, nowMs: Long): Boolean =
     !shown || lastMs <= 0L || nowMs - lastMs >= BATTERY_PROMPT_COOLDOWN_MS
 
+/** A session is unread when it changed after the last read watermark and is not open now. */
+internal fun sessionUnread(updated: Long, readAt: Long, open: Boolean): Boolean =
+    !open && updated > 0L && updated > readAt
+
 /**
  * Preferences of the settings screen.
  *
@@ -44,6 +48,7 @@ object OpenCodeSettings {
     private const val KEY_EDITOR_RECENT = "editor_recent_files"
     private const val KEY_EDITOR_LANGUAGES = "editor_language_overrides"
     private const val KEY_CHAT_DRAFT_PREFIX = "chat_draft_"
+    private const val KEY_CHAT_READ_PREFIX = "chat_read_"
 
     private fun prefs(context: Context) = AppPreferences.store(context)
 
@@ -153,6 +158,21 @@ object OpenCodeSettings {
             editor.putString(KEY_CHAT_DRAFT_PREFIX + id, text)
         }
         editor.apply()
+    }
+
+    /** The newest `time.updated` of a session the user has already opened, 0 when never read. */
+    fun chatReadAt(context: Context, sessionID: String?): Long {
+        val id = sessionID?.trim().orEmpty()
+        if (!id.startsWith("ses_")) return 0L
+        return prefs(context).getLong(KEY_CHAT_READ_PREFIX + id, 0L)
+    }
+
+    /** Advance the read watermark. A stale refresh must not move it backwards. */
+    fun markChatRead(context: Context, sessionID: String?, updated: Long) {
+        val id = sessionID?.trim().orEmpty()
+        if (!id.startsWith("ses_") || updated <= 0L) return
+        if (updated <= chatReadAt(context, id)) return
+        prefs(context).edit().putLong(KEY_CHAT_READ_PREFIX + id, updated).apply()
     }
 
     /** True once the battery exemption was offered. Kept for older installs and the UI. */

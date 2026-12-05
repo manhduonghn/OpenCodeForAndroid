@@ -280,6 +280,7 @@ class ChatScreen(
             post {
                 if (released || token != requestToken) return@post
                 session = info.copy(active = runningNow)
+                OpenCodeSettings.markChatRead(activity, info.id, info.updated)
                 latestRows = page.rows
                 olderRows = emptyList()
                 olderCursor = page.nextCursor
@@ -990,6 +991,7 @@ class ChatScreen(
                 // over the session the user opened while it was in flight.
                 if (released || token != requestToken || session?.id != id) return@post
                 session = info.copy(active = runningNow)
+                OpenCodeSettings.markChatRead(activity, info.id, info.updated)
                 latestRows = page.rows
                 if (olderRows.isEmpty()) olderCursor = page.nextCursor
                 familyIds = family
@@ -1345,6 +1347,7 @@ class ChatScreen(
                 post {
                     if (released) return@post
                     session = created
+                    OpenCodeSettings.markChatRead(activity, created.id, created.updated)
                     composerSessionId = created.id
                     latestRows = listOf(
                         userRow(text, names, created.agent, created.modelLabel),
@@ -1629,6 +1632,14 @@ class ChatScreen(
             val age = OpenCodeApi.relativeAge(item.updated)
             if (age.isNotEmpty()) append("  ·  ").append(age)
             if (item.running) append("  ·  đang chạy")
+            if (sessionUnread(
+                    item.updated,
+                    OpenCodeSettings.chatReadAt(activity, item.id),
+                    item.id == session?.id,
+                )
+            ) {
+                append("  ·  chưa đọc")
+            }
             if (item.directory.isNotBlank()) append("\n").append(item.directory)
         }
         fun rebuild(query: String) {
@@ -1675,8 +1686,17 @@ class ChatScreen(
             )
         }
 
+        val unread = list.count { item ->
+            sessionUnread(
+                item.updated,
+                OpenCodeSettings.chatReadAt(activity, item.id),
+                item.id == session?.id,
+            )
+        }
         val dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle("Cuộc trò chuyện")
+            .setTitle(
+                if (unread > 0) "Cuộc trò chuyện · $unread chưa đọc" else "Cuộc trò chuyện",
+            )
             .setView(column)
             .setPositiveButton("Cuộc trò chuyện mới") { _, _ -> createNewSession() }
             .setNeutralButton("Tải lại") { _, _ -> showSessionsDialog() }
@@ -1722,6 +1742,7 @@ class ChatScreen(
             val created = active.createSession(directory)
             post {
                 session = created
+                OpenCodeSettings.markChatRead(activity, created.id, created.updated)
                 latestRows = emptyList()
                 olderRows = emptyList()
                 olderCursor = null
