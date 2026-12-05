@@ -23,9 +23,12 @@ không phát hiện ra file bị mất. Kết quả là `bash` chết ngay trong
 
 Đã sửa nguồn:
 
-- `OpenCodeSettings.workspaceDir()/setWorkspaceDir()` là nguồn cwd duy nhất. Mở project hoặc clone
-  xong thì ghi workspace, tạo session và restart server để tiến trình mới `chdir()` đúng thư mục.
-  `refreshActiveSession()` cũng đồng bộ workspace theo session đang active.
+- `OpenCodeSettings.workspaceDir()/setWorkspaceDir()` là nguồn cwd mặc định cho lần spawn kế tiếp
+  và cho terminal native. Mở project hoặc clone xong thì ghi workspace và tạo session.
+  **Không restart server khi đổi workspace:** từ OpenCode 2.4.5 mỗi request mang
+  `location[directory]` và tool `shell` lấy cwd từ `Environment.workingDirectoryResolver` của
+  location đó, không lấy từ `getcwd()` của tiến trình. `refreshActiveSession()` chỉ đồng bộ
+  workspace theo session đang active, không respawn. Vì vậy clone → bấm chat vào thẳng phiên chat.
 - `OpenCodeService.startProcess()` spawn server trong workspace đó, không còn cứng `$HOME`.
 - `TerminalSessions`/`TerminalLauncher` mở shell trong cùng workspace.
 - `OpenCodePackages.REQUIRED_PROOF_PACKAGES` kiểm tra các gói proof bắt buộc ngay cả khi marker

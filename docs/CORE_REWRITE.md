@@ -96,7 +96,7 @@ Các commit `fix(runtime)` gần đây đều đúng cho từng ca nhưng để 
   - Xoá `publishState()`; mọi chuyển phase đi qua `RuntimeStateHolder`.
   - Health timeout: `STARTING → DEGRADED` bằng `healthLost()` thay vì ghi đè phase.
   - Heartbeat/restart: `restartRequested()` thay vì tự dựng `RESTARTING`.
-  - Mọi đường restart (heartbeat, action, đổi workspace) đi qua `restartBlocking()`:
+  - Mọi đường restart (heartbeat, action, đổi token GitHub) đi qua `restartBlocking()`:
     request → `stopExisting()` → spawn. Trước đây heartbeat chỉ `restartRequested()` rồi
     `startServerBlocking()`, gặp process cũ còn sống nên return và không hề restart.
   - Adopt/spawn phân biệt `serverAdopted()` / `serverSpawned()`.

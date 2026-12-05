@@ -442,9 +442,9 @@ class OpenCodeService : Service() {
         OpenCodeBootstrap.refreshResolvConf(this)
 
         val builder = ProcessBuilder("/system/bin/sh", "-c", command)
-        // The CLI takes its default location (and the cwd of the shell tool) from getcwd().
-        // Starting it in HOME made exec run outside the project the session works in, so its
-        // files were invisible to the agent. Use the folder the user last opened instead.
+        // The CLI takes its default location from getcwd(), so start in the folder the user last
+        // opened. A session keeps its own location for the shell and file tools; this only makes
+        // requests that omit a location land in the expected project.
         builder.directory(File(OpenCodeSettings.workspaceDir(this)))
         builder.redirectErrorStream(true)
         val service = this
@@ -868,7 +868,7 @@ class OpenCodeService : Service() {
 
     /**
      * The one restart sequence: publish the new identity, kill the old process and spawn the
-     * replacement. The heartbeat, the restart action and the workspace change all use it; a
+     * replacement. The heartbeat, the restart action and the GitHub token change all use it; a
      * restart that skipped [stopExisting] would see the still living old process in
      * [startServerBlocking] and silently return without replacing anything.
      */
@@ -1283,10 +1283,11 @@ class OpenCodeService : Service() {
                 sessions.firstOrNull { it.id == id }
             }
             ?: sessions.firstOrNull()
-        // The server's cwd cannot change after spawn. When the active session belongs to another
-        // checkout, respawn the server there so its default location and exec match the session.
+        // Keep the last checkout for the next spawn and for the native terminal, but do not
+        // respawn a running server when the user switches session. The server resolves the shell
+        // cwd from the request's location, and the session already carries its own directory.
         active?.directory?.takeIf { it.isNotEmpty() }?.let { directory ->
-            if (OpenCodeSettings.setWorkspaceDir(this, directory)) restartServer()
+            OpenCodeSettings.setWorkspaceDir(this, directory)
         }
         val shown = sessionsForNotification(active, sessions)
         val signature = buildString {

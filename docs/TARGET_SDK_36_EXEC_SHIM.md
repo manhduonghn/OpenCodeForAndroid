@@ -101,7 +101,8 @@ terminal: echo $LD_PRELOAD
 oc-run jq --version
 # server spawn: git phải thấy thay đổi, không trả []
 curl -s -u "opencode:$PASSWORD" "http://127.0.0.1:$PORT/api/vcs/status"
-# cwd của server phải trùng location.directory của session đang active
+# session phải mang location.directory của checkout; từ 2.4.5 tool shell lấy cwd từ location
+# này chứ không từ getcwd() của server, nên không cần restart server khi mở project mới
 curl -s -u "opencode:$PASSWORD" "http://127.0.0.1:$PORT/api/session" | jq -r '.data[0].location.directory'
 ls -l "$PREFIX/lib/libandroid-support.so"
 ```

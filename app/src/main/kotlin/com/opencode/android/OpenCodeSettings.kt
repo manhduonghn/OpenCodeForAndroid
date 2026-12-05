@@ -205,10 +205,10 @@ object OpenCodeSettings {
     }
 
     /**
-     * Folder used as the working directory of the server and of the shell. The CLI derives its
-     * default location from `getcwd()`, so this must match the project the web session works in;
-     * otherwise exec writes files to HOME that the session cannot see. A stale or unreadable
-     * preference falls back to the app home instead of breaking the process spawn.
+     * Default folder of the server process and of the native terminal. The CLI derives its
+     * default location from `getcwd()` when a request omits one; sessions send their own
+     * `location[directory]`, so a running server does not have to match the active session. A
+     * stale or unreadable preference falls back to the app home instead of breaking the spawn.
      */
     fun workspaceDir(context: Context): String {
         val prefs = prefs(context)
@@ -224,7 +224,13 @@ object OpenCodeSettings {
         } ?: RuntimePaths.HOME
     }
 
-    /** @return true when the server must be respawned because its cwd has to change. */
+    /**
+     * Remember the checkout used as the server's default location when it is (re)spawned and as
+     * the starting folder of the native terminal.
+     *
+     * @return true when the stored path changed. A caller must not restart the running server for
+     * this alone: each session has its own location, and the shell tool resolves its cwd from it.
+     */
     fun setWorkspaceDir(context: Context, path: String): Boolean {
         val directory = File(path)
         if (!directory.isDirectory || !directory.canRead()) return false

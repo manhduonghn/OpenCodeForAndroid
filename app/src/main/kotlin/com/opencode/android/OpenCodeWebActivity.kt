@@ -1144,7 +1144,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /** Create a session in [directory] so the project appears in the web UI, then show it. */
     private fun openProject(directory: File) {
         if (::filesScreen.isInitialized) filesScreen.hide()
-        val workspaceChanged = OpenCodeSettings.setWorkspaceDir(this, directory.absolutePath)
+        // Remember the folder for the next spawn and for the native terminal. The running server
+        // does not need a restart: every session carries its own location, and the shell tool
+        // resolves its cwd from that location instead of the process working directory.
+        OpenCodeSettings.setWorkspaceDir(this, directory.absolutePath)
         showSnack(
             getString(R.string.opencode_picker_opening, directory.absolutePath),
             Snackbar.LENGTH_SHORT,
@@ -1156,7 +1159,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 if (destroyed) return@post
                 if (status in 200..299) {
                     closeSettings()
-                    if (workspaceChanged) restartServerForWorkspace()
                     if (pageLoaded) {
                         webView.loadUrl("$baseUrl/")
                     } else {
@@ -1188,25 +1190,27 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /** Make a fresh checkout visible as a project of the local server. */
     private fun registerProject(directory: File) {
         if (!directory.isDirectory) return
-        val workspaceChanged = OpenCodeSettings.setWorkspaceDir(this, directory.absolutePath)
+        // Record the checkout so the next server spawn and the native terminal start there. A
+        // running server must keep serving: the session itself is located in this directory, so
+        // its shell and file tools already see the new checkout without a restart.
+        OpenCodeSettings.setWorkspaceDir(this, directory.absolutePath)
         val secret = gateway.password
         backgroundExecutor.execute {
             OpenCodeApi.createSession(PORT, secret, directory.absolutePath)
-            // The server was spawned with the old cwd; respawn it so exec and the agent see the
-            // same checkout. The session list lives in HOME and survives the restart.
-            if (workspaceChanged) handler.post { restartServerForWorkspace() }
         }
     }
 
-    private fun restartServerForGitHub() = restartServerForWorkspace()
-
-    private fun restartServerForWorkspace() {
+    /**
+     * The GitHub token is passed to the server through its environment, which cannot change
+     * after spawn, so a changed login still needs one intentional restart.
+     */
+    private fun restartServerForGitHub() {
         try {
             val intent = Intent(this, OpenCodeService::class.java)
                 .putExtra("action", OpenCodeService.ACTION_RESTART)
             startForegroundService(intent)
         } catch (e: Exception) {
-            Log.w(TAG, "Could not restart the server for the new workspace", e)
+            Log.w(TAG, "Could not restart the server after the GitHub login", e)
         }
     }
 
