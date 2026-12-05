@@ -48,7 +48,7 @@ marked `n/a` rather than "missing".
 |---|---|---|
 | Session list, create, rename, archive, delete | Done | Native drawer in `ChatScreen` |
 | Search sessions | Done | By title or project directory |
-| Session lineage / subagents | Partial | A `task`/`subagent` tool opens its child transcript in place and a header back button returns; pending child questions/permissions are surfaced too. No background-work panel yet; see [SESSION_LINEAGE.md](SESSION_LINEAGE.md) |
+| Session lineage / subagents | Partial | A `task`/`subagent` tool opens its child transcript in place; the session menu lists direct children with a running marker, and a header back button returns. No global background-work panel or per-child stop yet; see [SESSION_LINEAGE.md](SESSION_LINEAGE.md) |
 | Unread/badge state | Partial | The session chooser marks sessions changed after their per-session read watermark and shows an unread count; no launcher icon badge |
 | Inbox sidebar / saved filters | Missing | Reference experiment |
 | Share a session | Done | Header menu exports Markdown or JSON through the system share sheet; see [SESSION_EXPORT.md](SESSION_EXPORT.md) |

@@ -26,7 +26,9 @@ metadata. The parser is covered by `ChatParserTest.subagentToolRemembersItsChild
 ## Opening a child
 
 - A `task`/`subagent` tool card shows **Mở phiên con** as soon as the metadata names a child.
-- Tapping it calls `ChatScreen.openChildSession(id)`:
+- The session overflow menu has **Phiên con**, which lists the direct children of the open
+  session with a running marker. Tapping one opens it through the same path as the tool card.
+- Tapping a child calls `ChatScreen.openChildSession(id)`:
   1. the current session ID is pushed on `sessionStack` (once, so a repeated tap does not grow
      the stack);
   2. `openSession(id, keepStack = true)` loads the child transcript exactly like any other

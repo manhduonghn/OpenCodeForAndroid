@@ -119,6 +119,17 @@ class ChatClient(
         return ChatParser.parseSession(data)
     }
 
+    /**
+     * The direct child sessions of [parentID], i.e. the transcripts spawned by its `task`/`subagent`
+     * tool calls. Running state comes from `/api/session/active` for the same reason as [sessions].
+     */
+    fun childSessions(parentID: String): List<ChatSession> {
+        val root = get("/api/session?parentID=${encode(parentID)}&archived=false&order=desc&limit=100")
+        val parsed = ChatParser.parseSessions(root)
+        val activeIds = runCatching { activeSessionIds() }.getOrDefault(emptySet())
+        return parsed.map { session -> session.copy(active = session.id in activeIds) }
+    }
+
     /** IDs of the sessions with a run in flight. `/api/session/active` is the server's answer. */
     fun activeSessionIds(): Set<String> {
         val data = get("/api/session/active").optJSONObject("data") ?: return emptySet()

@@ -2203,6 +2203,7 @@ class ChatScreen(
         popup.menu.add(0, 4, 3, "Xoá")
         popup.menu.add(0, 5, 4, "Xuất Markdown")
         popup.menu.add(0, 6, 5, "Xuất JSON")
+        popup.menu.add(0, 7, 6, "Phiên con")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> renameCurrentSession()
@@ -2211,10 +2212,42 @@ class ChatScreen(
                 4 -> deleteCurrentSession()
                 5 -> exportCurrentSession("md")
                 6 -> exportCurrentSession("json")
+                7 -> showChildSessionsDialog()
             }
             true
         }
         popup.show()
+    }
+
+    /**
+     * Lists the sessions spawned by this transcript's `task`/`subagent` calls. The reference's
+     * background-work panel also shows shells; this dialog is the same door for child transcripts,
+     * with a running marker while the server reports them active.
+     */
+    private fun showChildSessionsDialog() {
+        val active = client ?: return
+        val current = session ?: return
+        listener.onShowSnack("Đang tải phiên con…")
+        background {
+            val children = runCatching { active.childSessions(current.id) }.getOrDefault(emptyList())
+            post {
+                if (children.isEmpty()) {
+                    listener.onShowSnack("Phiên này không có phiên con.")
+                    return@post
+                }
+                val labels = children.map { child ->
+                    val running = if (child.running) "● đang chạy · " else ""
+                    running + child.displayTitle
+                }.toTypedArray()
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle("Phiên con (${children.size})")
+                    .setItems(labels) { _, which ->
+                        children.getOrNull(which)?.let { openChildSession(it.id) }
+                    }
+                    .setNegativeButton("Đóng", null)
+                    .show()
+            }
+        }
     }
 
     private fun renameCurrentSession() {
