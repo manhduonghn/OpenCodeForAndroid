@@ -379,6 +379,10 @@ func findLoader() string {
 			}
 		}
 	}
+	dir := filepath.Join(ocPrefix(), "glibc", "lib")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
 	}
 	for _, entry := range entries {
 		name := entry.Name()
