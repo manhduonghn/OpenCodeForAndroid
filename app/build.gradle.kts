@@ -95,8 +95,8 @@ android {
         // relocated ld-linux copy, and static helpers/entry scripts live in nativeLibraryDir
         // (apk_data_file), which stays executable under W^X.
         targetSdk = 36
-        versionCode = 34
-        versionName = "1.0.33"
+        versionCode = 35
+        versionName = "1.0.34"
 
         if (hasNdk) {
             ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
