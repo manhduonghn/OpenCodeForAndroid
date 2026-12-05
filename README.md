@@ -340,7 +340,8 @@ Markdown or JSON from the header menu; see
 [`docs/SESSION_EXPORT.md`](docs/SESSION_EXPORT.md). A `task`/`subagent` tool card opens the
 child transcript in place, with a back button for the parent; see
 [`docs/SESSION_LINEAGE.md`](docs/SESSION_LINEAGE.md). A **Phiên mới** launcher shortcut and a
-text share target open a new session; see [`docs/APP_SHORTCUTS.md`](docs/APP_SHORTCUTS.md).
+text share target open a new session; see [`docs/APP_SHORTCUTS.md`](docs/APP_SHORTCUTS.md). Video
+and audio files open in an in-app player; see [`docs/MEDIA_VIEWER.md`](docs/MEDIA_VIEWER.md).
 Parity with the
 reference Android client is tracked in
 [`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md).

@@ -108,7 +108,7 @@ marked `n/a` rather than "missing".
 | GitHub repos/files | Done | |
 | Image preview | Done | |
 | Browser | n/a / Missing | Reference embeds a full browser; this app opens external links |
-| Media viewer (video/audio galleries) | Missing | |
+| Media viewer (video/audio galleries) | Partial | Video plays in a `VideoView` with the platform controller and audio has play/seek controls; no gallery, subtitles, PiP or background audio yet; see [MEDIA_VIEWER.md](MEDIA_VIEWER.md) |
 
 ### System integration
 
@@ -142,7 +142,8 @@ Priorities are ordered by how much they block normal use of the local runtime.
 3. **Transcript parity** — the answered `question` tool result, the subagent transcript stack and
    unread state have landed.
 4. **Session drawer** — unread markers, archived page, bulk actions.
-5. **Media** — image/file viewer, video/audio gallery; session export/share has landed.
+5. **Media** — image/file viewer and an in-app video/audio player have landed; next are
+   galleries and thumbnails.
 6. **Settings** — a single settings surface for theme, model defaults, agent defaults,
    experimental flags.
 7. **Voice** — dictation first, then live calls (only if the local runtime can host them).

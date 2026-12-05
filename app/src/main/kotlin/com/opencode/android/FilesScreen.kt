@@ -68,6 +68,9 @@ class FilesScreen(
         /** Open [file] in the in-app image preview. */
         fun onOpenImage(file: File)
 
+        /** Open a video or audio [file] in the in-app media viewer. */
+        fun onOpenMedia(file: File)
+
         /** Open the Git changes destination for the repository at [root]. */
         fun onOpenGitChanges(root: File)
     }
@@ -1261,6 +1264,10 @@ class FilesScreen(
         }
         if (FileActions.isImageFile(file)) {
             listener.onOpenImage(file)
+            return
+        }
+        if (FileActions.isVideoFile(file) || FileActions.isAudioFile(file)) {
+            listener.onOpenMedia(file)
             return
         }
         val uri = uriFor(file) ?: return

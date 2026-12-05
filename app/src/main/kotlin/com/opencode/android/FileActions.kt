@@ -36,6 +36,14 @@ object FileActions {
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "ico",
     )
 
+    private val VIDEO_EXTENSIONS = setOf(
+        "mp4", "m4v", "mkv", "webm", "mov", "avi", "3gp", "ts",
+    )
+
+    private val AUDIO_EXTENSIONS = setOf(
+        "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "amr", "mid", "midi",
+    )
+
     fun mimeType(file: File): String {
         val extension = file.extension.lowercase(Locale.US)
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
@@ -55,6 +63,20 @@ object FileActions {
         if (mimeType(file).startsWith("image/")) return true
         return file.extension.lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
     }
+
+    fun isVideoFile(file: File): Boolean {
+        if (mimeType(file).startsWith("video/")) return true
+        return file.extension.lowercase(Locale.ROOT) in VIDEO_EXTENSIONS
+    }
+
+    fun isAudioFile(file: File): Boolean {
+        if (mimeType(file).startsWith("audio/")) return true
+        return file.extension.lowercase(Locale.ROOT) in AUDIO_EXTENSIONS
+    }
+
+    /** True when [file] has an in-app preview (image, video or audio). */
+    fun isMediaFile(file: File): Boolean =
+        isImageFile(file) || isVideoFile(file) || isAudioFile(file)
 
     /**
      * Hand [file] to another application. The chooser carries the read grant so receivers that

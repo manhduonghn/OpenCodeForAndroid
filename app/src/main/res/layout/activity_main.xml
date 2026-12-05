@@ -1002,7 +1002,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Full-screen destinations above Files: GitHub, Git changes, editor and image preview. -->
+    <!-- Full-screen destinations above Files: GitHub, Git changes, editor, image and media. -->
     <include layout="@layout/panel_github" />
 
     <include layout="@layout/panel_git" />
@@ -1010,6 +1010,8 @@
     <include layout="@layout/panel_editor" />
 
     <include layout="@layout/panel_image" />
+
+    <include layout="@layout/panel_media" />
 
     <!-- Last sibling, so the terminal and its extra-keys row sit above every other overlay. -->
     <include layout="@layout/panel_terminal" />

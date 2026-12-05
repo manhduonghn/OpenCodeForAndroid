@@ -6,6 +6,13 @@
     <string name="shortcut_new_session_short">Phiên mới</string>
     <string name="shortcut_new_session_long">Bắt đầu phiên trò chuyện mới</string>
 
+    <!-- Media viewer -->
+    <string name="opencode_media_title">Phương tiện</string>
+    <string name="opencode_media_audio">Âm thanh</string>
+    <string name="opencode_media_play">Phát</string>
+    <string name="opencode_media_pause">Tạm dừng</string>
+    <string name="opencode_media_failed">Không phát được tệp này.</string>
+
     <!-- Progress screen -->
     <string name="opencode_preparing">Đang chuẩn bị OpenCode…</string>
     <string name="opencode_preparing_detail">Đang kiểm tra lại các thành phần còn thiếu.</string>

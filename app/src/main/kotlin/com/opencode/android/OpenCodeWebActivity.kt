@@ -125,6 +125,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     private lateinit var gitChangesScreen: GitChangesScreen
     private lateinit var editorScreen: EditorScreen
     private lateinit var imagePreviewScreen: ImagePreviewScreen
+    private lateinit var mediaPreviewScreen: MediaPreviewScreen
     private lateinit var terminalScreen: TerminalScreen
     private lateinit var updatesCurrent: TextView
     private lateinit var updatesStatus: TextView
@@ -568,6 +569,15 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             },
         )
 
+        mediaPreviewScreen = MediaPreviewScreen(
+            this,
+            object : MediaPreviewScreen.Listener {
+                override fun onMediaClosed() {
+                    filesScreen.refreshGitStatus()
+                }
+            },
+        )
+
         terminalScreen = TerminalScreen(
             this,
             object : TerminalScreen.Listener {
@@ -599,6 +609,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
                 override fun onOpenImage(file: File) {
                     imagePreviewScreen.show(file)
+                }
+
+                override fun onOpenMedia(file: File) {
+                    mediaPreviewScreen.show(file)
                 }
 
                 override fun onOpenGitChanges(root: File) {
@@ -647,6 +661,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                     when {
                         terminalScreen.isVisible -> terminalScreen.goBack()
                         editorScreen.isVisible -> editorScreen.goBack()
+                        mediaPreviewScreen.isVisible -> mediaPreviewScreen.goBack()
                         imagePreviewScreen.isVisible -> imagePreviewScreen.goBack()
                         gitChangesScreen.isVisible -> gitChangesScreen.goBack()
                         githubScreen.isVisible -> githubScreen.goBack()
@@ -696,11 +711,13 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
     }
 
-    /** Text and images open in the native viewers; everything else is handed to the system. */
+    /** Text, images, video and audio open in the native viewers; everything else goes to the system. */
     private fun openFileInApp(file: File) {
         when {
             FileActions.isTextFile(file) -> editorScreen.show(file)
             FileActions.isImageFile(file) -> imagePreviewScreen.show(file)
+            FileActions.isVideoFile(file) || FileActions.isAudioFile(file) ->
+                mediaPreviewScreen.show(file)
             !FileActions.openExternal(this, file) ->
                 showSnack(getString(R.string.opencode_files_open_failed))
         }
@@ -1240,6 +1257,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         // editor one last chance to put an unsaved buffer into its recovery file.
         if (::editorScreen.isInitialized) editorScreen.onBackground()
         if (::terminalScreen.isInitialized) terminalScreen.onBackground()
+        if (::mediaPreviewScreen.isInitialized) mediaPreviewScreen.onBackground()
         if (::chatScreen.isInitialized) chatScreen.pause()
         // While the activity is gone the notification keeps the server alive. Supervisor changes
         // are observed through [runtimeStateListener], which stays registered for the lifetime of
@@ -1694,6 +1712,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         if (::gitChangesScreen.isInitialized) gitChangesScreen.release()
         if (::editorScreen.isInitialized) editorScreen.release()
         if (::imagePreviewScreen.isInitialized) imagePreviewScreen.release()
+        if (::mediaPreviewScreen.isInitialized) mediaPreviewScreen.release()
         if (::terminalScreen.isInitialized) terminalScreen.release()
         probeExecutor.shutdownNow()
         backgroundExecutor.shutdown()
