@@ -1,20 +1,16 @@
 package com.opencode.android
 
 import android.Manifest
-import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.Message
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.Spannable
@@ -25,16 +21,6 @@ import android.text.style.RelativeSizeSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.HttpAuthHandler
-import android.webkit.JsResult
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -58,28 +44,21 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Minimal WebView shell for the OpenCode server. The actual OpenCode server runs as a foreground
- * service on 127.0.0.1:49374 and this activity renders it.
+ * Native shell for the OpenCode server. The actual OpenCode server runs as a foreground service
+ * on 127.0.0.1:49374 and [ChatScreen] talks to it directly, so no page is rendered in a WebView.
  *
  * The first start installs the Linux toolchain and OpenCode, which takes several minutes on a
  * phone. The activity shows the progress of [OpenCodeBootstrap] instead of an empty screen and
- * only loads the web UI once the server really accepts connections.
- *
- * Opening `/` alone is not enough: the OpenCode web app is a client that asks for a server
- * address and password. The app mints a short-lived code with `POST /api/pair`, redeems it for a
- * session token and loads `/?auth_token=<base64(user:token)>`, exactly the link format
- * `opencode pair` prints. The token is also stored as the session cookie, so reloads stay
- * authenticated.
+ * only opens the chat once the server really accepts authenticated requests.
  *
  * Rotation and other configuration changes are handled without recreating the activity, so the
- * retained WebView is never detached and the native editor keeps its unsaved buffer.
+ * native editor keeps its unsaved buffer and the chat keeps its scroll position.
  *
  * The settings panel groups everything that does not belong to the chat itself: the session that
  * is open, updates, the wake lock and shared storage. Files, GitHub, Git changes, the editor and
  * the image preview are full-screen destinations layered above the chat.
  */
-class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListener,
-    OpenCodeWebViewModel.Ui {
+class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListener {
 
     private val viewModel: OpenCodeWebViewModel by viewModels()
 
@@ -95,7 +74,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 RuntimePhase.STOPPED -> updateProgress()
                 RuntimePhase.DEGRADED -> {
                     statusPanel.visibility = View.VISIBLE
-                    webView.visibility = View.INVISIBLE
                     showBootPanel(
                         getString(R.string.opencode_status_starting),
                         getString(R.string.opencode_reconnecting_detail),
@@ -110,8 +88,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     private lateinit var root: View
     private lateinit var toolbar: MaterialToolbar
 
-    private lateinit var webView: WebView
-    private lateinit var webContainer: FrameLayout
     private lateinit var chatContainer: FrameLayout
     private lateinit var chatScreen: ChatScreen
     private lateinit var statusPanel: View
@@ -193,12 +169,9 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
      */
     private var probeFailures = 0
 
-    /** How often the pairing code was requested for the current server start. */
-    private var pairAttempts = 0
-
     /**
-     * True once the web UI is on screen. It is stored in the ViewModel, so a rotation does not
-     * start the pairing and the load of the page again.
+     * True once the native chat is on screen. It is stored in the ViewModel, so a rotation does
+     * not repeat the boot handshake.
      */
     private var pageLoaded: Boolean
         get() = viewModel.pageLoaded
@@ -206,14 +179,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             viewModel.pageLoaded = value
         }
 
-    /**
-     * HTTP Basic password of the local OpenCode server. [SessionGateway] owns it; this accessor
-     * only reads the current value, so a rotation or a reinstall cannot leave a second copy
-     * behind in the ViewModel.
-     */
-    private val serverPassword: String get() = gateway.password
-
-    /** Number of failed loads of the web UI, the automatic retry stops after a few of them. */
+    /** Number of failed loads of the chat, the automatic retry stops after a few of them. */
     private var loadFailures = 0
 
     /** Session that has to be opened after the start page finished loading. */
@@ -238,18 +204,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         ActivityResultContracts.RequestPermission(),
     ) { _ -> Unit }
 
-    /**
-     * The system file picker of an `<input type="file">` of the web app. The callback of the
-     * WebView lives in the ViewModel, so a rotation while the picker is open keeps working.
-     */
-    private val fileChooserLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        viewModel.onFileChooserResult(
-            if (result.resultCode == Activity.RESULT_OK) fileChooserUris(result.data) else null,
-        )
-    }
-
     private val poll: Runnable = object : Runnable {
         override fun run() {
             if (destroyed || probeInFlight || probeExecutor.isShutdown) return
@@ -258,21 +212,14 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 // Readiness is a contract with the supervisor, not an open TCP socket. The state
                 // can only be HEALTHY after an authenticated GET /api/info answered 200.
                 val state = RuntimeStateHolder.state
+                gateway.reloadPassword()
                 val ready = state.phase == RuntimePhase.HEALTHY && gateway.healthy()
-                val credential = if (ready) gateway.attach(state.generation) else null
                 handler.post {
                     probeInFlight = false
                     if (destroyed) return@post
-                    if (ready && credential != null) {
+                    if (ready) {
                         probeFailures = 0
-                        loadUi(credential)
-                        return@post
-                    }
-                    if (ready && pairAttempts < 6) {
-                        // The server answers health but not the pairing request yet (it is still
-                        // loading the location). The gateway never hands an unverified token over.
-                        pairAttempts++
-                        handler.postDelayed(poll, 500)
+                        loadUi(state.generation, gateway.password)
                         return@post
                     }
                     updateProgress()
@@ -306,35 +253,13 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     /**
      * After the transport guard has exhausted its retries, keep the native reconnect screen up
-     * for a moment. A successful retry cancels this task; otherwise the page is paired again.
+     * for a moment. A successful retry cancels this task; otherwise the server is paired again.
      */
     private val transportWatchdog: Runnable = object : Runnable {
         override fun run() {
             if (destroyed || !pageLoaded) return
-            Log.i(TAG, "The web UI lost the server transport, pairing again")
+            Log.i(TAG, "The native chat lost the server transport, reconnecting")
             reconnectToRestartedServer()
-        }
-    }
-
-    /**
-     * Fallback for WebViews without document-start scripts: probe the same API the web app calls
-     * and reveal the page only after the server answers it.
-     */
-    private val readinessFallback: Runnable = object : Runnable {
-        override fun run() {
-            if (destroyed || !pageLoaded || viewModel.webReady) return
-            val secret = serverPassword
-            if (secret.isEmpty()) return
-            backgroundExecutor.execute {
-                val ready = OpenCodeApi.sessionList(PORT, secret, 2500) != null
-                handler.post {
-                    if (destroyed || !pageLoaded || viewModel.webReady) return@post
-                    if (ready) {
-                        viewModel.webReady = true
-                        showWebUi()
-                    }
-                }
-            }
         }
     }
 
@@ -359,37 +284,14 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         // let the new instance resolve its palette from the night (or light) resources.
         if (viewModel.terminalVisible) terminalScreen.show()
 
-        // The WebView belongs to the ViewModel, so after a rotation it is the same instance with
-        // the same page: it only has to be moved from the view hierarchy of the previous activity
-        // into this one. Nothing is reloaded.
-        webView = viewModel.webView(this)
-        (webView.parent as? ViewGroup)?.removeView(webView)
-        webContainer.addView(
-            webView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-
-        configureWebView()
-        applyWebTheme()
-
-        // One owner for pairing, cookies and the session identity. Attaching the tracker here
-        // also fixes the old gap where the notification could not see the last active chat.
+        // One owner for the session identity, so the notification and the chat agree on the
+        // conversation that is open.
         gateway = SessionGateway(this, OpenCodeBootstrap.getServerPassword(this))
         OpenCodeSessionTracker.attach(this)
         RuntimeStateHolder.addListener(runtimeStateListener)
 
-        // Pre-populate the credentials of the realm the server announces
-        // (WWW-Authenticate: Basic realm="Secure Area"), so the WebView answers the very first
-        // challenge of the page and of its fetch/XHR calls without a system dialog. The gateway
-        // owns the credential and the realm; the callback below remains the fallback.
-        gateway.seedHttpAuth()
-
-        // The native chat replaces the loopback WebView. It is created once per activity and
-        // attached to its own container above the (never revealed) WebView, so the boot panel can
-        // keep covering both until the runtime is healthy.
+        // The native chat is created once per activity. The boot panel covers it until the
+        // runtime is healthy and the probe has confirmed the password.
         chatContainer.visibility = View.GONE
         chatScreen = ChatScreen(
             this,
@@ -423,19 +325,16 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         OpenCodeBootstrap.addInstallListener(this)
 
         // The notification of the foreground service opens the session it was showing. The id is
-        // kept in the ViewModel until the start page finished loading, so a rotation during the
-        // load does not lose it.
+        // kept in the ViewModel until the server is ready, so a rotation during boot does not
+        // lose it.
         val requestedSession = consumeSessionIntent(intent)
         if (requestedSession != null) pendingSessionId = requestedSession
 
-        // A rotation only re-attaches the WebView that the ViewModel kept, the UI stays where it
-        // was and the poll (which pairs again and reloads the page) is not started at all. A
-        // rotation while the page is still booting keeps the native boot screen until the web app
-        // reports its first successful API call.
+        // A rotation keeps the native chat that is already open. A rotation while the server is
+        // still booting keeps the boot screen until the probe succeeds.
         val pageAlive = viewModel.pageLoaded && viewModel.webReady && !viewModel.transportDown
         if (pageAlive) {
             statusPanel.visibility = View.GONE
-            webView.visibility = View.GONE
             chatContainer.visibility = View.VISIBLE
             chatScreen.show(
                 PORT,
@@ -448,10 +347,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         } else {
             statusPanel.visibility = View.VISIBLE
             chatContainer.visibility = View.GONE
-            // INVISIBLE, not GONE: the WebView must keep its layout and keep running its scripts
-            // while the native boot panel covers it. GONE can make some WebView versions defer
-            // the first layout/paint and with it the very API call the boot gate waits for.
-            webView.visibility = View.INVISIBLE
             if (viewModel.pageLoaded) {
                 showBootPanel(
                     getString(R.string.opencode_loading_ui),
@@ -461,18 +356,14 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 updateStatusSubtitle(ConnectionState.RECONNECTING)
                 handler.removeCallbacks(bootTimeout)
                 handler.postDelayed(bootTimeout, BOOT_TIMEOUT_MS)
-                if (!viewModel.bootGuardInstalled) {
-                    handler.removeCallbacks(readinessFallback)
-                    handler.postDelayed(readinessFallback, 500)
-                }
             } else {
                 showBootStage(BootStage.ENVIRONMENT)
                 updateStatusSubtitle(ConnectionState.STARTING)
             }
         }
 
-        // Make sure the OpenCode server is running before the WebView talks to it. Opening the
-        // activity is an explicit start and overrides a previous Stop.
+        // Make sure the OpenCode server is running. Opening the activity is an explicit start
+        // and overrides a previous Stop.
         OpenCodeSettings.setStoppedByUser(this, false)
         startServerService()
         // The watchdog only needs to be scheduled once, ensureScheduled is idempotent.
@@ -484,14 +375,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         if (!viewModel.pageLoaded) {
             handler.post(poll)
         } else if (pageAlive) {
-            if (requestedSession != null) {
-                openSession(requestedSession)
-            } else {
-                viewModel.installSessionWatcher()
-            }
+            if (requestedSession != null) openSession(requestedSession)
         } else {
-            // The page exists in the retained WebView and is still booting. The boot bridge (or
-            // the boot timeout) takes over; starting the pairing poll here would load it twice.
+            // The chat was loaded but its transport is down; wait for the supervisor transition
+            // instead of loading it twice.
             handler.removeCallbacks(poll)
         }
     }
@@ -500,7 +387,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         root = findViewById(R.id.root)
         toolbar = findViewById(R.id.toolbar)
         toolbar.tintActionIcons()
-        webContainer = findViewById(R.id.web_container)
         chatContainer = findViewById(R.id.chat_container)
         statusPanel = findViewById(R.id.status_panel)
         bootCard = findViewById(R.id.boot_card)
@@ -772,58 +658,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     }
 
     /**
-     * Keep the WebView for the OpenCode server alone.
-     *
-     * Returns true when the navigation was consumed. Only URLs of the paired loopback server stay
-     * in the WebView: a link to another site, or a file path the chat refers to, is opened outside
-     * it. That keeps a tap in a message from replacing the shell (and its pairing) with a foreign
-     * page.
-     */
-    private fun handleNavigation(url: String?): Boolean =
-        when (WebViewLinks.classify(url, baseUrl)) {
-            WebViewLinks.Target.WEB_VIEW -> false
-            WebViewLinks.Target.EXTERNAL -> {
-                openLink(url)
-                true
-            }
-            WebViewLinks.Target.IGNORE -> true
-        }
-
-    /**
-     * An iframe cannot navigate the shell, so it is not handed to the browser: content the page
-     * generates itself (a preview) loads, a frame from another origin is dropped.
-     */
-    private fun handleSubFrameNavigation(url: String?): Boolean = when {
-        WebViewLinks.isInlineContent(url) -> false
-        WebViewLinks.classify(url, baseUrl) == WebViewLinks.Target.WEB_VIEW -> false
-        else -> true
-    }
-
-    /**
-     * Open a link that does not belong to the server: a file path of the project opens in the
-     * app's own file manager and viewers, a web URL in the browser, a `mailto:` link in the mail
-     * client.
-     */
-    private fun openLink(url: String?) {
-        val value = url?.trim().orEmpty()
-        if (value.isEmpty()) return
-        val file = WebViewLinks.localFile(value)
-        if (file != null) {
-            openLocalPath(file)
-            return
-        }
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(value)))
-        } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "No application can open the link", e)
-            showSnack(getString(R.string.opencode_link_open_failed))
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not open the link", e)
-            showSnack(getString(R.string.opencode_link_open_failed))
-        }
-    }
-
-    /**
      * Directories open in the Files screen, text and images in the native viewers, everything else
      * in the system chooser. A path that no longer exists opens its parent directory, so the user
      * can see where it went instead of a dead snackbar.
@@ -875,9 +709,9 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
      * Draw behind the system bars and pad the root by the actual insets.
      *
      * The activity is edge-to-edge (Android 15 enforces it anyway), so the toolbar, the boot card
-     * and the WebView all live inside one surface. Padding the root by the system bars keeps the
+     * and the chat all live inside one surface. Padding the root by the system bars keeps the
      * toolbar below the status bar and the chat input above the navigation bar, and the IME inset
-     * shrinks the WebView instead of covering its input when the keyboard opens.
+     * shrinks the chat instead of covering its input when the keyboard opens.
      */
     private fun applyEdgeToEdge() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -939,13 +773,12 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     /**
      * Rotation, multi-window and keyboard changes are handled here instead of recreating the
-     * activity, so the retained WebView is never detached and the chat keeps its scroll position.
+     * activity, so the chat keeps its scroll position.
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applySystemBarAppearance()
         applyContentWidths()
-        applyWebTheme()
         updateStatusSubtitle(connectionState, force = true)
         if (::terminalScreen.isInitialized) terminalScreen.onConfigurationChanged()
         if (::githubScreen.isInitialized) githubScreen.onConfigurationChanged()
@@ -1073,14 +906,11 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         viewModel.webReady = false
         viewModel.transportDown = false
         waitingForInstall = false
-        pairAttempts = 0
         loadFailures = 0
         probeFailures = 0
         pendingSessionId = sessionId
         gateway.reloadPassword()
-        gateway.seedHttpAuth()
         bootStepper.clearFailure()
-        webView.visibility = View.GONE
         statusPanel.visibility = View.VISIBLE
         showBootStage(BootStage.SERVER)
         showBootPanel(
@@ -1090,7 +920,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         updateStatusSubtitle(ConnectionState.STARTING)
         handler.removeCallbacks(bootTimeout)
         handler.removeCallbacks(transportWatchdog)
-        handler.removeCallbacks(readinessFallback)
         handler.removeCallbacks(poll)
         try {
             val intent = Intent(this, OpenCodeService::class.java)
@@ -1135,13 +964,11 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         viewModel.webReady = false
         viewModel.transportDown = false
         waitingForInstall = false
-        pairAttempts = 0
         loadFailures = 0
         pendingSessionId = null
         bootStepper.clearFailure()
         if (::chatScreen.isInitialized) chatScreen.hide()
         chatContainer.visibility = View.GONE
-        webView.visibility = View.GONE
         statusPanel.visibility = View.VISIBLE
         showBootStage(BootStage.SERVER)
         showBootPanel(
@@ -1153,7 +980,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         updateStatusSubtitle(ConnectionState.STOPPED)
         handler.removeCallbacks(bootTimeout)
         handler.removeCallbacks(transportWatchdog)
-        handler.removeCallbacks(readinessFallback)
         handler.removeCallbacks(poll)
     }
 
@@ -1205,7 +1031,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         if (pageLoaded) return
         if (::chatScreen.isInitialized) chatScreen.hide()
         chatContainer.visibility = View.GONE
-        webView.visibility = View.INVISIBLE
         statusPanel.visibility = View.VISIBLE
         if (!OpenCodeBootstrap.isRuntimeComplete()) {
             if (OpenCodeBootstrap.isInstallRunning()) {
@@ -1367,7 +1192,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
     }
 
-    /* ------------------------------------------------------------------ web view */
+    /* ------------------------------------------------------------------ lifecycle */
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -1377,8 +1202,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         OpenCodeWatchdog.ensureScheduled(this)
         startServerService()
         // The notification of a running session opens exactly that session. The activity is
-        // `singleTop`, so the WebView that already exists is reused instead of starting a second
-        // one that would talk to the server with a second pairing.
+        // `singleTop`, so the existing native chat is reused instead of starting a second one.
         val requestedSession = consumeSessionIntent(intent)
         if (!pageLoaded) {
             if (requestedSession != null) pendingSessionId = requestedSession
@@ -1391,17 +1215,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     override fun onStart() {
         super.onStart()
-        // JavaScript dialogs of the web app are shown by the activity of the moment.
-        viewModel.ui = this
-        // The boot/transport callbacks run on a background WebView thread and may have happened
-        // while no activity was attached (screen off, rotation). Re-apply their state here.
-        if (viewModel.pageLoaded) {
-            if (viewModel.transportDown) {
-                onWebTransportLost("")
-            } else if (viewModel.webReady) {
-                showWebUi()
-            }
-        }
         if (::chatScreen.isInitialized && pageLoaded) chatScreen.resume()
     }
 
@@ -1411,7 +1224,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         if (::editorScreen.isInitialized) editorScreen.onBackground()
         if (::terminalScreen.isInitialized) terminalScreen.onBackground()
         if (::chatScreen.isInitialized) chatScreen.pause()
-        viewModel.ui = null
         // While the activity is gone the notification keeps the server alive. Supervisor changes
         // are observed through [runtimeStateListener], which stays registered for the lifetime of
         // the activity, so no polling timer is needed here.
@@ -1434,9 +1246,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         } catch (e: Exception) {
             Log.w(TAG, "Could not schedule the moved-port report", e)
         }
-        // The screen was off: the WebView of the ViewModel is the same instance, the system (or a
-        // long stop) can leave its timers paused, which makes the web UI look frozen.
-        viewModel.resumeWebView()
+        // The screen was off for a while: the chat polls the server again when it is resumed.
         if (::chatScreen.isInitialized && pageLoaded) chatScreen.resume()
         // Returning from "Open in another app" may leave a modified file behind.
         if (::editorScreen.isInitialized) editorScreen.onActivityResumed()
@@ -1444,25 +1254,14 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         // The GitHub device login finishes in the browser, so check the token as soon as the
         // activity comes back instead of leaving the code screen waiting for the next poll.
         if (::githubScreen.isInitialized) githubScreen.onActivityResumed()
-        // A server that was replaced while the app was in the background invalidated the cookie
-        // and the pairing token of the page. The supervisor is the authority: compare the page's
-        // generation with the published state instead of a service-owned counter.
+        // A server that was replaced while the app was in the background changed its password.
+        // The supervisor is the authority: compare the connected generation with the published
+        // state instead of a service-owned counter.
         val state = RuntimeStateHolder.state
         if (pageLoaded && state.generation != 0 &&
             state.generation != viewModel.pairedServerGeneration
         ) {
             reconnectToRestartedServer()
-        } else if (pageLoaded) {
-            if (!viewModel.webReady) {
-                // A rotation or a short trip to the background must not leave the launcher stuck
-                // without a deadline while the page is still booting.
-                handler.removeCallbacks(bootTimeout)
-                handler.postDelayed(bootTimeout, BOOT_TIMEOUT_MS)
-            }
-            // The server is fine. Android may have dropped the event streams of the page while it
-            // was in the background without the page noticing, so make the single page app run its
-            // own reconnect path and fetch what it missed.
-            viewModel.nudgeWebApp()
         }
         if (::settingsPanel.isInitialized && settingsPanel.visibility == View.VISIBLE) {
             batteryController.render()
@@ -1478,7 +1277,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
      *
      * Called for the session in the notification and when the app reopens its last conversation.
      * If the runtime is not ready yet the id waits in [pendingSessionId]; the first successful
-     * [showWebUi] hands it to the native chat instead of navigating the (hidden) WebView.
+     * load hands it to the native chat.
      */
     private fun openSession(id: String) {
         val sessionId = id.trim()
@@ -1494,7 +1293,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
         chatContainer.visibility = View.VISIBLE
         statusPanel.visibility = View.GONE
-        webView.visibility = View.GONE
         chatScreen.openSession(sessionId)
         updateStatusSubtitle(ConnectionState.RUNNING)
     }
@@ -1511,8 +1309,8 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     }
 
     /**
-     * Pair the retained WebView with the server that replaced the old one, keeping the session
-     * the user had open. The cookie of the previous server is dropped, a new token is minted.
+     * Reconnect the native chat to the server that replaced the old one, keeping the session the
+     * user had open. The gateway re-reads the password for the new generation.
      */
     private fun reconnectToRestartedServer() {
         if (destroyed) return
@@ -1524,18 +1322,12 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         pageLoaded = false
         viewModel.webReady = false
         viewModel.routeReported = false
-        pairAttempts = 0
         loadFailures = 0
         pendingSessionId = sessionId
-        // The gateway owns the credential and the cookie: rebind the session to the new server,
-        // keeping the chat id but dropping the token/cookie of the previous generation.
+        // The gateway owns the credential: rebind the session to the new server, keeping the chat id.
         gateway.reloadPassword()
         gateway.remember(sessionId)
         gateway.onGenerationChanged(RuntimeStateHolder.state.generation)
-        gateway.clearCookies()
-        gateway.clearHttpAuth()
-        gateway.seedHttpAuth()
-        webView.visibility = View.INVISIBLE
         statusPanel.visibility = View.VISIBLE
         showBootStage(BootStage.UI)
         showBootPanel(
@@ -1545,7 +1337,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         updateStatusSubtitle(ConnectionState.RECONNECTING)
         handler.removeCallbacks(bootTimeout)
         handler.removeCallbacks(transportWatchdog)
-        handler.removeCallbacks(readinessFallback)
         handler.removeCallbacks(poll)
         handler.post(poll)
     }
@@ -1577,123 +1368,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             .show()
     }
 
-    override fun onJsAlert(view: WebView, message: String?, result: JsResult) {
-        showJsDialog(message, result, confirm = false)
-    }
-
-    override fun onJsConfirm(view: WebView, message: String?, result: JsResult) {
-        showJsDialog(message, result, confirm = true)
-    }
-
-    /**
-     * Resolve the URL of a popup (`target="_blank"`, `window.open`) with a throwaway WebView and
-     * open it outside the shell. The chat renders every link with `target="_blank"`, and a second
-     * window does not exist here: without this callback those links would be dropped silently.
-     */
-    override fun onNewWindow(view: WebView, resultMsg: Message) {
-        val transport = resultMsg.obj as? WebView.WebViewTransport ?: return
-        val probe = WebView(view.context)
-        // The popup is never rendered. Release it as soon as its URL is known, and in case it
-        // never navigates at all (a blocked popup, an empty window) after a short grace period.
-        var released = false
-        val release = {
-            if (!released) {
-                released = true
-                probe.destroy()
-            }
-        }
-        probe.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                probeView: WebView,
-                request: WebResourceRequest,
-            ): Boolean {
-                val url = request.url?.toString()
-                handler.post { release() }
-                if (WebViewLinks.classify(url, baseUrl) == WebViewLinks.Target.WEB_VIEW) {
-                    // A popup of the server itself belongs in the shell, not in a second window.
-                    webView.loadUrl(url ?: "$baseUrl/")
-                } else {
-                    openLink(url)
-                }
-                return true
-            }
-        }
-        transport.webView = probe
-        resultMsg.sendToTarget()
-        handler.postDelayed({ release() }, 10_000)
-    }
-
-    /**
-     * Open an absolute file path of the chat in the app's own file manager, as the link guard of
-     * the page requested. Relative paths never arrive here: the web UI resolves those against the
-     * project root itself.
-     */
-    override fun onOpenLocalFile(path: String) {
-        if (path.any { it < ' ' || it == '\u007F' }) return
-        val file = WebViewLinks.localFile(path) ?: return
-        if (!file.isAbsolute) return
-        openLocalPath(file)
-    }
-
-    /**
-     * Open the system file manager for the attach button of the composer. A WebView does not show
-     * a picker by itself: without this callback the `<input type="file">` of the web app is a
-     * no-op on Android.
-     */
-    override fun onShowFileChooser(params: WebChromeClient.FileChooserParams?) {
-        if (isFinishing || isDestroyed) {
-            viewModel.onFileChooserResult(null)
-            return
-        }
-        val intent = try {
-            params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not build the file picker intent", e)
-            viewModel.onFileChooserResult(null)
-            showSnack(getString(R.string.opencode_file_picker_unavailable))
-            return
-        }
-        try {
-            fileChooserLauncher.launch(intent)
-        } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "No file manager is installed", e)
-            viewModel.onFileChooserResult(null)
-            showSnack(getString(R.string.opencode_file_picker_unavailable))
-        }
-    }
-
-    /** Turn the result of [fileChooserLauncher] into the list the WebView expects. */
-    private fun fileChooserUris(data: Intent?): Array<Uri>? {
-        if (data == null) return null
-        // Multiple files arrive as ClipData; a single file may only be in data. The WebView
-        // implementation of FileChooserParams.parseResult ignores ClipData, so parse it here.
-        val clip = data.clipData
-        if (clip != null) {
-            val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
-            if (uris.isNotEmpty()) return uris.toTypedArray()
-        }
-        return data.data?.let { arrayOf(it) }
-    }
-
-    private fun showJsDialog(message: String?, result: JsResult, confirm: Boolean) {
-        if (isFinishing || isDestroyed) {
-            result.cancel()
-            return
-        }
-        val builder = MaterialAlertDialogBuilder(this)
-            .setMessage(message)
-            .setOnCancelListener { result.cancel() }
-            .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
-        if (confirm) {
-            builder.setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
-        }
-        builder.show()
-    }
-
     /**
      * Light or dark icons on the system bars, matching the Material You surfaces.
      *
@@ -1708,183 +1382,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light
         }
-    }
-
-    /**
-     * Paint the WebView and the web UI with the Material You palette of this activity.
-     *
-     * The same stylesheet is registered as a document-start script (first paint) and evaluated on
-     * the retained document (rotation, dark-mode change). The native surface color is set behind
-     * the WebView as well, so the area that is not painted yet matches instead of flashing white.
-     */
-    private fun applyWebTheme() {
-        val theme = OpenCodeWebTheme.resolve(this)
-        webView.setBackgroundColor(theme.surface)
-        viewModel.installWebTheme(theme.script)
-    }
-
-    private fun configureWebView() {
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?,
-            ): Boolean {
-                val url = request?.url?.toString()
-                // An iframe never navigates the shell: inline content of the page keeps working,
-                // a remote frame is not loaded at all (the WebView stays on the loopback origin).
-                return if (request?.isForMainFrame == false) {
-                    handleSubFrameNavigation(url)
-                } else {
-                    handleNavigation(url)
-                }
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean =
-                handleNavigation(url)
-
-            override fun onReceivedHttpAuthRequest(
-                view: WebView?,
-                handler: HttpAuthHandler?,
-                host: String?,
-                realm: String?,
-            ) {
-                // The OpenCode 2.x server protects its API with HTTP Basic auth.
-                handler?.proceed(RuntimeContract.AUTH_USER, serverPassword)
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                // The page rendered, so the counter of failed loads starts again.
-                if (pageLoaded) loadFailures = 0
-                if (url != null && url.startsWith(baseUrl)) {
-                    reportSession(url)
-                    viewModel.installSessionWatcher()
-                    // A page that started loading before the stylesheet was registered would
-                    // keep the stock colors; make sure the live document is themed.
-                    viewModel.applyWebTheme()
-                    if (pageLoaded && !viewModel.webReady && !viewModel.bootGuardInstalled) {
-                        // Older WebViews do not support document-start scripts. Probe the API the
-                        // web app calls and reveal the page only after the server answers it.
-                        handler.removeCallbacks(readinessFallback)
-                        handler.postDelayed(readinessFallback, 1200)
-                    }
-                    // A re-pair after a server restart keeps the chat the user was reading. The
-                    // chat is native, so the id only has to survive until [showWebUi] hands it to
-                    // [ChatScreen.show]: navigating the hidden WebView would load a page nobody
-                    // ever sees.
-                    val pending = pendingSessionId
-                    if (pending != null && OpenCodeWebViewModel.sessionIdOf(url) == null) {
-                        gateway.remember(pending)
-                    }
-                }
-            }
-
-            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                super.doUpdateVisitedHistory(view, url, isReload)
-                if (url != null && url.startsWith(baseUrl)) {
-                    reportSession(url)
-                }
-            }
-
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError?,
-            ) {
-                if (request?.isForMainFrame != true) return
-                // The page itself could not be loaded. The server may have died or the port is
-                // not answerable any more: drop back to the progress screen and let the poll
-                // restart the service and pair again.
-                Log.w(TAG, "The OpenCode web UI could not be loaded: ${error?.errorCode} ${error?.description}")
-                failUi(
-                    getString(R.string.opencode_ui_unavailable),
-                    getString(
-                        R.string.opencode_ui_unavailable_detail,
-                        error?.errorCode ?: 0,
-                        error?.description ?: "",
-                    ),
-                )
-            }
-
-            override fun onRenderProcessGone(
-                view: WebView?,
-                detail: RenderProcessGoneDetail?,
-            ): Boolean {
-                // Android can kill the renderer of a backgrounded WebView under memory pressure.
-                // The old view then shows an empty surface, which looks like a dead session. Build
-                // a new WebView, keep the session the user was reading and pair the page with the
-                // running server again instead of letting the system crash the app.
-                if (view !== webView) return true
-                recoverWebView()
-                return true
-            }
-        }
-
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            // The attach button of the composer reads the files returned by the system picker as
-            // content URIs, so content access has to stay enabled. Local file URLs are not needed:
-            // the UI is served over loopback.
-            allowFileAccess = false
-            allowContentAccess = true
-        }
-        // The Pairing redirect stores the session cookie of the server here.
-        CookieManager.getInstance().setAcceptCookie(true)
-    }
-
-    /**
-     * Build a new WebView after the renderer of the old one was killed.
-     *
-     * The session itself lives in the server, so it is not lost: only the page has to be loaded
-     * again. The id is taken from the last route or from the persisted last session, and the
-     * pairing with the running server is repeated.
-     */
-    private fun recoverWebView() {
-        if (destroyed) return
-        Log.w(TAG, "The WebView renderer was killed, creating a new WebView")
-        val sessionId = (if (::chatScreen.isInitialized) chatScreen.currentSessionId() else null)
-            ?: OpenCodeSettings.lastSessionId(this)
-        if (::chatScreen.isInitialized) chatScreen.hide()
-        chatContainer.visibility = View.GONE
-        webView = viewModel.replaceWebView(this)
-        webContainer.removeAllViews()
-        webContainer.addView(
-            webView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        configureWebView()
-        applyWebTheme()
-        pageLoaded = false
-        viewModel.webReady = false
-        viewModel.transportDown = false
-        waitingForInstall = false
-        pairAttempts = 0
-        loadFailures = 0
-        pendingSessionId = sessionId
-        gateway.reloadPassword()
-        gateway.seedHttpAuth()
-        webView.visibility = View.GONE
-        statusPanel.visibility = View.VISIBLE
-        showBootStage(BootStage.UI)
-        showBootPanel(
-            getString(R.string.opencode_status_starting),
-            getString(R.string.opencode_reconnecting),
-        )
-        updateStatusSubtitle(ConnectionState.RECONNECTING)
-        handler.removeCallbacks(bootTimeout)
-        handler.removeCallbacks(transportWatchdog)
-        handler.removeCallbacks(readinessFallback)
-        handler.removeCallbacks(poll)
-        handler.post(poll)
-    }
-
-    /** Report the route to the notification tracker and remember it across a process death. */
-    private fun reportSession(url: String?) {
-        gateway.remember(OpenCodeWebViewModel.sessionIdOf(url))
     }
 
     // ------------------------------------------------------------------ install state
@@ -1949,7 +1446,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             waitingForInstall = false
             if (::chatScreen.isInitialized) chatScreen.hide()
             chatContainer.visibility = View.GONE
-            webView.visibility = View.GONE
             statusPanel.visibility = View.VISIBLE
             bootStepper.clearFailure()
             showBootStage(BootStage.SERVER)
@@ -1999,17 +1495,14 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         viewModel.webReady = false
         viewModel.transportDown = false
         waitingForInstall = false
-        pairAttempts = 0
         if (::chatScreen.isInitialized) chatScreen.hide()
         chatContainer.visibility = View.GONE
-        webView.visibility = View.GONE
         statusPanel.visibility = View.VISIBLE
         failBootStage(BootStage.UI)
         showBootPanel(title, detail, log = detail)
         updateStatusSubtitle(ConnectionState.OFFLINE)
         handler.removeCallbacks(bootTimeout)
         handler.removeCallbacks(transportWatchdog)
-        handler.removeCallbacks(readinessFallback)
         handler.removeCallbacks(poll)
         loadFailures++
         if (loadFailures > 3) {
@@ -2053,7 +1546,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         viewModel.webReady = false
         handler.removeCallbacks(bootTimeout)
         handler.removeCallbacks(transportWatchdog)
-        handler.removeCallbacks(readinessFallback)
         // Retry is also the way back from an explicit Stop, when the runtime is already installed.
         waitingForInstall = !OpenCodeBootstrap.isRuntimeComplete()
         if (waitingForInstall) {
@@ -2061,7 +1553,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         } else {
             startServerService()
         }
-        pairAttempts = 0
         loadFailures = 0
         probeFailures = 0
         handler.removeCallbacks(poll)
@@ -2078,38 +1569,36 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         chatScreen.reload()
     }
 
-    /** The supervisor is healthy and the gateway has a verified credential: open the native chat. */
-    private fun loadUi(credential: SessionGateway.Credential) {
+    /** The supervisor is healthy and the password is verified: open the native chat. */
+    private fun loadUi(generation: Int, secret: String) {
         if (pageLoaded) return
         pageLoaded = true
-        // The native client talks to the same API directly. These flags still describe "we have a
-        // usable UI", so the retained-state checks in onStart/onResume keep working.
+        // These flags still describe "a usable chat is on screen", so the retained-state checks
+        // in onCreate/onResume keep working after a rotation.
         viewModel.webReady = true
         viewModel.transportDown = false
         viewModel.routeReported = true
-        viewModel.pairedServerGeneration = credential.generation
-        gateway.onGenerationChanged(credential.generation)
+        viewModel.pairedServerGeneration = generation
+        gateway.onGenerationChanged(generation)
         waitingForInstall = false
         statusRetry.visibility = View.GONE
         statusPanel.visibility = View.GONE
         bootStepper.clearFailure()
-        webView.visibility = View.GONE
         chatContainer.visibility = View.VISIBLE
         handler.removeCallbacks(bootTimeout)
-        handler.removeCallbacks(readinessFallback)
         handler.removeCallbacks(poll)
         updateStatusSubtitle(ConnectionState.RUNNING)
         Log.i(TAG, "Opening the native chat client")
         chatScreen.show(
             PORT,
-            gateway.password.ifBlank { credential.secret },
+            secret.ifBlank { gateway.password },
             pendingSessionId,
         )
         pendingSessionId = null
     }
 
     /**
-     * Show one of the native boot/reconnect states over the (hidden) WebView.
+     * Show one of the native boot/reconnect states.
      *
      * [log] is the expandable technical detail behind the "Xem chi tiết" action; normal boot
      * transitions leave it empty so a stale error is not shown next to a healthy start.
@@ -2136,96 +1625,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
     }
 
-    /**
-     * The reveal barrier. The native boot card is the authority and stays on top until every
-     * condition holds at once: the supervisor is HEALTHY, the credential belongs to that exact
-     * generation, the page completed a 200 API call and reported its route. Hiding the panel early
-     * is what used to expose the SolidJS `ClientError: Transport: Failed to fetch` stack.
-     */
-    private fun revealAllowed(): Boolean {
-        val state = RuntimeStateHolder.state
-        return state.phase == RuntimePhase.HEALTHY &&
-            gateway.current().generation == state.generation &&
-            viewModel.pairedServerGeneration == state.generation &&
-            viewModel.webReady && viewModel.routeReported
-    }
-
-    private fun showWebUi() {
-        if (destroyed || !pageLoaded) return
-        handler.removeCallbacks(bootTimeout)
-        handler.removeCallbacks(transportWatchdog)
-        handler.removeCallbacks(readinessFallback)
-        loadFailures = 0
-        bootStepper.clearFailure()
-        statusPanel.visibility = View.GONE
-        webView.visibility = View.GONE
-        chatContainer.visibility = View.VISIBLE
-        chatScreen.show(
-            PORT,
-            gateway.password.ifBlank { OpenCodeBootstrap.getServerPassword(this) },
-            pendingSessionId,
-        )
-        pendingSessionId = null
-        updateStatusSubtitle(ConnectionState.RUNNING)
-    }
-
-    /**
-     * Called by the injected shell once the web app has completed an API call. This is the moment
-     * the SolidJS UI is actually usable, not the `load` event of the page.
-     */
-    override fun onWebBootReady() {
-        if (destroyed || !pageLoaded) return
-        Log.i(TAG, "The web UI completed its first API call")
-        showWebUi()
-    }
-
-    /** The shell reported the chat route, the final reveal barrier. */
-    override fun onWebRouteReported() {
-        if (destroyed || !pageLoaded) return
-        showWebUi()
-    }
-
-    /**
-     * The transport guard exhausted its retries. Keep the native screen on top so the web app's
-     * error boundary does not paint a stack trace, then pair again when the server is back.
-     */
-    override fun onWebTransportLost(detail: String) {
-        if (destroyed || !pageLoaded) return
-        Log.w(TAG, "The web UI lost the server transport: $detail")
-        // Hide the failed page immediately: leaving it visible is what let the error boundary
-        // paint the transport stack over the reconnect screen.
-        webView.visibility = View.INVISIBLE
-        showBootPanel(
-            getString(R.string.opencode_status_starting),
-            getString(R.string.opencode_reconnecting_detail),
-        )
-        showBootStage(BootStage.UI)
-        updateStatusSubtitle(ConnectionState.RECONNECTING)
-        handler.removeCallbacks(transportWatchdog)
-        handler.postDelayed(transportWatchdog, TRANSPORT_RECOVERY_MS)
-    }
-
-    /** A later request succeeded, hide the reconnect screen without reloading the page. */
-    override fun onWebTransportRestored() {
-        if (destroyed || !pageLoaded) return
-        handler.removeCallbacks(transportWatchdog)
-        if (viewModel.webReady) showWebUi()
-    }
-
-    /**
-     * The server rejected the credential of the page. Retrying cannot fix that: the page has to
-     * be paired with the current server again.
-     */
-    override fun onWebAuthFailed() {
-        if (destroyed || !pageLoaded) return
-        Log.i(TAG, "The web UI received a 401/403, pairing again")
-        handler.removeCallbacks(transportWatchdog)
-        handler.postDelayed(transportWatchdog, AUTH_RECOVERY_MS)
-    }
-
-    // Pairing, credential verification and cookie handling live in SessionGateway now. The
-    // Activity only renders the state and loads the URL the gateway hands it.
-
     override fun onDestroy() {
         destroyed = true
         if (::chatScreen.isInitialized) chatScreen.release()
@@ -2240,12 +1639,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         handler.removeCallbacksAndMessages(null)
         OpenCodeBootstrap.removeInstallListener(this)
         RuntimeStateHolder.removeListener(runtimeStateListener)
-        viewModel.ui = null
-        // The WebView is owned by the ViewModel: here it is only detached from the hierarchy of
-        // this activity, and only when it is really attached to it (a configuration change can
-        // hand it to the next instance first). When the activity is finished for good, the
-        // ViewModel destroys it (onCleared).
-        if (webView.parent === webContainer) webContainer.removeView(webView)
         super.onDestroy()
     }
 
@@ -2258,9 +1651,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
-
-    private val baseUrl: String
-        get() = "http://127.0.0.1:$PORT"
 
     companion object {
         private const val TAG = "OpenCodeWebActivity"
@@ -2276,13 +1666,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
          */
         const val EXTRA_SESSION_ID = "session_id"
 
-        /** How long the web app may take to complete its first API call before the boot retries. */
+        /** How long the chat may take to reconnect after a rotation before the boot retries. */
         private const val BOOT_TIMEOUT_MS = 15_000L
-
-        /** Grace period before the page is paired again after the transport guard gave up. */
-        private const val TRANSPORT_RECOVERY_MS = 1500L
-
-        /** A 401/403 cannot recover by itself, re-pair almost immediately. */
-        private const val AUTH_RECOVERY_MS = 250L
     }
 }

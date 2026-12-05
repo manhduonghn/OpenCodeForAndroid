@@ -34,15 +34,8 @@
             android:layout_height="0dp"
             android:layout_weight="1">
 
-            <!-- The WebView is not inflatable: it lives in the ViewModel and is attached to this
-                 container, so a rotation re-attaches the same view instead of building a new one. -->
-            <FrameLayout
-                android:id="@+id/web_container"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent" />
-
-            <!-- Native chat. The WebView stays attached but is never shown; the chat is built from
-                 ordinary Views so a transcript with tool cards does not depend on the local web UI. -->
+            <!-- Native chat, built from ordinary Views, so a transcript with tool cards does not
+                 depend on the local web UI. -->
             <FrameLayout
                 android:id="@+id/chat_container"
                 android:layout_width="match_parent"
