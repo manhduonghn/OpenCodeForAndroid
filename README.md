@@ -329,7 +329,9 @@ request as a form. A one-field question is answered inline: its options are pain
 directly in the transcript card, and tapping one sends the answer. Multiselect and
 custom answers use checkboxes and a "Khác…" field; larger forms open the typed form
 dialog. The contract and the limitations are documented in
-[`docs/QUESTION_ANSWERING.md`](docs/QUESTION_ANSWERING.md), and parity with the
+[`docs/QUESTION_ANSWERING.md`](docs/QUESTION_ANSWERING.md). The composer autocompletes slash
+commands and `@file` mentions from the server's own catalogs; see
+[`docs/COMPOSER_AUTOCOMPLETE.md`](docs/COMPOSER_AUTOCOMPLETE.md). Parity with the
 reference Android client is tracked in
 [`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md).
 

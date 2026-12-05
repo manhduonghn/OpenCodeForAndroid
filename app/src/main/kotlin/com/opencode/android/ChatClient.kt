@@ -2,6 +2,7 @@ package com.opencode.android
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.Base64
@@ -53,6 +54,34 @@ class ChatClient(
         val name: String,
         val description: String,
         val mode: String,
+    )
+
+    /** A slash command from `GET /api/command`. */
+    data class CommandOption(
+        val name: String,
+        val description: String,
+    )
+
+    /** A file suggestion from `GET /api/fs/find`, used by `@` mentions. */
+    data class FileOption(
+        val relativePath: String,
+        val absolutePath: String,
+        val directory: String,
+    ) {
+        val name: String
+            get() = relativePath.trimEnd('/').substringAfterLast('/')
+    }
+
+    /**
+     * A `@file` mention carried by a prompt. [start]/[end] are offsets into the sent text and
+     * must cover the literal `@path` token the server should treat as the mention.
+     */
+    data class MentionFile(
+        val uri: String,
+        val name: String,
+        val description: String,
+        val start: Int,
+        val end: Int,
     )
 
     private val random = SecureRandom()
@@ -167,10 +196,14 @@ class ChatClient(
 
     // ------------------------------------------------------------------ prompts
 
-    fun sendPrompt(sessionID: String, text: String, attachments: List<OutgoingAttachment> = emptyList()) {
-        val body = JSONObject()
-            .put("id", newMessageID())
-        if (attachments.isEmpty()) {
+    fun sendPrompt(
+        sessionID: String,
+        text: String,
+        attachments: List<OutgoingAttachment> = emptyList(),
+        mentions: List<MentionFile> = emptyList(),
+    ) {
+        val body = JSONObject().put("id", newMessageID())
+        if (attachments.isEmpty() && mentions.isEmpty()) {
             body.put("text", text)
         } else {
             val files = JSONArray()
@@ -193,18 +226,72 @@ class ChatClient(
                 if (modelText.isNotEmpty()) modelText.append('\n')
                 modelText.append("Attached file: `").append(attachment.name).append('`')
             }
+            mentions.forEach { mention ->
+                files.put(
+                    JSONObject()
+                        .put("uri", mention.uri)
+                        .put("name", mention.name)
+                        .put("description", mention.description)
+                        .put(
+                            "mention",
+                            JSONObject()
+                                .put("text", text.substring(mention.start, mention.end))
+                                .put("start", mention.start)
+                                .put("end", mention.end),
+                        ),
+                )
+            }
             // `displayText` is what the transcript shows; the reference lines are model-visible
             // only. Desktop clients use the same shape, so the reply renders cleanly elsewhere.
             body.put("text", modelText.toString())
             body.put("files", files)
-            body.put(
-                "metadata",
-                JSONObject()
-                    .put("displayText", text)
-                    .put("attachments", references),
-            )
+            if (attachments.isNotEmpty()) {
+                body.put(
+                    "metadata",
+                    JSONObject()
+                        .put("displayText", text)
+                        .put("attachments", references),
+                )
+            }
         }
         send("POST", "/api/session/${encode(sessionID)}/prompt", body.toString())
+    }
+
+    /**
+     * Runs a slash command (`POST /api/session/{id}/command`). The command gets the text after
+     * its name, so arguments typed in the composer reach the command unchanged.
+     */
+    fun runCommand(
+        sessionID: String,
+        name: String,
+        text: String,
+        attachments: List<OutgoingAttachment> = emptyList(),
+        mentions: List<MentionFile> = emptyList(),
+    ) {
+        val body = JSONObject().put("name", name).put("text", text)
+        val files = JSONArray()
+        attachments.forEach { attachment ->
+            val dataURL = "data:${attachment.mime};base64," +
+                Base64.getEncoder().encodeToString(attachment.data)
+            files.put(JSONObject().put("uri", dataURL).put("name", attachment.name))
+        }
+        mentions.forEach { mention ->
+            files.put(
+                JSONObject()
+                    .put("uri", mention.uri)
+                    .put("name", mention.name)
+                    .put("description", mention.description)
+                    .put(
+                        "mention",
+                        JSONObject()
+                            .put("text", text.substring(mention.start, mention.end))
+                            .put("start", mention.start)
+                            .put("end", mention.end),
+                    ),
+            )
+        }
+        if (files.length() > 0) body.put("files", files)
+        send("POST", "/api/session/${encode(sessionID)}/command", body.toString())
     }
 
     fun interrupt(sessionID: String) {
@@ -273,6 +360,43 @@ class ChatClient(
     }
 
     // ------------------------------------------------------------------ catalog
+
+    /** Slash commands available in [directory] (`GET /api/command`). */
+    fun commands(directory: String): List<CommandOption> {
+        val root = get("/api/command${location(directory)}")
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val result = ArrayList<CommandOption>(data.length())
+        for (index in 0 until data.length()) {
+            val item = data.optJSONObject(index) ?: continue
+            val name = item.optString("name", "")
+            if (name.isEmpty()) continue
+            result += CommandOption(name, item.optString("description", ""))
+        }
+        return result.sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
+
+    /** Files under [directory] matching [query] (`GET /api/fs/find`), for `@` mentions. */
+    fun findFiles(directory: String, query: String, limit: Int = 20): List<FileOption> {
+        val base = if (directory.isBlank()) {
+            "?"
+        } else {
+            "?location%5Bdirectory%5D=${encode(directory)}&"
+        }
+        val path = "/api/fs/find${base}query=${encode(query)}&type=file&limit=$limit"
+        val root = get(path)
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val rootDir = directory.removeSuffix("/")
+        val result = ArrayList<FileOption>(data.length())
+        for (index in 0 until data.length()) {
+            val raw = data.optJSONObject(index)?.optString("path", "")
+                ?: data.optString(index, "")
+            if (raw.isEmpty()) continue
+            val relative = raw.removePrefix("./").removePrefix("/")
+            val absolute = if (raw.startsWith("/")) raw else "$rootDir/$relative"
+            result += FileOption(relative, absolute, directory)
+        }
+        return result
+    }
 
     fun models(directory: String): List<ModelOption> {
         val root = get("/api/model${location(directory)}")
@@ -406,4 +530,24 @@ class ChatClient(
         private const val READ_TIMEOUT_MS = 12_000
         private const val WRITE_TIMEOUT_MS = 30_000
     }
+}
+
+/**
+ * `file://` URI with a percent-encoded absolute path, matching the mention URIs desktop clients
+ * send. The server resolves the path against the session directory.
+ */
+internal fun mentionFileUri(path: String): String {
+    val absolute = if (path.startsWith("/")) path else File(path).absolutePath
+    val out = StringBuilder("file://")
+    val allowed = "-._~!$&'()*+,;=:@/"
+    for (byte in absolute.toByteArray(Charsets.UTF_8)) {
+        val code = byte.toInt() and 0xFF
+        val ch = code.toChar()
+        if (code < 0x80 && (ch.isLetterOrDigit() || ch in allowed)) {
+            out.append(ch)
+        } else {
+            out.append('%').append(String.format(Locale.US, "%02X", code))
+        }
+    }
+    return out.toString()
 }

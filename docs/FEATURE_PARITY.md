@@ -75,8 +75,8 @@ marked `n/a` rather than "missing".
 | File attachments | Done | Picker, size cap, inline `data:` upload |
 | Model picker | Done | Includes variants |
 | Agent picker | Done | |
-| Slash commands / autocomplete | Missing | Reference autocompletes commands, mentions and sessions |
-| `@file` / `@agent` mentions | Missing | |
+| Slash commands / autocomplete | Done | `/` lists `GET /api/command` and sends through `POST /api/session/<id>/command` |
+| `@file` / `@agent` mentions | Partial | `@` finds files (`/api/fs/find`) and sends structured file mentions; `@agent` mentions are not listed yet |
 | Draft persistence per session | Done | Each session keeps its unsent composer text in preferences; the last session is also remembered |
 | Queued prompts while running | Missing | Reference queues undelivered prompts |
 | Voice dictation | Missing | Reference has live dictation |
@@ -135,9 +135,10 @@ marked `n/a` rather than "missing".
 Priorities are ordered by how much they block normal use of the local runtime.
 
 1. **Question/permission answering** — inline options, multiselect/custom answers, validation,
-   conditional fields and subagent questions landed in this change; next are multi-question
-   paging and a composer request dock.
-2. **Composer parity** — queued prompts, slash/`@` autocomplete.
+   conditional fields, subagent questions and the composer request dock landed; next is
+   multi-question paging.
+2. **Composer parity** — slash commands and `@file` mentions landed; next are `@agent`
+   mentions and queued prompts.
 3. **Transcript parity** — render the answered `question` tool result, subagent stack,
    unread state.
 4. **Session drawer** — unread badges, archived page, bulk actions.

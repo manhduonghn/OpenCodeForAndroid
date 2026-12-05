@@ -41,6 +41,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -80,6 +81,7 @@ class ChatScreen(
     private val emptyProgress = ProgressBar(activity)
     private val composer = EditText(activity)
     private val requestDock = LinearLayout(activity)
+    private val suggestionsPanel = LinearLayout(activity)
     private val sendButton = MaterialButton(activity)
     private val stopButton = MaterialButton(activity)
     private val modelButton = MaterialButton(activity)
@@ -131,6 +133,25 @@ class ChatScreen(
     private var familyIds: Set<String> = emptySet()
     /** Session whose unsent composer text is currently in [composer]. */
     private var composerSessionId: String? = null
+
+    /** Slash commands cached for [commandDirectory]; they are directory-sensitive. */
+    private var commandDirectory: String? = null
+    private var commandCatalog: List<ChatClient.CommandOption> = emptyList()
+    private var loadingCommands = false
+    /** `@` file suggestions keyed by directory + query, so typing back over a prefix is instant. */
+    private val fileSuggestionCache = HashMap<String, List<ChatClient.FileOption>>()
+    private var suggestionRequest = 0
+    /** Chosen `@path` tokens that should be sent as structured file mentions. */
+    private val fileMentions = LinkedHashMap<String, ChatClient.FileOption>()
+    private var chosenCommand: String? = null
+
+    private data class Suggestion(
+        val title: String,
+        val subtitle: String?,
+        val replace: String,
+        val file: ChatClient.FileOption? = null,
+        val command: String? = null,
+    )
 
     private var connected = false
     private var everConnected = false
@@ -383,7 +404,13 @@ class ChatScreen(
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
                 updateSendState()
 
-            override fun afterTextChanged(s: android.text.Editable?) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                chosenCommand = chosenCommand?.takeIf { name ->
+                    val text = s?.toString().orEmpty()
+                    text == "/$name" || text.startsWith("/$name ")
+                }
+                updateAutocomplete()
+            }
         })
         updateSendState()
         render()
@@ -484,6 +511,9 @@ class ChatScreen(
         requestDock.orientation = LinearLayout.VERTICAL
         requestDock.visibility = View.GONE
         wrap.addView(requestDock)
+        suggestionsPanel.orientation = LinearLayout.VERTICAL
+        suggestionsPanel.visibility = View.GONE
+        wrap.addView(suggestionsPanel)
         val card = ChatUi.card(activity)
         card.setCardBackgroundColor(ChatUi.surfaceContainerHighest(activity))
         val content = LinearLayout(activity).apply {
@@ -1071,17 +1101,198 @@ class ChatScreen(
     /** Show [id]'s saved draft, or an empty composer when there is none. */
     private fun restoreDraft(id: String?) {
         composerSessionId = id
+        fileMentions.clear()
+        chosenCommand = null
+        hideSuggestions()
         val text = OpenCodeSettings.chatDraft(activity, id)
         composer.setText(text)
         composer.setSelection(text.length)
         updateSendState()
     }
 
+    /** The `/` or `@` token the caret currently sits in, or null when there is none. */
+    private fun activeTrigger(): ComposerTrigger? {
+        val text = composer.text?.toString() ?: return null
+        val startSel = composer.selectionStart
+        val endSel = composer.selectionEnd
+        if (startSel < 0 || startSel != endSel) return null
+        return composerTrigger(text, startSel)
+    }
+
+    private fun hideSuggestions() {
+        suggestionRequest++
+        suggestionsPanel.visibility = View.GONE
+        suggestionsPanel.removeAllViews()
+    }
+
+    /**
+     * Refresh the slash-command / `@file` list for the token at the caret. Commands are fetched
+     * once per directory; files are found by the server as the query grows and cached by query.
+     */
+    private fun updateAutocomplete() {
+        val trigger = activeTrigger()
+        if (trigger == null) {
+            hideSuggestions()
+            return
+        }
+        val active = client ?: run {
+            hideSuggestions()
+            return
+        }
+        val directory = session?.directory ?: OpenCodeSettings.workspaceDir(activity)
+        if (trigger.kind == '/') {
+            if (commandDirectory == directory) {
+                showCommandSuggestions(trigger, commandCatalog)
+            } else if (!loadingCommands) {
+                loadingCommands = true
+                background {
+                    val commands = runCatching { active.commands(directory) }.getOrDefault(emptyList())
+                    post {
+                        loadingCommands = false
+                        commandDirectory = directory
+                        commandCatalog = commands
+                        updateAutocomplete()
+                    }
+                }
+            }
+            return
+        }
+        val key = directory + "\u0000" + trigger.query
+        fileSuggestionCache[key]?.let { files ->
+            showFileSuggestions(trigger, files)
+            return
+        }
+        val request = ++suggestionRequest
+        background {
+            val files = runCatching { active.findFiles(directory, trigger.query, 12) }
+                .getOrDefault(emptyList())
+            post {
+                if (request != suggestionRequest) return@post
+                if (fileSuggestionCache.size > 40) fileSuggestionCache.clear()
+                fileSuggestionCache[key] = files
+                val now = activeTrigger()
+                if (now == trigger) showFileSuggestions(trigger, files) else updateAutocomplete()
+            }
+        }
+    }
+
+    private fun showCommandSuggestions(trigger: ComposerTrigger, commands: List<ChatClient.CommandOption>) {
+        val query = trigger.query.lowercase(Locale.ROOT)
+        val matches = commands
+            .filter { it.name.lowercase(Locale.ROOT).startsWith(query) }
+            .take(6)
+        if (matches.isEmpty()) {
+            hideSuggestions()
+            return
+        }
+        paintSuggestions(
+            matches.map { command ->
+                Suggestion(
+                    title = "/" + command.name,
+                    subtitle = command.description.ifBlank { null },
+                    replace = "/" + command.name + " ",
+                    command = command.name,
+                )
+            },
+        )
+    }
+
+    private fun showFileSuggestions(trigger: ComposerTrigger, files: List<ChatClient.FileOption>) {
+        if (files.isEmpty()) {
+            hideSuggestions()
+            return
+        }
+        paintSuggestions(
+            files.take(6).map { file ->
+                val token = "@" + file.relativePath
+                val folder = file.relativePath.substringBeforeLast('/', "")
+                Suggestion(
+                    title = token,
+                    subtitle = folder.ifBlank { null },
+                    replace = "$token ",
+                    file = file,
+                )
+            },
+        )
+    }
+
+    private fun paintSuggestions(items: List<Suggestion>) {
+        suggestionsPanel.removeAllViews()
+        val card = ChatUi.card(activity)
+        val list = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+        }
+        items.forEach { item ->
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                isClickable = true
+                setOnClickListener { pickSuggestion(item) }
+            }
+            row.addView(
+                ChatUi.text(
+                    activity,
+                    item.title,
+                    14f,
+                    ChatUi.onSurface(activity),
+                    mono = item.file != null,
+                ),
+            )
+            item.subtitle?.takeIf { it.isNotBlank() }?.let { subtitle ->
+                row.addView(ChatUi.text(activity, subtitle, 11f, ChatUi.onSurfaceVariant(activity)))
+            }
+            list.addView(row)
+        }
+        card.addView(list)
+        suggestionsPanel.addView(card)
+        suggestionsPanel.visibility = View.VISIBLE
+    }
+
+    private fun pickSuggestion(item: Suggestion) {
+        val text = composer.text?.toString() ?: return
+        val trigger = activeTrigger() ?: return
+        val updated = text.substring(0, trigger.start) + item.replace + text.substring(trigger.end)
+        composer.setText(updated)
+        composer.setSelection(trigger.start + item.replace.length)
+        item.file?.let { file -> fileMentions["@" + file.relativePath] = file }
+        item.command?.let { chosenCommand = it }
+        hideSuggestions()
+        updateSendState()
+    }
+
+    /** Mention files for the `@path` tokens still present in [text]. */
+    private fun mentionsIn(text: String): List<ChatClient.MentionFile> {
+        if (fileMentions.isEmpty()) return emptyList()
+        val result = ArrayList<ChatClient.MentionFile>()
+        for ((token, file) in fileMentions) {
+            val start = text.indexOf(token)
+            if (start < 0) continue
+            val end = start + token.length
+            if (start > 0 && !text[start - 1].isWhitespace()) continue
+            if (end < text.length && !text[end].isWhitespace()) continue
+            result += ChatClient.MentionFile(
+                uri = mentionFileUri(file.absolutePath),
+                name = file.name,
+                description = file.relativePath,
+                start = start,
+                end = end,
+            )
+        }
+        return result
+    }
+
+    /** The command name and arguments when [text] starts with a known slash command. */
+    private fun commandFor(text: String): Pair<String, String>? =
+        splitSlashCommand(text, chosenCommand, commandCatalog)
+
     private fun send() {
         val text = composer.text?.toString()?.trim().orEmpty()
         val attachments = pendingAttachments.toList()
         if (text.isEmpty() && attachments.isEmpty()) return
         val active = client ?: return
+        val command = commandFor(text)
+        val mentions = if (command != null) mentionsIn(command.second) else mentionsIn(text)
         composer.setText("")
         OpenCodeSettings.setChatDraft(activity, composerSessionId ?: session?.id, "")
         pendingAttachments.clear()
@@ -1120,7 +1331,11 @@ class ChatScreen(
                     render(scroll = true)
                 }
                 try {
-                    active.sendPrompt(created.id, text, outgoing)
+                    if (command != null) {
+                        active.runCommand(created.id, command.first, command.second, outgoing, mentions)
+                    } else {
+                        active.sendPrompt(created.id, text, outgoing, mentions)
+                    }
                     post { scheduleRefresh(350) }
                 } catch (e: Exception) {
                     post { sendFailed(e, text, attachments) }
@@ -1143,7 +1358,11 @@ class ChatScreen(
                 return@background
             }
             try {
-                active.sendPrompt(current.id, text, outgoing)
+                if (command != null) {
+                    active.runCommand(current.id, command.first, command.second, outgoing, mentions)
+                } else {
+                    active.sendPrompt(current.id, text, outgoing, mentions)
+                }
                 post { scheduleRefresh(350) }
             } catch (e: Exception) {
                 post { sendFailed(e, text, attachments) }
