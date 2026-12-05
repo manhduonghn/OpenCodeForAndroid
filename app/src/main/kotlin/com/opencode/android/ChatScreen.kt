@@ -1102,24 +1102,99 @@ class ChatScreen(
                         .show()
                     return@post
                 }
-                val labels = list.map { item ->
-                    buildString {
-                        if (item.id == session?.id) append("● ")
-                        append(item.displayTitle)
-                        val age = OpenCodeApi.relativeAge(item.updated)
-                        if (age.isNotEmpty()) append("  ·  ").append(age)
-                        if (item.running) append("  ·  đang chạy")
-                    }
-                }.toTypedArray()
-                MaterialAlertDialogBuilder(activity)
-                    .setTitle("Cuộc trò chuyện")
-                    .setItems(labels) { _, which -> openSession(list[which].id) }
-                    .setPositiveButton("Cuộc trò chuyện mới") { _, _ -> createNewSession() }
-                    .setNeutralButton("Tải lại") { _, _ -> showSessionsDialog() }
-                    .setNegativeButton("Đóng", null)
-                    .show()
+                showSessionChooser(list)
             }
         }
+    }
+
+    /**
+     * A searchable session list. The full title and the project directory are both matched, so a
+     * long list stays usable without leaving the chat or scrolling through every conversation.
+     */
+    private fun showSessionChooser(list: List<ChatSession>) {
+        val filtered = ArrayList<ChatSession>()
+        val labels = ArrayList<String>()
+        val listAdapter = android.widget.ArrayAdapter(
+            activity,
+            android.R.layout.simple_list_item_1,
+            labels,
+        )
+        fun label(item: ChatSession): String = buildString {
+            if (item.id == session?.id) append("● ")
+            append(item.displayTitle)
+            val age = OpenCodeApi.relativeAge(item.updated)
+            if (age.isNotEmpty()) append("  ·  ").append(age)
+            if (item.running) append("  ·  đang chạy")
+            if (item.directory.isNotBlank()) append("\n").append(item.directory)
+        }
+        fun rebuild(query: String) {
+            val needle = query.trim().lowercase()
+            filtered.clear()
+            labels.clear()
+            list.filter { item ->
+                needle.isEmpty() ||
+                    item.displayTitle.lowercase().contains(needle) ||
+                    item.directory.lowercase().contains(needle)
+            }.forEach { item ->
+                filtered += item
+                labels += label(item)
+            }
+            listAdapter.notifyDataSetChanged()
+        }
+
+        val search = EditText(activity).apply {
+            hint = "Tìm theo tên hoặc thư mục"
+            setSingleLine()
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
+            setCompoundDrawablePadding(dp(8))
+        }
+        val listView = android.widget.ListView(activity).apply {
+            dividerHeight = dp(1)
+            this.adapter = listAdapter
+        }
+        val column = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), 0)
+            addView(
+                search,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                listView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(360),
+                ),
+            )
+        }
+
+        val dialog = MaterialAlertDialogBuilder(activity)
+            .setTitle("Cuộc trò chuyện")
+            .setView(column)
+            .setPositiveButton("Cuộc trò chuyện mới") { _, _ -> createNewSession() }
+            .setNeutralButton("Tải lại") { _, _ -> showSessionsDialog() }
+            .setNegativeButton("Đóng", null)
+            .create()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val picked = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            dialog.dismiss()
+            openSession(picked.id)
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) =
+                Unit
+
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
+                rebuild(s?.toString().orEmpty())
+
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        rebuild("")
+        dialog.show()
     }
 
     private fun createNewSession() {
