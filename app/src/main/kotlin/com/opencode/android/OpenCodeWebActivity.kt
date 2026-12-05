@@ -1157,10 +1157,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     private fun showSetupScreen() {
         if (::filesScreen.isInitialized) filesScreen.hide()
         if (::terminalScreen.isInitialized) terminalScreen.hide()
-        if (::imagePreviewScreen.isInitialized) imagePreviewScreen.hide()
+        if (::imagePreviewScreen.isInitialized) imagePreviewScreen.goBack()
         if (::gitChangesScreen.isInitialized) gitChangesScreen.hide()
         if (::githubScreen.isInitialized) githubScreen.hide()
-        if (::editorScreen.isInitialized) editorScreen.hide()
+        if (::editorScreen.isInitialized) editorScreen.goBack()
         if (settingsPanel.visibility == View.VISIBLE) closeSettings()
         if (pageLoaded) return
         webView.visibility = View.INVISIBLE
@@ -1192,7 +1192,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             showBootStage(BootStage.SERVER)
             showBootPanel(
                 getString(R.string.opencode_status_starting),
-                getString(R.string.opencode_starting_detail),
+                getString(R.string.opencode_preparing_detail),
             )
             updateStatusSubtitle(ConnectionState.STARTING)
             startServerService()
