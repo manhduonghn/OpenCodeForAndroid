@@ -23,6 +23,9 @@ object LoopbackHttp {
     /** Result of a request. [code] is `-1` when no HTTP response was received at all. */
     data class Response(val code: Int, val body: String?) {
         val ok: Boolean get() = code == HttpURLConnection.HTTP_OK
+
+        /** Any 2xx answer; the prompt, form and permission routes answer 200 or 204. */
+        val successful: Boolean get() = code in 200..299
         val bodyOrEmpty: String get() = body.orEmpty()
     }
 
@@ -64,6 +67,41 @@ object LoopbackHttp {
         accept = accept,
         timeoutMs = timeoutMs,
     )
+
+    fun patch(
+        port: Int,
+        path: String,
+        secret: String,
+        body: String? = null,
+        accept: String? = "application/json",
+        timeoutMs: Int = 4000,
+    ): Response = request(
+        port = port,
+        path = path,
+        secret = secret,
+        method = "PATCH",
+        body = body,
+        accept = accept,
+        timeoutMs = timeoutMs,
+    )
+
+    fun delete(
+        port: Int,
+        path: String,
+        secret: String,
+        body: String? = null,
+        accept: String? = "application/json",
+        timeoutMs: Int = 4000,
+    ): Response = request(
+        port = port,
+        path = path,
+        secret = secret,
+        method = "DELETE",
+        body = body,
+        accept = accept,
+        timeoutMs = timeoutMs,
+    )
+
 
     private fun request(
         port: Int,

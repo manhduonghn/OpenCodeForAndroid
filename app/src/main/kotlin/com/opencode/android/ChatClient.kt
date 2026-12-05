@@ -1,0 +1,325 @@
+package com.opencode.android
+
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Blocking client for the native chat. All methods must run off the UI thread.
+ *
+ * Authentication is the same HTTP Basic password the runtime writes for the local server; pairing
+ * tokens and cookies are only needed by a browser and would add a second credential to keep in
+ * sync.
+ */
+class ChatClient(
+    private val port: Int,
+    @Volatile var secret: String,
+) {
+
+    class ChatApiException(message: String, val statusCode: Int = -1) : Exception(message)
+
+    data class ModelOption(
+        val id: String,
+        val modelId: String,
+        val providerId: String,
+        val name: String,
+        val variants: List<String>,
+    ) {
+        val label: String get() = name.ifBlank { modelId }
+    }
+
+    data class AgentOption(
+        val id: String,
+        val name: String,
+        val description: String,
+        val mode: String,
+    )
+
+    private val random = SecureRandom()
+    private val messageCounter = AtomicInteger(0)
+
+    // ------------------------------------------------------------------ sessions
+
+    fun sessions(): List<ChatSession> {
+        val root = get("/api/session?parentID=null&archived=false&order=desc&limit=100")
+        val parsed = ChatParser.parseSessions(root)
+        // `/api/session/active` is the only authority for "a run is in flight"; the list payload
+        // has no idle watermark, so without this every session that ever ran would look busy.
+        val activeIds = runCatching { activeSessionIds() }.getOrDefault(emptySet())
+        return parsed.map { session -> session.copy(active = session.id in activeIds) }
+    }
+
+    fun session(id: String): ChatSession {
+        val root = get("/api/session/${encode(id)}")
+        val data = root.optJSONObject("data")
+            ?: throw ChatApiException("Không đọc được thông tin phiên")
+        return ChatParser.parseSession(data)
+    }
+
+    /** IDs of the sessions with a run in flight. `/api/session/active` is the server's answer. */
+    fun activeSessionIds(): Set<String> {
+        val data = get("/api/session/active").optJSONObject("data") ?: return emptySet()
+        val result = LinkedHashSet<String>()
+        val keys = data.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key.startsWith("ses_")) result += key
+        }
+        return result
+    }
+
+    fun messages(sessionID: String, cursor: String? = null, limit: Int = 60): ChatPage {
+        val path = if (cursor.isNullOrEmpty()) {
+            "/api/session/${encode(sessionID)}/message?order=desc&limit=$limit"
+        } else {
+            "/api/session/${encode(sessionID)}/message?limit=$limit&cursor=${encode(cursor)}"
+        }
+        return ChatParser.parseMessages(get(path))
+    }
+
+    fun createSession(directory: String): ChatSession {
+        val body = JSONObject()
+            .put("location", JSONObject().put("directory", directory))
+            .toString()
+        val root = send("POST", "/api/session", body)
+        val data = root?.optJSONObject("data")
+            ?: throw ChatApiException("Máy chủ không trả về phiên mới")
+        return ChatParser.parseSession(data)
+    }
+
+    fun renameSession(id: String, title: String) {
+        send(
+            "PATCH",
+            "/api/session/${encode(id)}",
+            JSONObject().put("title", title).toString(),
+        )
+    }
+
+    fun archiveSession(id: String) {
+        send(
+            "PATCH",
+            "/api/session/${encode(id)}",
+            JSONObject().put("archived", true).toString(),
+        )
+    }
+
+    fun deleteSession(id: String) {
+        send("DELETE", "/api/session/${encode(id)}", null)
+    }
+
+    fun compactSession(id: String) {
+        send("POST", "/api/session/${encode(id)}/compact", "{}")
+    }
+
+    // ------------------------------------------------------------------ prompts
+
+    fun sendPrompt(sessionID: String, text: String) {
+        val body = JSONObject()
+            .put("id", newMessageID())
+            .put("text", text)
+            .toString()
+        send("POST", "/api/session/${encode(sessionID)}/prompt", body)
+    }
+
+    fun interrupt(sessionID: String) {
+        send("POST", "/api/session/${encode(sessionID)}/interrupt?resume=true", null)
+    }
+
+    fun switchModel(sessionID: String, model: ModelOption, variant: String?) {
+        val modelBody = JSONObject()
+            .put("id", model.modelId)
+            .put("providerID", model.providerId)
+        if (!variant.isNullOrEmpty()) modelBody.put("variant", variant)
+        send(
+            "POST",
+            "/api/session/${encode(sessionID)}/model",
+            JSONObject().put("model", modelBody).toString(),
+        )
+    }
+
+    fun switchAgent(sessionID: String, agentID: String) {
+        send(
+            "POST",
+            "/api/session/${encode(sessionID)}/agent",
+            JSONObject().put("agent", agentID).toString(),
+        )
+    }
+
+    // ------------------------------------------------------------------ pending attention
+
+    fun permissions(directory: String): List<PermissionRequest> =
+        ChatParser.parsePermissions(get("/api/permission/request${location(directory)}"))
+
+    fun forms(directory: String): List<FormRequest> =
+        ChatParser.parseForms(get("/api/form${location(directory)}"))
+
+    fun replyPermission(sessionID: String, requestID: String, decision: String, message: String? = null) {
+        val body = JSONObject().put("decision", decision)
+        if (!message.isNullOrBlank()) body.put("message", message)
+        send(
+            "POST",
+            "/api/session/${encode(sessionID)}/permission/${encode(requestID)}/reply",
+            body.toString(),
+        )
+    }
+
+    fun replyForm(sessionID: String, formID: String, answer: JSONObject, directory: String? = null) {
+        val query = if (sessionID == "global") location(directory.orEmpty()) else ""
+        send(
+            "POST",
+            "/api/session/${encode(sessionID)}/form/${encode(formID)}/reply$query",
+            JSONObject().put("answer", answer).toString(),
+        )
+    }
+
+    fun cancelForm(sessionID: String, formID: String, message: String? = null, directory: String? = null) {
+        val params = ArrayList<String>()
+        if (sessionID == "global" && !directory.isNullOrBlank()) {
+            params += "location%5Bdirectory%5D=${encode(directory)}"
+        }
+        if (!message.isNullOrBlank()) params += "message=${encode(message)}"
+        val suffix = if (params.isEmpty()) "" else "?" + params.joinToString("&")
+        send(
+            "DELETE",
+            "/api/session/${encode(sessionID)}/form/${encode(formID)}$suffix",
+            null,
+        )
+    }
+
+    // ------------------------------------------------------------------ catalog
+
+    fun models(directory: String): List<ModelOption> {
+        val root = get("/api/model${location(directory)}")
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val result = ArrayList<ModelOption>(data.length())
+        for (index in 0 until data.length()) {
+            val item = data.optJSONObject(index) ?: continue
+            val modelID = item.optString("modelID", item.optString("id", ""))
+            val provider = item.optString("providerID", "")
+            if (modelID.isEmpty() || provider.isEmpty()) continue
+            if (item.has("enabled") && !item.optBoolean("enabled", true)) continue
+            val status = item.optString("status", "active")
+            if (status.isNotEmpty() && status != "active") continue
+            val variants = ArrayList<String>()
+            item.optJSONArray("variants")?.let { array ->
+                for (variantIndex in 0 until array.length()) {
+                    val variant = array.optJSONObject(variantIndex) ?: continue
+                    variant.optString("id", "")
+                        .takeIf { it.isNotEmpty() && it != "default" }
+                        ?.let { variants += it }
+                }
+            }
+            result += ModelOption(
+                id = item.optString("id", modelID),
+                modelId = modelID,
+                providerId = provider,
+                name = item.optString("name", modelID),
+                variants = variants,
+            )
+        }
+        return result.sortedBy { it.label.lowercase(Locale.ROOT) }
+    }
+
+    fun agents(directory: String): List<AgentOption> {
+        val root = get("/api/agent${location(directory)}")
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val result = ArrayList<AgentOption>(data.length())
+        for (index in 0 until data.length()) {
+            val item = data.optJSONObject(index) ?: continue
+            if (item.optBoolean("hidden", false)) continue
+            val id = item.optString("id", "")
+            if (id.isEmpty()) continue
+            val mode = item.optString("mode", "")
+            if (mode == "subagent") continue
+            result += AgentOption(
+                id = id,
+                name = item.optString("name", id),
+                description = item.optString("description", ""),
+                mode = mode,
+            )
+        }
+        return result
+    }
+
+    // ------------------------------------------------------------------ transport
+
+    private fun get(path: String): JSONObject {
+        val response = LoopbackHttp.get(port, path, secret, timeoutMs = READ_TIMEOUT_MS)
+        return parse(response, path)
+    }
+
+    private fun send(method: String, path: String, body: String?): JSONObject? {
+        val response = when (method) {
+            "POST" -> LoopbackHttp.post(port, path, secret, body, timeoutMs = WRITE_TIMEOUT_MS)
+            "PATCH" -> LoopbackHttp.patch(port, path, secret, body, timeoutMs = WRITE_TIMEOUT_MS)
+            "DELETE" -> LoopbackHttp.delete(port, path, secret, body, timeoutMs = WRITE_TIMEOUT_MS)
+            else -> throw ChatApiException("Phương thức không hỗ trợ: $method")
+        }
+        if (!response.successful) throw failure(response, path)
+        val text = response.bodyOrEmpty
+        if (text.isBlank()) return null
+        return try {
+            JSONObject(text)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun parse(response: LoopbackHttp.Response, path: String): JSONObject {
+        if (!response.successful) throw failure(response, path)
+        val text = response.bodyOrEmpty
+        return try {
+            JSONObject(text)
+        } catch (e: Exception) {
+            throw ChatApiException("Máy chủ trả về dữ liệu không hợp lệ cho $path")
+        }
+    }
+
+    private fun failure(response: LoopbackHttp.Response, path: String): ChatApiException {
+        val body = response.bodyOrEmpty
+        val message = try {
+            val json = JSONObject(body)
+            val detail = json.optString("message", "")
+            val tag = json.optString("_tag", "")
+            when {
+                detail.isNotEmpty() -> detail
+                tag.isNotEmpty() -> tag
+                else -> body.take(220)
+            }
+        } catch (e: Exception) {
+            body.take(220)
+        }
+        val code = response.code
+        return ChatApiException(
+            if (message.isBlank()) "Máy chủ trả về HTTP $code" else message,
+            code,
+        )
+    }
+
+    private fun location(directory: String): String {
+        if (directory.isBlank()) return ""
+        return "?location%5Bdirectory%5D=${encode(directory)}"
+    }
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    /** The server admits message IDs in its own shape: `msg_`, time, then 14 base62 letters. */
+    private fun newMessageID(): String {
+        val alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        val counter = messageCounter.incrementAndGet() and 0xfff
+        val tick = System.currentTimeMillis() * 0x1000 + counter
+        val timePart = String.format(Locale.US, "%012x", tick and 0xFFFFFFFFFFFFL)
+        val randomPart = buildString {
+            repeat(14) { append(alphabet[random.nextInt(alphabet.length)]) }
+        }
+        return "msg_$timePart$randomPart"
+    }
+
+    companion object {
+        private const val READ_TIMEOUT_MS = 12_000
+        private const val WRITE_TIMEOUT_MS = 30_000
+    }
+}

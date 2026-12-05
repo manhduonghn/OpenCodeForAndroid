@@ -195,6 +195,9 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.12.4")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
+    // The native chat transcript; Material already pulls it in, but the explicit pin keeps the
+    // row API stable across Material releases.
+    implementation("androidx.recyclerview:recyclerview:1.4.0")
     // Material 3 (Material You) for the native screens, including dynamic color on Android 12+.
     implementation("com.google.android.material:material:1.14.0")
     // Document-start script: themes the OpenCode web UI before it paints, not after.

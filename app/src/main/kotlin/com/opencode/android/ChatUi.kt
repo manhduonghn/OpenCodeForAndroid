@@ -1,0 +1,156 @@
+package com.opencode.android
+
+import android.content.Context
+import android.text.Html
+import android.text.Spanned
+import android.text.method.LinkMovementMethod
+import android.util.TypedValue
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.color.MaterialColors
+
+/**
+ * Small view helpers shared by the native chat and its adapter.
+ *
+ * Every colour is read from the Material theme, so the chat follows the Material You palette and
+ * the day/night switch without a second stylesheet. The helpers only build plain Views: the
+ * transcript never needs a WebView, which is the point of the native client.
+ */
+object ChatMarkdown {
+
+    /** Markdown to clickable text. Falls back to the raw text when the renderer is surprised. */
+    fun toSpanned(markdown: String): Spanned = try {
+        Html.fromHtml(MarkdownRenderer.render(markdown), Html.FROM_HTML_MODE_COMPACT)
+    } catch (e: Exception) {
+        Html.fromHtml(android.text.TextUtils.htmlEncode(markdown).replace("\n", "<br>"))
+    }
+}
+
+object ChatUi {
+
+    fun dp(context: Context, value: Int): Int =
+        (value * context.resources.displayMetrics.density + 0.5f).toInt()
+
+    fun color(context: Context, attr: Int, fallback: Int = android.graphics.Color.GRAY): Int =
+        MaterialColors.getColor(context, attr, fallback)
+
+    /** Theme role colour; [attr] is a Material or AppCompat attribute id. */
+    fun onSurface(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorOnSurface)
+
+    fun onSurfaceVariant(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorOnSurfaceVariant)
+
+    fun outline(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorOutline)
+
+    fun primary(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorPrimary)
+
+    fun error(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorError)
+
+    fun surfaceContainerLow(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorSurfaceContainerLow)
+
+    fun surfaceContainerHighest(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorSurfaceContainerHighest)
+
+    fun success(context: Context): Int =
+        ContextCompat.getColor(context, R.color.oc_success)
+
+    fun warning(context: Context): Int =
+        ContextCompat.getColor(context, R.color.oc_warning)
+
+    fun text(
+        context: Context,
+        value: CharSequence,
+        sizeSp: Float = 15f,
+        color: Int = onSurface(context),
+        mono: Boolean = false,
+    ): TextView = TextView(context).apply {
+        text = value
+        setTextColor(color)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        if (mono) {
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+        setLineSpacing(dp(context, 2).toFloat(), 1f)
+    }
+
+    fun label(context: Context, value: CharSequence, color: Int = onSurfaceVariant(context)): TextView =
+        text(context, value, 11f, color).apply {
+            letterSpacing = 0.04f
+        }
+
+    fun card(context: Context): MaterialCardView = MaterialCardView(context).apply {
+        setCardElevation(0f)
+        setRadius(dp(context, 14).toFloat())
+        setCardBackgroundColor(surfaceContainerLow(context))
+        setStrokeWidth(0)
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            topMargin = dp(context, 6)
+            bottomMargin = dp(context, 6)
+        }
+    }
+
+    fun button(
+        context: Context,
+        value: CharSequence,
+        filled: Boolean = false,
+    ): MaterialButton = MaterialButton(
+        context,
+        null,
+        // `materialButtonStyle` is the filled button style declared by the Material theme; there is
+        // no `materialButtonFilledStyle` attr.
+        if (filled) com.google.android.material.R.attr.materialButtonStyle
+        else com.google.android.material.R.attr.materialButtonOutlinedStyle,
+    ).apply {
+        text = value
+        isAllCaps = false
+        minimumWidth = 0
+        setInsetTop(0)
+        setInsetBottom(0)
+        setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6))
+    }
+
+    fun row(context: Context, horizontal: Boolean = true): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+
+    fun spacer(context: Context, heightDp: Int): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(1, dp(context, heightDp))
+    }
+
+    fun weightSpacer(context: Context): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+    }
+
+    fun markdown(context: Context, value: String, sizeSp: Float = 15f): TextView =
+        text(context, ChatMarkdown.toSpanned(value), sizeSp).apply {
+            movementMethod = LinkMovementMethod.getInstance()
+            setLineSpacing(dp(context, 3).toFloat(), 1f)
+        }
+
+    fun code(context: Context, value: String): TextView = text(
+        context,
+        value,
+        12f,
+        onSurfaceVariant(context),
+        mono = true,
+    ).apply {
+        setTextIsSelectable(true)
+        setBackgroundColor(surfaceContainerHighest(context))
+        setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8))
+    }
+}

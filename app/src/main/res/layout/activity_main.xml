@@ -41,6 +41,13 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
 
+            <!-- Native chat. The WebView stays attached but is never shown; the chat is built from
+                 ordinary Views so a transcript with tool cards does not depend on the local web UI. -->
+            <FrameLayout
+                android:id="@+id/chat_container"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
             <!-- Native boot / reconnect panel. It is a system-boot card, not a splash screen:
                  the three steps stay visible from the first frame to the first API call. -->
             <androidx.core.widget.NestedScrollView

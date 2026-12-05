@@ -1,0 +1,1405 @@
+package com.opencode.android
+
+import android.app.Activity
+import android.content.DialogInterface
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.net.Uri
+import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.widget.AppCompatImageButton
+import androidx.core.content.ContextCompat
+import androidx.core.widget.ImageViewCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Executors
+
+/**
+ * Native OpenCode chat.
+ *
+ * This is the replacement for the loopback WebView: a session drawer, a live transcript, rich
+ * tool cards, pending permissions/forms and a composer, all built from ordinary Android Views.
+ * The server still runs unchanged on 127.0.0.1; only the client is native.
+ *
+ * All HTTP work happens on [executor]; the SSE subscription calls back from its own thread and is
+ * bounced to the main thread. A transcript replay is deliberately coarse: an event schedules one
+ * debounced read of the current session, so a missed delta frame never corrupts the screen.
+ */
+class ChatScreen(
+    private val activity: Activity,
+    private val container: ViewGroup,
+    private val listener: Listener,
+) {
+
+    interface Listener {
+        fun onSessionChanged(id: String, directory: String)
+        fun onOpenPath(path: String)
+        fun onShowSnack(message: String)
+    }
+
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val executor = Executors.newSingleThreadExecutor()
+
+    private val root = LinearLayout(activity)
+    private val titleView = TextView(activity)
+    private val subtitleView = TextView(activity)
+    private val statusBanner = TextView(activity)
+    private val transcript = RecyclerView(activity)
+    private val emptyView = LinearLayout(activity)
+    private val emptyTitle = TextView(activity)
+    private val emptyHint = TextView(activity)
+    private val emptyProgress = ProgressBar(activity)
+    private val composer = EditText(activity)
+    private val sendButton = MaterialButton(activity)
+    private val stopButton = MaterialButton(activity)
+    private val modelButton = MaterialButton(activity)
+    private val agentButton = MaterialButton(activity)
+    private val adapter = ChatAdapter(activity, object : ChatAdapter.Listener {
+        override fun onPermission(request: PermissionRequest, decision: String) =
+            replyPermission(request, decision)
+
+        override fun onForm(request: FormRequest) = showForm(request)
+
+        override fun onDismissForm(request: FormRequest) = dismissForm(request)
+
+        override fun onLoadEarlier() = loadEarlier()
+
+        override fun onOpenPath(path: String) = openPath(path)
+    })
+
+    private var client: ChatClient? = null
+    private var port = 0
+    private var secret = ""
+    private var stream: ChatEventStream? = null
+    private var released = false
+    private var paused = false
+
+    private var session: ChatSession? = null
+    private var sessions: List<ChatSession> = emptyList()
+    private var latestRows: List<ChatRow> = emptyList()
+    private var olderRows: List<ChatRow> = emptyList()
+    private var olderCursor: String? = null
+    private var pendingPermissions: List<PermissionRequest> = emptyList()
+    private var pendingForms: List<FormRequest> = emptyList()
+
+    private var connected = false
+    private var everConnected = false
+    private var loading = false
+    private var refreshing = false
+    private var loadingEarlier = false
+    private var optimisticRunning = false
+    private var sentAt = 0L
+    private var requestToken = 0
+    private var stickToBottom = true
+
+    private var refreshPending = false
+    private val refreshRunnable = Runnable {
+        refreshPending = false
+        refreshInternal()
+    }
+    private val sessionListRunnable = Runnable {
+        // An event for another session only needs the drawer's cached list to stay warm; it must
+        // never switch the transcript away from the session the user is reading.
+        val active = client ?: return@Runnable
+        background {
+            val list = runCatching { active.sessions() }.getOrDefault(emptyList())
+            post { sessions = list }
+        }
+    }
+
+    init {
+        buildUi()
+        container.addView(
+            root,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        root.visibility = View.GONE
+    }
+
+    // ------------------------------------------------------------------ public API
+
+    /** Attach to a server and open [targetSession], the last session, or a fresh transcript. */
+    fun show(serverPort: Int, serverSecret: String, targetSession: String? = null) {
+        if (released) return
+        root.visibility = View.VISIBLE
+        val validSecret = serverSecret.ifBlank { secret }
+        if (client == null || port != serverPort || secret != validSecret) {
+            // A replaced server has a new port/password: the old subscription would keep talking
+            // to the previous process, so drop it before the new client subscribes.
+            stopStream()
+            port = serverPort
+            secret = validSecret
+            client = ChatClient(serverPort, validSecret)
+        }
+        // The stream may have been stopped by hide()/pause(): show() is the moment the chat is
+        // back on screen, so make sure the live events are subscribed again.
+        startStream()
+        if (targetSession != null && targetSession != session?.id) {
+            openSession(targetSession)
+        } else if (session == null) {
+            loading = true
+            render()
+            loadSessions(targetSession)
+        } else {
+            scheduleRefresh(0)
+        }
+    }
+
+    fun hide() {
+        root.visibility = View.GONE
+        stopStream()
+    }
+
+    fun pause() {
+        paused = true
+        stopStream()
+    }
+
+    fun resume() {
+        paused = false
+        if (root.visibility == View.VISIBLE) {
+            startStream()
+            if (session == null) loadSessions(null) else scheduleRefresh(0)
+        }
+    }
+
+    fun reload() {
+        val current = session?.id
+        if (current == null) loadSessions(null) else loadSessions(current)
+    }
+
+    fun openSession(id: String) {
+        val clean = id.trim()
+        if (!clean.startsWith("ses_")) return
+        val active = client ?: return
+        // A notification tap can open a session while the chat is hidden behind another screen;
+        // make sure the transcript is the visible layer and its live events are subscribed.
+        root.visibility = View.VISIBLE
+        startStream()
+        if (clean == session?.id && latestRows.isNotEmpty()) {
+            scheduleRefresh(0)
+            return
+        }
+        requestToken++
+        val token = requestToken
+        loading = true
+        render()
+        background {
+            val info = active.session(clean)
+            val page = active.messages(clean)
+            val permissions = runCatching { active.permissions(info.directory) }.getOrDefault(emptyList())
+            val forms = runCatching { active.forms(info.directory) }.getOrDefault(emptyList())
+            val runningNow = runCatching { clean in active.activeSessionIds() }
+                .getOrDefault(info.running)
+            post {
+                if (released || token != requestToken) return@post
+                session = info.copy(active = runningNow)
+                latestRows = page.rows
+                olderRows = emptyList()
+                olderCursor = page.nextCursor
+                pendingPermissions = permissions.filter { it.sessionID == clean }
+                pendingForms = forms.filter { it.sessionID == clean || it.sessionID == "global" }
+                loading = false
+                connected = true
+                everConnected = true
+                optimisticRunning = runningNow
+                listener.onSessionChanged(info.id, info.directory)
+                render(scroll = true)
+                // A slow poll is the fallback when the SSE stream misses frames: keep the
+                // transcript moving until the run settles.
+                if (runningNow) scheduleRefresh(1_500)
+            }
+        }
+    }
+
+    fun currentSessionId(): String? = session?.id
+
+    fun release() {
+        if (released) return
+        released = true
+        handler.removeCallbacksAndMessages(null)
+        stopStream()
+        executor.shutdownNow()
+        if (root.parent === container) container.removeView(root)
+    }
+
+    // ------------------------------------------------------------------ UI construction
+
+    private fun buildUi() {
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(
+            MaterialColors.getColor(
+                activity,
+                com.google.android.material.R.attr.colorSurface,
+                ContextCompat.getColor(activity, R.color.oc_surface),
+            ),
+        )
+        root.addView(buildHeader())
+        root.addView(buildControls())
+        statusBanner.visibility = View.GONE
+        statusBanner.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+        statusBanner.setTextColor(ContextCompat.getColor(activity, R.color.oc_warning))
+        statusBanner.setBackgroundColor(ContextCompat.getColor(activity, R.color.oc_warning_container))
+        statusBanner.setPadding(dp(16), dp(6), dp(16), dp(6))
+        root.addView(statusBanner)
+
+        val transcriptFrame = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
+        }
+        transcript.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        transcript.layoutManager = LinearLayoutManager(activity).apply { stackFromEnd = false }
+        transcript.adapter = adapter
+        transcript.setPadding(dp(10), dp(8), dp(10), dp(12))
+        transcript.clipToPadding = false
+        transcript.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        transcript.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                val manager = recyclerView.layoutManager as? LinearLayoutManager ?: return
+                if (adapter.itemCount == 0) return
+                stickToBottom = manager.findLastVisibleItemPosition() >= adapter.itemCount - 2
+            }
+        })
+        transcriptFrame.addView(
+            transcript,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        buildEmptyView()
+        transcriptFrame.addView(
+            emptyView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ),
+        )
+        root.addView(transcriptFrame)
+        root.addView(buildComposer())
+
+        composer.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
+                updateSendState()
+
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        updateSendState()
+        render()
+    }
+
+    private fun buildHeader(): View {
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
+        header.addView(
+            iconButton(R.drawable.ic_session, "Danh sách phiên") { showSessionsDialog() },
+        )
+        val titleBlock = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+        titleView.setTextColor(ChatUi.onSurface(activity))
+        titleView.typeface = Typeface.DEFAULT_BOLD
+        titleView.maxLines = 1
+        titleView.ellipsize = TextUtils.TruncateAt.END
+        subtitleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
+        subtitleView.setTextColor(ChatUi.onSurfaceVariant(activity))
+        subtitleView.maxLines = 1
+        subtitleView.ellipsize = TextUtils.TruncateAt.END
+        titleBlock.addView(titleView)
+        titleBlock.addView(subtitleView)
+        header.addView(titleBlock)
+        header.addView(
+            iconButton(R.drawable.ic_note_add, "Cuộc trò chuyện mới") { createNewSession() },
+        )
+        header.addView(
+            iconButton(R.drawable.ic_more_vert, "Tuỳ chọn phiên") { showSessionMenu(it) },
+        )
+        return header
+    }
+
+    private fun buildControls(): View {
+        val scroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(12), 0, dp(12), dp(2))
+        }
+        val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        modelButton.apply {
+            text = "Model"
+            isAllCaps = false
+            minimumWidth = 0
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            setInsetTop(0)
+            setInsetBottom(0)
+            setOnClickListener { showModelDialog() }
+        }
+        agentButton.apply {
+            text = "Agent"
+            isAllCaps = false
+            minimumWidth = 0
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            setInsetTop(0)
+            setInsetBottom(0)
+            setOnClickListener { showAgentDialog() }
+        }
+        row.addView(modelButton)
+        row.addView(agentButton)
+        scroll.addView(row)
+        return scroll
+    }
+
+    private fun buildEmptyView() {
+        emptyView.orientation = LinearLayout.VERTICAL
+        emptyView.gravity = Gravity.CENTER
+        emptyView.setPadding(dp(32), dp(24), dp(32), dp(24))
+        emptyTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
+        emptyTitle.setTextColor(ChatUi.onSurface(activity))
+        emptyTitle.gravity = Gravity.CENTER
+        emptyTitle.text = "OpenCode"
+        emptyHint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+        emptyHint.setTextColor(ChatUi.onSurfaceVariant(activity))
+        emptyHint.gravity = Gravity.CENTER
+        emptyHint.setPadding(0, dp(6), 0, 0)
+        emptyProgress.indeterminateDrawable?.setTint(ChatUi.primary(activity))
+        emptyProgress.visibility = View.GONE
+        emptyView.addView(emptyTitle)
+        emptyView.addView(emptyHint)
+        emptyView.addView(
+            emptyProgress,
+            LinearLayout.LayoutParams(dp(28), dp(28)).apply { topMargin = dp(12) },
+        )
+    }
+
+    private fun buildComposer(): View {
+        val wrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(2), dp(10), dp(10))
+        }
+        val card = ChatUi.card(activity)
+        card.setCardBackgroundColor(ChatUi.surfaceContainerHighest(activity))
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        composer.apply {
+            hint = "Nhắn OpenCode…"
+            setTextColor(ChatUi.onSurface(activity))
+            setHintTextColor(ChatUi.outline(activity))
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+            background = ContextCompat.getDrawable(activity, R.drawable.bg_input)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            minLines = 1
+            maxLines = 6
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            overScrollMode = View.OVER_SCROLL_NEVER
+            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) scrollToBottom() }
+        }
+        content.addView(composer)
+        val actions = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        stopButton.apply {
+            text = "Dừng"
+            isAllCaps = false
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            setOnClickListener { stopRunning() }
+        }
+        sendButton.apply {
+            text = "Gửi"
+            isAllCaps = false
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            setOnClickListener { send() }
+        }
+        actions.addView(stopButton)
+        actions.addView(View(activity).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        actions.addView(sendButton)
+        content.addView(actions)
+        card.addView(content)
+        wrap.addView(card)
+        return wrap
+    }
+
+    private fun iconButton(icon: Int, description: String, onClick: (View) -> Unit): View =
+        AppCompatImageButton(activity).apply {
+            setImageResource(icon)
+            background = ContextCompat.getDrawable(activity, R.drawable.bg_icon_button)
+            ImageViewCompat.setImageTintList(
+                this,
+                ColorStateList.valueOf(ChatUi.onSurfaceVariant(activity)),
+            )
+            contentDescription = description
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { view -> onClick(view) }
+        }
+
+    // ------------------------------------------------------------------ rendering
+
+    private fun render(scroll: Boolean = false) {
+        val active = session
+        titleView.text = active?.displayTitle ?: "OpenCode"
+        subtitleView.text = if (active == null) {
+            "Chưa có cuộc trò chuyện"
+        } else {
+            val folder = File(active.directory).name.ifEmpty { active.directory }
+            listOf(
+                folder.takeIf { it.isNotBlank() },
+                active.modelLabel.takeIf { it.isNotBlank() },
+                active.agent.takeIf { it.isNotBlank() },
+            ).filterNotNull().joinToString(" · ")
+        }
+        modelButton.text = "Model: " + (active?.modelLabel?.takeIf { it.isNotBlank() } ?: "mặc định")
+        agentButton.text = "Agent: " + (active?.agent?.takeIf { it.isNotBlank() } ?: "mặc định")
+        modelButton.isEnabled = active != null
+        agentButton.isEnabled = active != null
+
+        val running = isRunning()
+        stopButton.visibility = if (running) View.VISIBLE else View.GONE
+        updateSendState()
+
+        val rows = composeRows()
+        adapter.submit(rows)
+
+        val showEmpty = rows.isEmpty()
+        emptyView.visibility = if (showEmpty) View.VISIBLE else View.GONE
+        emptyProgress.visibility = if (loading) View.VISIBLE else View.GONE
+        if (loading) {
+            emptyTitle.text = "Đang tải"
+            emptyHint.text = "Đang đọc cuộc trò chuyện từ máy chủ…"
+        } else if (active == null) {
+            emptyTitle.text = "OpenCode"
+            emptyHint.text = "Nhập tin nhắn bên dưới để bắt đầu một cuộc trò chuyện mới."
+        } else {
+            emptyTitle.text = active.displayTitle
+            emptyHint.text = "Chưa có tin nhắn. Hãy hỏi OpenCode về dự án này."
+        }
+
+        updateBanner()
+        if (scroll) scrollToBottom() else if (stickToBottom && rows.isNotEmpty()) scrollToBottom()
+    }
+
+    private fun composeRows(): List<ChatRow> {
+        val rows = ArrayList<ChatRow>(olderRows.size + latestRows.size + 4)
+        if (olderCursor != null) rows += ChatRow.Earlier("earlier")
+        rows += olderRows
+        rows += latestRows
+        val id = session?.id
+        if (id != null) {
+            pendingForms.filter { it.sessionID == id || it.sessionID == "global" }.forEach { form ->
+                rows += ChatRow.Form("form:${form.id}", form)
+            }
+            pendingPermissions.filter { it.sessionID == id }.forEach { permission ->
+                rows += ChatRow.Permission("permission:${permission.id}", permission)
+            }
+        }
+        if (isRunning() && !hasLiveRow()) {
+            rows += ChatRow.Note("running", "Đang xử lý…")
+        }
+        return rows
+    }
+
+    private fun hasLiveRow(): Boolean = latestRows.any { row ->
+        (row is ChatRow.Assistant && row.inProgress) ||
+            (row is ChatRow.Tool && row.call.running)
+    }
+
+    /**
+     * A run is in flight. `/api/session/active` is the authority (copied into [ChatSession.active]
+     * on every refresh); [optimisticRunning] covers the moment between tapping send and the first
+     * poll. A stale "running" tool row from an interrupted run must not keep the stop button up.
+     */
+    private fun isRunning(): Boolean = optimisticRunning || session?.active == true
+
+    private fun updateBanner() {
+        val pending = pendingForms.size + pendingPermissions.size
+        val message = when {
+            !connected && everConnected -> "Mất kết nối tới máy chủ, đang thử lại…"
+            pending > 0 -> "$pending yêu cầu đang chờ bạn phản hồi"
+            loading -> "Đang tải cuộc trò chuyện…"
+            else -> ""
+        }
+        statusBanner.text = message
+        statusBanner.visibility = if (message.isEmpty()) View.GONE else View.VISIBLE
+        statusBanner.setTextColor(
+            if (!connected && everConnected) ChatUi.error(activity)
+            else ContextCompat.getColor(activity, R.color.oc_warning),
+        )
+    }
+
+    private fun updateSendState() {
+        val hasText = composer.text?.toString()?.isNotBlank() == true
+        sendButton.isEnabled = hasText
+    }
+
+    private fun scrollToBottom() {
+        if (adapter.itemCount == 0) return
+        transcript.post {
+            if (released) return@post
+            transcript.scrollToPosition(adapter.itemCount - 1)
+        }
+        stickToBottom = true
+    }
+
+    // ------------------------------------------------------------------ network
+
+    private fun background(block: () -> Unit) {
+        if (released) return
+        executor.execute {
+            try {
+                block()
+            } catch (e: Exception) {
+                post { reportFailure(e) }
+            }
+        }
+    }
+
+    private fun post(block: () -> Unit) {
+        handler.post {
+            if (!released) block()
+        }
+    }
+
+    private fun reportFailure(error: Throwable) {
+        connected = false
+        loading = false
+        refreshing = false
+        loadingEarlier = false
+        optimisticRunning = false
+        render()
+        if (error is ChatClient.ChatApiException && error.statusCode == 404) {
+            listener.onShowSnack("Phiên này không còn tồn tại trên máy chủ.")
+        } else {
+            listener.onShowSnack(error.message ?: "Không kết nối được máy chủ OpenCode.")
+        }
+    }
+
+    private fun scheduleRefresh(delayMs: Long) {
+        if (released) return
+        if (delayMs <= 0L) {
+            // An explicit refresh (show, open, resume) must not wait behind a debounce window.
+            handler.removeCallbacks(refreshRunnable)
+            refreshPending = true
+            handler.post(refreshRunnable)
+            return
+        }
+        // Do not let a stream of events keep postponing the read: the first event wins and the
+        // transcript refreshes on that cadence even while deltas keep arriving.
+        if (refreshPending) return
+        refreshPending = true
+        handler.postDelayed(refreshRunnable, delayMs)
+    }
+
+    private fun refreshInternal() {
+        if (released) return
+        val active = client ?: return
+        val id = session?.id ?: run { loadSessions(null); return }
+        if (refreshing) {
+            scheduleRefresh(400)
+            return
+        }
+        val token = requestToken
+        refreshing = true
+        background {
+            val info = active.session(id)
+            val page = active.messages(id)
+            val permissions = runCatching { active.permissions(info.directory) }
+                .getOrDefault(emptyList())
+            val forms = runCatching { active.forms(info.directory) }.getOrDefault(emptyList())
+            val runningNow = runCatching { id in active.activeSessionIds() }
+                .getOrDefault(info.running)
+            post {
+                refreshing = false
+                // A refresh that started for the previous transcript must not write its rows
+                // over the session the user opened while it was in flight.
+                if (released || token != requestToken || session?.id != id) return@post
+                session = info.copy(active = runningNow)
+                latestRows = page.rows
+                if (olderRows.isEmpty()) olderCursor = page.nextCursor
+                pendingPermissions = permissions.filter { it.sessionID == id }
+                pendingForms = forms.filter { it.sessionID == id || it.sessionID == "global" }
+                connected = true
+                everConnected = true
+                val recentlySent = sentAt != 0L &&
+                    System.currentTimeMillis() - sentAt <= 2_000L
+                if (runningNow) {
+                    optimisticRunning = true
+                } else if (!recentlySent) {
+                    optimisticRunning = false
+                }
+                loading = false
+                render(scroll = stickToBottom)
+                // Keep polling while the run is live, and once more while a just-sent prompt has
+                // not shown up in `/api/session/active` yet. Without the second read the optimistic
+                // "running" state could stick when the SSE stream is unavailable.
+                if (runningNow) {
+                    scheduleRefresh(1_500)
+                } else if (recentlySent && optimisticRunning) {
+                    scheduleRefresh(700)
+                }
+            }
+        }
+    }
+
+    private fun loadSessions(target: String?) {
+        val active = client ?: return
+        background {
+            val list = active.sessions()
+            post {
+                if (released) return@post
+                sessions = list
+                val chosen = target
+                    ?: OpenCodeSettings.lastSessionId(activity)?.takeIf { id ->
+                        list.any { it.id == id }
+                    }
+                    ?: list.firstOrNull()?.id
+                if (chosen != null) {
+                    openSession(chosen)
+                } else {
+                    session = null
+                    latestRows = emptyList()
+                    olderRows = emptyList()
+                    olderCursor = null
+                    pendingPermissions = emptyList()
+                    pendingForms = emptyList()
+                    loading = false
+                    connected = true
+                    everConnected = true
+                    render()
+                }
+            }
+        }
+    }
+
+    private fun startStream() {
+        if (paused || released) return
+        val activePort = port
+        if (activePort <= 0 || secret.isBlank()) return
+        if (stream != null) return
+        val next = ChatEventStream(
+            activePort,
+            secret,
+            object : ChatEventStream.Listener {
+                override fun onEvent(type: String, data: JSONObject?) {
+                    post {
+                        if (paused) return@post
+                        connected = true
+                        everConnected = true
+                        val eventSession = data?.optString("sessionID", "")
+                            .orEmpty()
+                            .takeIf { it.isNotEmpty() }
+                        when {
+                            type == "server.connected" -> scheduleRefresh(150)
+                            eventSession != null && eventSession != session?.id ->
+                                handler.removeCallbacks(sessionListRunnable).also {
+                                    handler.postDelayed(sessionListRunnable, 1_500)
+                                }
+                            else -> scheduleRefresh(220)
+                        }
+                    }
+                }
+
+                override fun onConnection(connectedNow: Boolean, detail: String?) {
+                    post {
+                        if (paused) return@post
+                        if (connectedNow) {
+                            connected = true
+                            everConnected = true
+                            updateBanner()
+                        } else {
+                            connected = false
+                            updateBanner()
+                        }
+                    }
+                }
+            },
+        )
+        stream = next
+        next.start()
+    }
+
+    private fun stopStream() {
+        stream?.stop()
+        stream = null
+    }
+
+    // ------------------------------------------------------------------ composer
+
+    private fun send() {
+        val text = composer.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return
+        val active = client ?: return
+        composer.setText("")
+        updateSendState()
+        optimisticRunning = true
+        sentAt = System.currentTimeMillis()
+        val id = session?.id
+        if (id == null) {
+            val directory = OpenCodeSettings.workspaceDir(activity)
+            background {
+                val created = active.createSession(directory)
+                post {
+                    session = created
+                    latestRows = listOf(
+                        ChatRow.User(
+                            key = "local-${System.nanoTime()}",
+                            text = text,
+                            attachments = emptyList(),
+                            agent = created.agent,
+                            model = created.modelLabel,
+                            time = System.currentTimeMillis(),
+                        ),
+                    )
+                    olderRows = emptyList()
+                    olderCursor = null
+                    listener.onSessionChanged(created.id, created.directory)
+                    render(scroll = true)
+                    background {
+                        active.sendPrompt(created.id, text)
+                        post { scheduleRefresh(350) }
+                    }
+                }
+            }
+            return
+        }
+        latestRows = latestRows + ChatRow.User(
+            key = "local-${System.nanoTime()}",
+            text = text,
+            attachments = emptyList(),
+            agent = session?.agent.orEmpty(),
+            model = session?.modelLabel.orEmpty(),
+            time = System.currentTimeMillis(),
+        )
+        render(scroll = true)
+        background {
+            active.sendPrompt(id, text)
+            post { scheduleRefresh(350) }
+        }
+    }
+
+    private fun stopRunning() {
+        val active = client ?: return
+        val id = session?.id ?: return
+        optimisticRunning = false
+        background {
+            active.interrupt(id)
+            post {
+                listener.onShowSnack("Đã dừng lượt chạy.")
+                scheduleRefresh(300)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ sessions
+
+    private fun showSessionsDialog() {
+        val active = client ?: return
+        background {
+            val list = runCatching { active.sessions() }.getOrDefault(emptyList())
+            post {
+                if (released) return@post
+                sessions = list
+                if (list.isEmpty()) {
+                    MaterialAlertDialogBuilder(activity)
+                        .setTitle("Cuộc trò chuyện")
+                        .setMessage("Chưa có cuộc trò chuyện nào. Tạo một cuộc mới để bắt đầu.")
+                        .setPositiveButton("Cuộc trò chuyện mới") { _, _ -> createNewSession() }
+                        .setNegativeButton("Đóng", null)
+                        .show()
+                    return@post
+                }
+                val labels = list.map { item ->
+                    buildString {
+                        if (item.id == session?.id) append("● ")
+                        append(item.displayTitle)
+                        val age = OpenCodeApi.relativeAge(item.updated)
+                        if (age.isNotEmpty()) append("  ·  ").append(age)
+                        if (item.running) append("  ·  đang chạy")
+                    }
+                }.toTypedArray()
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle("Cuộc trò chuyện")
+                    .setItems(labels) { _, which -> openSession(list[which].id) }
+                    .setPositiveButton("Cuộc trò chuyện mới") { _, _ -> createNewSession() }
+                    .setNeutralButton("Tải lại") { _, _ -> showSessionsDialog() }
+                    .setNegativeButton("Đóng", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun createNewSession() {
+        val active = client ?: return
+        val directory = session?.directory?.takeIf { it.isNotBlank() }
+            ?: OpenCodeSettings.workspaceDir(activity)
+        background {
+            val created = active.createSession(directory)
+            post {
+                session = created
+                latestRows = emptyList()
+                olderRows = emptyList()
+                olderCursor = null
+                pendingPermissions = emptyList()
+                pendingForms = emptyList()
+                listener.onSessionChanged(created.id, created.directory)
+                render(scroll = true)
+                listener.onShowSnack("Đã tạo cuộc trò chuyện mới.")
+                composer.requestFocus()
+            }
+        }
+    }
+
+    private fun showSessionMenu(anchor: View) {
+        if (session == null) {
+            listener.onShowSnack("Chưa có cuộc trò chuyện nào được chọn.")
+            return
+        }
+        val popup = PopupMenu(activity, anchor)
+        popup.menu.add(0, 1, 0, "Đổi tên")
+        popup.menu.add(0, 2, 1, "Nén ngữ cảnh")
+        popup.menu.add(0, 3, 2, "Lưu trữ")
+        popup.menu.add(0, 4, 3, "Xoá")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> renameCurrentSession()
+                2 -> compactCurrentSession()
+                3 -> archiveCurrentSession()
+                4 -> deleteCurrentSession()
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun renameCurrentSession() {
+        val active = client ?: return
+        val current = session ?: return
+        val input = EditText(activity).apply {
+            setText(current.displayTitle)
+            setSelection(text.length)
+            setSingleLine()
+        }
+        val frame = FrameLayout(activity).apply {
+            setPadding(dp(20), dp(4), dp(20), 0)
+            addView(input)
+        }
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Đổi tên cuộc trò chuyện")
+            .setView(frame)
+            .setPositiveButton("Lưu") { _, _ ->
+                val title = input.text?.toString()?.trim().orEmpty()
+                if (title.isEmpty()) return@setPositiveButton
+                background {
+                    active.renameSession(current.id, title)
+                    post {
+                        if (session?.id == current.id) {
+                            session = session?.copy(title = title)
+                            render()
+                        }
+                        listener.onShowSnack("Đã đổi tên cuộc trò chuyện.")
+                    }
+                }
+            }
+            .setNegativeButton("Huỷ", null)
+            .show()
+    }
+
+    private fun compactCurrentSession() {
+        val active = client ?: return
+        val current = session ?: return
+        background {
+            active.compactSession(current.id)
+            post {
+                listener.onShowSnack("Đang nén ngữ cảnh…")
+                scheduleRefresh(500)
+            }
+        }
+    }
+
+    private fun archiveCurrentSession() {
+        val active = client ?: return
+        val current = session ?: return
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Lưu trữ cuộc trò chuyện")
+            .setMessage("Cuộc trò chuyện sẽ được ẩn khỏi danh sách nhưng không bị xoá.")
+            .setPositiveButton("Lưu trữ") { _, _ ->
+                background {
+                    active.archiveSession(current.id)
+                    post {
+                        session = null
+                        latestRows = emptyList()
+                        olderRows = emptyList()
+                        olderCursor = null
+                        loadSessions(null)
+                    }
+                }
+            }
+            .setNegativeButton("Huỷ", null)
+            .show()
+    }
+
+    private fun deleteCurrentSession() {
+        val active = client ?: return
+        val current = session ?: return
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Xoá cuộc trò chuyện")
+            .setMessage("Cuộc trò chuyện sẽ bị xoá khỏi máy chủ. Không thể hoàn tác.")
+            .setPositiveButton("Xoá") { _, _ ->
+                background {
+                    active.deleteSession(current.id)
+                    post {
+                        session = null
+                        latestRows = emptyList()
+                        olderRows = emptyList()
+                        olderCursor = null
+                        loadSessions(null)
+                        listener.onShowSnack("Đã xoá cuộc trò chuyện.")
+                    }
+                }
+            }
+            .setNegativeButton("Huỷ", null)
+            .show()
+    }
+
+    // ------------------------------------------------------------------ model / agent
+
+    private fun showModelDialog() {
+        val active = client ?: return
+        val current = session ?: run {
+            listener.onShowSnack("Hãy tạo hoặc chọn một cuộc trò chuyện trước.")
+            return
+        }
+        background {
+            val models = runCatching { active.models(current.directory) }.getOrDefault(emptyList())
+            post {
+                if (released) return@post
+                if (models.isEmpty()) {
+                    listener.onShowSnack("Máy chủ chưa cung cấp model nào.")
+                    return@post
+                }
+                val labels = models.map { "${it.label}  ·  ${it.providerId}" }.toTypedArray()
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle("Chọn model")
+                    .setItems(labels) { _, which -> chooseVariant(models[which]) }
+                    .setNegativeButton("Đóng", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun chooseVariant(model: ChatClient.ModelOption) {
+        val current = session ?: return
+        if (model.variants.isEmpty()) {
+            applyModel(model, null)
+            return
+        }
+        val labels = ArrayList<String>()
+        labels += "Mặc định"
+        labels += model.variants
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Biến thể của ${model.label}")
+            .setItems(labels.toTypedArray()) { _, which ->
+                applyModel(model, if (which == 0) null else model.variants[which - 1])
+            }
+            .setNegativeButton("Huỷ", null)
+            .show()
+    }
+
+    private fun applyModel(model: ChatClient.ModelOption, variant: String?) {
+        val active = client ?: return
+        val current = session ?: return
+        background {
+            active.switchModel(current.id, model, variant)
+            post {
+                if (session?.id == current.id) {
+                    session = session?.copy(
+                        modelId = model.modelId,
+                        providerId = model.providerId,
+                        variant = variant,
+                    )
+                    render()
+                }
+                listener.onShowSnack("Đã chuyển sang ${model.label}.")
+                scheduleRefresh(300)
+            }
+        }
+    }
+
+    private fun showAgentDialog() {
+        val active = client ?: return
+        val current = session ?: run {
+            listener.onShowSnack("Hãy tạo hoặc chọn một cuộc trò chuyện trước.")
+            return
+        }
+        background {
+            val agents = runCatching { active.agents(current.directory) }.getOrDefault(emptyList())
+            post {
+                if (released) return@post
+                if (agents.isEmpty()) {
+                    listener.onShowSnack("Máy chủ chưa cung cấp agent nào.")
+                    return@post
+                }
+                val labels = agents.map { agent ->
+                    if (agent.description.isBlank()) agent.name
+                    else "${agent.name}  ·  ${agent.description}"
+                }.toTypedArray()
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle("Chọn agent")
+                    .setItems(labels) { _, which -> applyAgent(agents[which]) }
+                    .setNegativeButton("Đóng", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun applyAgent(agent: ChatClient.AgentOption) {
+        val active = client ?: return
+        val current = session ?: return
+        background {
+            active.switchAgent(current.id, agent.id)
+            post {
+                if (session?.id == current.id) {
+                    session = session?.copy(agent = agent.id)
+                    render()
+                }
+                listener.onShowSnack("Đã chuyển sang agent ${agent.name}.")
+                scheduleRefresh(300)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ attention
+
+    private fun replyPermission(request: PermissionRequest, decision: String) {
+        val active = client ?: return
+        background {
+            active.replyPermission(request.sessionID, request.id, decision)
+            post {
+                pendingPermissions = pendingPermissions.filterNot { it.id == request.id }
+                render()
+                scheduleRefresh(250)
+            }
+        }
+    }
+
+    private fun showForm(request: FormRequest) {
+        val scroll = ScrollView(activity)
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(4))
+        }
+        scroll.addView(box)
+        val inputs = ArrayList<FieldInput>()
+
+        request.fields.forEach { field ->
+            val caption = TextView(activity).apply {
+                text = (field.title ?: field.key) + if (field.required) " *" else ""
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(ChatUi.onSurface(activity))
+                setPadding(0, dp(10), 0, dp(2))
+            }
+            box.addView(caption)
+            if (!field.description.isNullOrBlank()) {
+                box.addView(
+                    TextView(activity).apply {
+                        text = field.description
+                        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
+                        setTextColor(ChatUi.onSurfaceVariant(activity))
+                        setPadding(0, 0, 0, dp(2))
+                    },
+                )
+            }
+            when (field.type) {
+                "boolean", "external" -> {
+                    val external = field.type == "external"
+                    if (external && !field.url.isNullOrBlank()) {
+                        box.addView(
+                            ChatUi.button(activity, "Mở liên kết xác nhận").apply {
+                                setOnClickListener { openExternal(field.url) }
+                            },
+                        )
+                    }
+                    val check = CheckBox(activity).apply {
+                        isChecked = field.defaultBoolean == true
+                        text = if (external) {
+                            "Tôi đã hoàn thành bước này"
+                        } else {
+                            field.title ?: field.key
+                        }
+                    }
+                    box.addView(check)
+                    if (external) {
+                        // The server only accepts `true` for an external step: an unchecked box is
+                        // an unanswered form, never a "no".
+                        inputs += FieldInput(field.key, true) {
+                            if (check.isChecked) true else null
+                        }
+                    } else {
+                        inputs += FieldInput(field.key, field.required) { check.isChecked }
+                    }
+                }
+                "multiselect" -> {
+                    val checks = ArrayList<Pair<String, CheckBox>>()
+                    field.options.forEach { option ->
+                        val check = CheckBox(activity).apply { text = option.label }
+                        box.addView(check)
+                        checks += option.value to check
+                    }
+                    val custom = if (field.custom) {
+                        EditText(activity).apply {
+                            hint = "Khác…"
+                            setSingleLine()
+                        }.also { box.addView(it) }
+                    } else {
+                        null
+                    }
+                    inputs += FieldInput(field.key, field.required) {
+                        val array = JSONArray()
+                        checks.forEach { (value, check) ->
+                            if (check.isChecked) array.put(value)
+                        }
+                        custom?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                            array.put(it)
+                        }
+                        array
+                    }
+                }
+                "number", "integer" -> {
+                    val edit = EditText(activity).apply {
+                        hint = field.description ?: field.key
+                        inputType = if (field.type == "integer") {
+                            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+                        } else {
+                            InputType.TYPE_CLASS_NUMBER or
+                                InputType.TYPE_NUMBER_FLAG_DECIMAL or
+                                InputType.TYPE_NUMBER_FLAG_SIGNED
+                        }
+                        setText(
+                            field.defaultNumber?.let {
+                                if (field.type == "integer") it.toLong().toString() else it.toString()
+                            }.orEmpty(),
+                        )
+                    }
+                    box.addView(edit)
+                    inputs += FieldInput(field.key, field.required) {
+                        val raw = edit.text?.toString()?.trim().orEmpty()
+                        if (raw.isEmpty()) {
+                            null
+                        } else if (field.type == "integer") {
+                            raw.toLongOrNull()
+                        } else {
+                            raw.toDoubleOrNull()
+                        }
+                    }
+                }
+                else -> {
+                    if (field.options.isNotEmpty()) {
+                        val group = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
+                        val radios = ArrayList<RadioButton>()
+                        field.options.forEach { option ->
+                            val radio = RadioButton(activity).apply {
+                                id = View.generateViewId()
+                                text = option.label
+                                tag = option.value
+                                isChecked = field.defaultText != null && field.defaultText == option.value
+                            }
+                            radios += radio
+                            group.addView(radio)
+                        }
+                        box.addView(group)
+                        val custom = if (field.custom) {
+                            EditText(activity).apply { hint = "Khác…" }.also { box.addView(it) }
+                        } else {
+                            null
+                        }
+                        inputs += FieldInput(field.key, field.required) {
+                            custom?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: (radios.firstOrNull { it.isChecked }?.tag as? String)
+                        }
+                    } else {
+                        val edit = EditText(activity).apply {
+                            hint = field.description ?: field.key
+                            setText(field.defaultText.orEmpty())
+                            if (field.format == "multiline") {
+                                inputType = InputType.TYPE_CLASS_TEXT or
+                                    InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                                minLines = 2
+                            } else {
+                                setSingleLine()
+                            }
+                        }
+                        box.addView(edit)
+                        inputs += FieldInput(field.key, field.required) {
+                            edit.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (request.fields.isEmpty()) {
+            box.addView(
+                TextView(activity).apply {
+                    text = "Máy chủ không gửi trường nào cho biểu mẫu này."
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setTextColor(ChatUi.onSurfaceVariant(activity))
+                },
+            )
+        }
+
+        val dialog = MaterialAlertDialogBuilder(activity)
+            .setTitle(request.title)
+            .setView(scroll)
+            .setPositiveButton("Gửi", null)
+            .setNegativeButton("Huỷ", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val answer = JSONObject()
+                for (input in inputs) {
+                    val value = try {
+                        input.getter()
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (isBlankAnswer(value)) {
+                        if (input.required) {
+                            listener.onShowSnack("Hãy trả lời: ${input.key}")
+                            return@setOnClickListener
+                        }
+                        continue
+                    }
+                    answer.put(input.key, value)
+                }
+                dialog.dismiss()
+                submitForm(request, answer)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun isBlankAnswer(value: Any?): Boolean = when (value) {
+        null -> true
+        is String -> value.isBlank()
+        is JSONArray -> value.length() == 0
+        else -> false
+    }
+
+    private fun submitForm(request: FormRequest, answer: JSONObject) {
+        val active = client ?: return
+        val directory = session?.directory ?: OpenCodeSettings.workspaceDir(activity)
+        background {
+            active.replyForm(request.sessionID, request.id, answer, directory)
+            post {
+                pendingForms = pendingForms.filterNot { it.id == request.id }
+                render()
+                scheduleRefresh(250)
+            }
+        }
+    }
+
+    private fun dismissForm(request: FormRequest) {
+        val active = client ?: return
+        val directory = session?.directory ?: OpenCodeSettings.workspaceDir(activity)
+        background {
+            active.cancelForm(request.sessionID, request.id, directory = directory)
+            post {
+                pendingForms = pendingForms.filterNot { it.id == request.id }
+                render()
+                scheduleRefresh(250)
+            }
+        }
+    }
+
+    private fun loadEarlier() {
+        val active = client ?: return
+        val id = session?.id ?: return
+        val cursor = olderCursor ?: return
+        if (loadingEarlier) return
+        loadingEarlier = true
+        background {
+            val page = active.messages(id, cursor)
+            post {
+                loadingEarlier = false
+                if (session?.id != id) return@post
+                val added = page.rows
+                if (added.isNotEmpty()) {
+                    olderRows = added + olderRows
+                }
+                olderCursor = if (added.isEmpty()) null else page.nextCursor
+                render()
+                if (added.isNotEmpty()) {
+                    // render() re-submits the list; keep the row the user was looking at in place
+                    // instead of jumping to the bottom of the freshly added history.
+                    transcript.post { if (!released) transcript.scrollToPosition(added.size) }
+                }
+            }
+        }
+    }
+
+    private fun openExternal(url: String?) {
+        if (url.isNullOrBlank()) return
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            listener.onShowSnack("Không mở được liên kết: $url")
+        }
+    }
+
+    private fun openPath(path: String) {
+        val value = path.trim()
+        if (value.isEmpty()) return
+        val file = File(value)
+        val resolved = if (file.isAbsolute) {
+            file
+        } else {
+            File(session?.directory ?: OpenCodeSettings.workspaceDir(activity), value)
+        }
+        listener.onOpenPath(resolved.absolutePath)
+    }
+
+    private fun dp(value: Int): Int = ChatUi.dp(activity, value)
+
+    private data class FieldInput(
+        val key: String,
+        val required: Boolean,
+        val getter: () -> Any?,
+    )
+}
