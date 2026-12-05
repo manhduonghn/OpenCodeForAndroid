@@ -80,7 +80,7 @@ marked `n/a` rather than "missing".
 | Draft persistence per session | Done | Each session keeps its unsent composer text in preferences; the last session is also remembered |
 | Queued prompts while running | Done | Send during a run asks steer vs queue; the inbox dock promotes, demotes or cancels waiting prompts; see [QUEUED_PROMPTS.md](QUEUED_PROMPTS.md) |
 | Voice dictation | Missing | Reference has live dictation |
-| Request dock in the composer | Partial | The first pending form docks above the composer, with one-tap options for a single-choice question; permissions still render only in the transcript |
+| Request dock in the composer | Done | The first pending form or permission docks above the composer: one-tap options for a single-choice question, reject/once/always for a permission, plus waiting prompts |
 
 ### Questions, permissions and forms
 
@@ -93,7 +93,7 @@ marked `n/a` rather than "missing".
 | Complex multi-field forms | Done | Modal form dialog with typed inputs |
 | Conditional fields (`when`) | Done | Dialog hides a field until its guard matches the answers so far; hidden fields are not submitted |
 | Field validation | Done | Required/blank, pattern, min/max length, min/max number, multiselect counts, email and URI formats; date/date-time formats are not checked |
-| Multiple question pages | Missing | Reference pages through a form's questions |
+| Multiple question pages | Done | A multi-field form dialog shows one field per page with a page counter, "Tiếp" / "Quay lại" and "Gửi" on the last page; conditional fields are skipped |
 | Questions from subagent sessions | Done | Pending lists include the open session's descendants (`descendantSessionIds`) |
 | Form reply retry / settle detection | Done | A failed reply re-reads `/api/form`; if the request is gone the answer landed, otherwise the form stays with a snackbar |
 

@@ -790,11 +790,46 @@ class ChatScreen(
             }
         }
         val queued = pendingInputs.filter { !it.isCompaction }.take(3)
-        if (form == null && queued.isEmpty()) {
+        val permission = pendingPermissions.firstOrNull()
+        if (form == null && permission == null && queued.isEmpty()) {
             requestDock.visibility = View.GONE
             return
         }
         requestDock.visibility = View.VISIBLE
+        if (permission != null) {
+            val card = ChatUi.card(activity)
+            val content = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+            content.addView(
+                ChatUi.label(activity, "Quyền đang chờ", ChatUi.warning(activity)),
+            )
+            content.addView(
+                ChatUi.text(activity, permission.summary, 14f, ChatUi.onSurface(activity)).apply {
+                    setPadding(0, dp(2), 0, dp(4))
+                },
+            )
+            val actions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            listOf(
+                "reject" to "Từ chối",
+                "once" to "Một lần",
+                "always" to "Luôn cho phép",
+            ).forEach { (decision, label) ->
+                actions.addView(
+                    ChatUi.button(activity, label, filled = decision == "once").apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginEnd = dp(8) }
+                        setOnClickListener { replyPermission(permission, decision) }
+                    },
+                )
+            }
+            content.addView(actions)
+            card.addView(content)
+            requestDock.addView(card)
+        }
         if (form != null) {
             val card = ChatUi.card(activity)
             val content = LinearLayout(activity).apply {
@@ -2304,6 +2339,9 @@ class ChatScreen(
         val inputs = ArrayList<FieldInput>()
         val fieldViews = ArrayList<FieldView>()
         var updatingVisibility = false
+        /** The current page is the index into the currently visible fields. */
+        var page = 0
+        var renderPage: () -> Unit = {}
 
         // Fields can carry `when` guards. Conditions are evaluated in declaration order against
         // the answers typed so far, so a hidden field also drops out of the submitted answer.
@@ -2315,10 +2353,6 @@ class ChatScreen(
                 for (view in fieldViews) {
                     val visible = view.field.conditions.all { it.matches(answers[it.key]) }
                     view.visible = visible
-                    for (index in view.start until view.end) {
-                        box.getChildAt(index)?.visibility =
-                            if (visible) View.VISIBLE else View.GONE
-                    }
                     if (visible) {
                         val value = runCatching { view.getter() }.getOrNull()
                         if (value != null && !isBlankAnswer(value)) {
@@ -2326,6 +2360,7 @@ class ChatScreen(
                         }
                     }
                 }
+                renderPage()
             } finally {
                 updatingVisibility = false
             }
@@ -2480,9 +2515,6 @@ class ChatScreen(
             fieldViews += FieldView(field, start, box.childCount, getter)
         }
 
-        watchFormInputs(box) { refreshVisibility() }
-        refreshVisibility()
-
         if (request.fields.isEmpty()) {
             box.addView(
                 TextView(activity).apply {
@@ -2493,14 +2525,75 @@ class ChatScreen(
             )
         }
 
+        // Only the first field starts visible; page rendering owns the rest from here.
+        for (view in fieldViews.drop(1)) {
+            for (index in view.start until view.end) {
+                box.getChildAt(index)?.visibility = View.GONE
+            }
+        }
+
         val dialog = MaterialAlertDialogBuilder(activity)
             .setTitle(request.title)
             .setView(scroll)
             .setPositiveButton("Gửi", null)
+            .setNeutralButton("Quay lại", null)
             .setNegativeButton("Huỷ", null)
             .create()
+
+        fun visiblePages(): List<Int> = fieldViews.indices.filter { fieldViews[it].visible }
+
+        renderPage = render@ {
+            val pages = visiblePages()
+            val positive = runCatching { dialog.getButton(DialogInterface.BUTTON_POSITIVE) }
+                .getOrNull()
+            val neutral = runCatching { dialog.getButton(DialogInterface.BUTTON_NEUTRAL) }
+                .getOrNull()
+            if (pages.isEmpty()) {
+                page = 0
+                for (view in fieldViews) {
+                    for (index in view.start until view.end) {
+                        box.getChildAt(index)?.visibility = View.GONE
+                    }
+                }
+                positive?.text = "Gửi"
+                neutral?.visibility = View.GONE
+                return@render
+            }
+            if (page > pages.lastIndex) page = pages.lastIndex
+            if (page < 0) page = 0
+            val shown = pages[page]
+            fieldViews.forEachIndexed { index, view ->
+                val visible = index == shown
+                for (child in view.start until view.end) {
+                    box.getChildAt(child)?.visibility =
+                        if (visible) View.VISIBLE else View.GONE
+                }
+            }
+            dialog.setTitle(
+                if (pages.size > 1) {
+                    "${request.title}  (${page + 1}/${pages.size})"
+                } else {
+                    request.title
+                },
+            )
+            positive?.text = if (page < pages.lastIndex) "Tiếp" else "Gửi"
+            neutral?.visibility = if (page > 0) View.VISIBLE else View.GONE
+        }
+
         dialog.setOnShowListener {
+            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+                if (page > 0) {
+                    page--
+                    refreshVisibility()
+                }
+            }
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val pages = visiblePages()
+                if (pages.isNotEmpty() && page < pages.lastIndex) {
+                    page++
+                    refreshVisibility()
+                    return@setOnClickListener
+                }
                 val answer = JSONObject()
                 for (input in inputs) {
                     val fieldView = fieldViews.firstOrNull { it.field.key == input.key }
@@ -2512,6 +2605,10 @@ class ChatScreen(
                     }
                     if (isBlankAnswer(value)) {
                         if (input.required) {
+                            page = pages.indexOfFirst {
+                                fieldViews[it].field.key == input.key
+                            }.takeIf { it >= 0 } ?: page
+                            refreshVisibility()
                             listener.onShowSnack("Hãy trả lời: ${input.key}")
                             return@setOnClickListener
                         }
@@ -2529,7 +2626,9 @@ class ChatScreen(
                 dialog.dismiss()
                 submitForm(request, answer)
             }
+            refreshVisibility()
         }
+        watchFormInputs(box) { refreshVisibility() }
         dialog.show()
     }
 

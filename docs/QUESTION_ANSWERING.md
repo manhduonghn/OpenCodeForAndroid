@@ -78,10 +78,13 @@ the same state correct when a frame is missed.
 
 ## UI flow
 
-A pending form is painted twice: as a card in the transcript (with the full answer UI) and as a
-compact dock above the composer. The dock shows the first pending question and, for a one-field
-single-choice question, up to three option buttons that submit on tap; **Xem tất cả** (or
-**Trả lời** for a larger form) scrolls the transcript to the card.
+A pending form or permission is painted twice: as a card in the transcript (with the full answer
+UI) and as a compact dock above the composer. The dock shows the first pending form or
+permission. For a one-field single-choice question it paints up to three option buttons that
+submit on tap; for a permission it offers **Từ chối**, **Một lần** and **Luôn cho phép**.
+**Xem tất cả** (or **Trả lời** for a larger form, or the action buttons for a permission) posts
+the decision directly. Waiting prompts from the inbox are listed after the request card; see
+[QUEUED_PROMPTS.md](QUEUED_PROMPTS.md).
 
 `ChatAdapter.bindForm()` chooses between two presentations.
 
@@ -105,9 +108,12 @@ Everything else opens the existing modal dialog:
 - single choice as radio buttons;
 - multiselect as checkboxes;
 - custom text and multiline text;
+- **one field per page** with a page counter, **Tiếp**, **Quay lại** and **Gửi** on the last
+  page; a single-field form shows the same field with no paging controls;
 - conditional fields: a field with `when` guards stays hidden until the answers it depends on
-  match, and hidden fields are left out of the posted answer;
-- required-field checking before send.
+  match, and hidden fields are left out of the posted answer; a page whose field becomes hidden
+  is skipped;
+- required-field checking before send; the failing field's page is selected first.
 
 Both presentations call `submitForm()`, which posts the reply and removes the request from the
 local pending list optimistically. A later refresh reconciles the true server state. If the post
@@ -166,4 +172,3 @@ shows "Đã bỏ qua", and a running one shows "Đang chờ trả lời…".
 ## Known limitations
 
 - A subagent's question is surfaced, but its own transcript is not opened in place.
-- Multi-question forms are answered on one page rather than paged like the reference client.
