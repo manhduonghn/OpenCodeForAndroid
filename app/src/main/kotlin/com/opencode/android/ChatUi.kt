@@ -214,7 +214,7 @@ object ChatUi {
         var removed = 0
         patch.lineSequence().forEach { line ->
             when {
-                line.startsWith("+++"), line.startsWith("---") -> Unit
+                line.startsWith("+++") || line.startsWith("---") -> Unit
                 line.startsWith("+") -> added++
                 line.startsWith("-") -> removed++
             }
