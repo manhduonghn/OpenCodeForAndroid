@@ -1,9 +1,11 @@
 package com.opencode.android
 
 import android.app.Activity
+import android.Manifest
 import android.content.ClipData
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.net.Uri
@@ -100,6 +102,24 @@ class ChatScreen(
             ActivityResultContracts.GetMultipleContents(),
         ) { uris -> addAttachments(uris) }
     }
+    private val micButton = AppCompatImageButton(activity)
+    private var dictation: DictationSession? = null
+    private var dictating = false
+    private var dictationToken = 0
+    private val micPermissionLauncher =
+        (activity as? androidx.activity.ComponentActivity)?.let { component ->
+            component.activityResultRegistry.register(
+                "opencode-chat-mic",
+                component,
+                ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                if (granted) {
+                    startDictation()
+                } else {
+                    listener.onShowSnack("Cần quyền micro để nhập bằng giọng nói.")
+                }
+            }
+        }
     private val adapter = ChatAdapter(activity, object : ChatAdapter.Listener {
         override fun onPermission(request: PermissionRequest, decision: String) =
             replyPermission(request, decision)
@@ -240,12 +260,14 @@ class ChatScreen(
 
     fun hide() {
         root.visibility = View.GONE
+        cancelDictation()
         updateScreenAwake(false)
         stopStream()
     }
 
     fun pause() {
         paused = true
+        cancelDictation()
         updateScreenAwake(false)
         stopStream()
     }
@@ -276,6 +298,7 @@ class ChatScreen(
             return
         }
         saveDraft()
+        cancelDictation()
         requestToken++
         val token = requestToken
         familyIds = setOf(clean)
@@ -320,11 +343,13 @@ class ChatScreen(
     fun release() {
         if (released) return
         saveDraft()
+        cancelDictation()
         released = true
         updateScreenAwake(false)
         handler.removeCallbacksAndMessages(null)
         stopStream()
         attachmentLauncher?.unregister()
+        micPermissionLauncher?.unregister()
         executor.shutdownNow()
         if (root.parent === container) container.removeView(root)
     }
@@ -587,6 +612,11 @@ class ChatScreen(
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
             setOnClickListener { if (isRunning()) chooseDelivery() else send() }
         }
+        micButton.apply {
+            styleIconButton(this, R.drawable.ic_mic, "Nhập bằng giọng nói")
+            setOnClickListener { toggleDictation() }
+        }
+        actions.addView(micButton)
         actions.addView(
             iconButton(R.drawable.ic_file, "Đính kèm tệp") {
                 val launcher = attachmentLauncher
@@ -608,17 +638,21 @@ class ChatScreen(
 
     private fun iconButton(icon: Int, description: String, onClick: (View) -> Unit): View =
         AppCompatImageButton(activity).apply {
-            setImageResource(icon)
-            background = ContextCompat.getDrawable(activity, R.drawable.bg_icon_button)
-            ImageViewCompat.setImageTintList(
-                this,
-                ColorStateList.valueOf(ChatUi.onSurfaceVariant(activity)),
-            )
-            contentDescription = description
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            styleIconButton(this, icon, description)
             setOnClickListener { view -> onClick(view) }
         }
+
+    private fun styleIconButton(button: AppCompatImageButton, icon: Int, description: String) {
+        button.setImageResource(icon)
+        button.background = ContextCompat.getDrawable(activity, R.drawable.bg_icon_button)
+        ImageViewCompat.setImageTintList(
+            button,
+            ColorStateList.valueOf(ChatUi.onSurfaceVariant(activity)),
+        )
+        button.contentDescription = description
+        button.setPadding(dp(10), dp(10), dp(10), dp(10))
+        button.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+    }
 
     // ------------------------------------------------------------------ rendering
 
@@ -966,6 +1000,86 @@ class ChatScreen(
         }
     }
 
+    // ------------------------------------------------------------------ dictation
+
+    private fun toggleDictation() {
+        if (dictating) {
+            dictation?.stop()
+            return
+        }
+        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            val launcher = micPermissionLauncher
+            if (launcher == null) {
+                listener.onShowSnack("Ứng dụng không xin được quyền micro.")
+            } else {
+                launcher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            return
+        }
+        startDictation()
+    }
+
+    private fun startDictation() {
+        if (released || dictating) return
+        val token = ++dictationToken
+        val base = composer.text?.toString().orEmpty()
+        val session = DictationSession(
+            context = activity,
+            onTranscript = { text ->
+                handler.post {
+                    if (!released && dictating && token == dictationToken) {
+                        composer.setText(text)
+                        composer.setSelection(text.length)
+                    }
+                }
+            },
+            onError = { message ->
+                handler.post {
+                    if (!released && token == dictationToken) listener.onShowSnack(message)
+                }
+            },
+            onFinished = {
+                handler.post {
+                    if (token == dictationToken) finishDictation()
+                }
+            },
+        )
+        dictation = session
+        dictating = true
+        setMicRecording(true)
+        val started = session.start(base)
+        if (started) listener.onShowSnack("Đang nghe… Chạm micro lần nữa để dừng.")
+    }
+
+    private fun finishDictation() {
+        dictation = null
+        dictating = false
+        setMicRecording(false)
+    }
+
+    /** Stop the mic and discard the recognizer; used when the chat hides, pauses or is released. */
+    private fun cancelDictation() {
+        dictationToken++
+        val session = dictation
+        dictation = null
+        dictating = false
+        setMicRecording(false)
+        session?.cancel()
+    }
+
+    private fun setMicRecording(recording: Boolean) {
+        micButton.contentDescription =
+            if (recording) "Dừng nhập bằng giọng nói" else "Nhập bằng giọng nói"
+        ImageViewCompat.setImageTintList(
+            micButton,
+            ColorStateList.valueOf(
+                if (recording) ChatUi.primary(activity) else ChatUi.onSurfaceVariant(activity),
+            ),
+        )
+    }
+
     private fun updateSendState() {
         val hasText = composer.text?.toString()?.isNotBlank() == true
         val enabled = hasText || pendingAttachments.isNotEmpty()
@@ -1306,6 +1420,10 @@ class ChatScreen(
      * once per directory; files are found by the server as the query grows and cached by query.
      */
     private fun updateAutocomplete() {
+        if (dictating) {
+            hideSuggestions()
+            return
+        }
         val trigger = activeTrigger()
         if (trigger == null) {
             hideSuggestions()
@@ -1529,6 +1647,7 @@ class ChatScreen(
         splitSlashCommand(text, chosenCommand, commandCatalog)
 
     private fun send(delivery: String? = null) {
+        if (dictating) cancelDictation()
         val text = composer.text?.toString()?.trim().orEmpty()
         val attachments = pendingAttachments.toList()
         if (text.isEmpty() && attachments.isEmpty()) return
@@ -1995,6 +2114,7 @@ class ChatScreen(
         val directory = session?.directory?.takeIf { it.isNotBlank() }
             ?: OpenCodeSettings.workspaceDir(activity)
         saveDraft()
+        cancelDictation()
         background {
             val created = active.createSession(directory)
             post {

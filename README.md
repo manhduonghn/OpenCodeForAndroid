@@ -333,7 +333,9 @@ dialog. The contract and the limitations are documented in
 commands and `@` mentions from the server's own catalogs; see
 [`docs/COMPOSER_AUTOCOMPLETE.md`](docs/COMPOSER_AUTOCOMPLETE.md). Sending while a run is live
 asks whether to steer or queue, and waiting prompts can be promoted or cancelled from the dock;
-see [`docs/QUEUED_PROMPTS.md`](docs/QUEUED_PROMPTS.md). Sessions can be exported as
+see [`docs/QUEUED_PROMPTS.md`](docs/QUEUED_PROMPTS.md). The microphone button dictates into the
+composer with the system recognizer; see
+[`docs/VOICE_DICTATION.md`](docs/VOICE_DICTATION.md). Sessions can be exported as
 Markdown or JSON from the header menu; see
 [`docs/SESSION_EXPORT.md`](docs/SESSION_EXPORT.md). Parity with the
 reference Android client is tracked in

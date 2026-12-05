@@ -79,7 +79,7 @@ marked `n/a` rather than "missing".
 | `@file` / `@agent` mentions | Done | `@` finds files, subagents and skills and sends structured `files`/`agents`/`skills` mentions; session mentions are not listed |
 | Draft persistence per session | Done | Each session keeps its unsent composer text in preferences; the last session is also remembered |
 | Queued prompts while running | Done | Send during a run asks steer vs queue; the inbox dock promotes, demotes or cancels waiting prompts; see [QUEUED_PROMPTS.md](QUEUED_PROMPTS.md) |
-| Voice dictation | Missing | Reference has live dictation |
+| Voice dictation | Partial | Mic button runs the system `SpeechRecognizer` with live partial results into the composer; no background recording, lock or audio levels yet; see [VOICE_DICTATION.md](VOICE_DICTATION.md) |
 | Request dock in the composer | Done | The first pending form or permission docks above the composer: one-tap options for a single-choice question, reject/once/always for a permission, plus waiting prompts |
 
 ### Questions, permissions and forms
@@ -137,8 +137,9 @@ Priorities are ordered by how much they block normal use of the local runtime.
 1. **Question/permission answering** — inline options, multiselect/custom answers, validation,
    conditional fields, subagent questions and the composer request dock landed; next is
    multi-question paging.
-2. **Composer parity** — slash commands, `@file`/`@agent`/`@skill` mentions and queued prompts
-   have landed; next is voice dictation.
+2. **Composer parity** — slash commands, `@file`/`@agent`/`@skill` mentions, queued prompts and a
+   basic dictation control have landed; next are the reference's hold/lock dictation and audio
+   levels.
 3. **Transcript parity** — render the answered `question` tool result, subagent stack,
    unread state.
 4. **Session drawer** — unread markers, archived page, bulk actions.
