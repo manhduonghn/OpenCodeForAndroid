@@ -331,7 +331,9 @@ custom answers use checkboxes and a "Khác…" field; larger forms open the type
 dialog. The contract and the limitations are documented in
 [`docs/QUESTION_ANSWERING.md`](docs/QUESTION_ANSWERING.md). The composer autocompletes slash
 commands and `@file` mentions from the server's own catalogs; see
-[`docs/COMPOSER_AUTOCOMPLETE.md`](docs/COMPOSER_AUTOCOMPLETE.md). Parity with the
+[`docs/COMPOSER_AUTOCOMPLETE.md`](docs/COMPOSER_AUTOCOMPLETE.md). Sessions can be exported as
+Markdown or JSON from the header menu; see
+[`docs/SESSION_EXPORT.md`](docs/SESSION_EXPORT.md). Parity with the
 reference Android client is tracked in
 [`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md).
 

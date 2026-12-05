@@ -51,7 +51,7 @@ marked `n/a` rather than "missing".
 | Session lineage / subagents | Partial | Pending questions/permissions from child sessions are surfaced (`ChatClient.descendantSessionIds`); a child transcript stack is still missing |
 | Unread/badge state | Missing | Reference tracks unread sessions and app icon badges |
 | Inbox sidebar / saved filters | Missing | Reference experiment |
-| Share a session | Missing | Reference exports/shares |
+| Share a session | Done | Header menu exports Markdown or JSON through the system share sheet; see [SESSION_EXPORT.md](SESSION_EXPORT.md) |
 
 ### Transcript
 
@@ -117,7 +117,7 @@ marked `n/a` rather than "missing".
 | Foreground service + notification | Done | |
 | App shortcuts / share targets | Partial | Check the manifest against the reference's share inbox |
 | Push notifications for remote prompts | n/a | Local server |
-| Screen-awake during a run/call | Missing | Reference `ScreenAwakeClient` |
+| Screen-awake during a run/call | Done | `ChatScreen.updateScreenAwake` holds `FLAG_KEEP_SCREEN_ON` while a reply streams on the visible chat |
 | Voice calls | Missing | Reference feature |
 
 ### Design and accessibility
@@ -142,7 +142,7 @@ Priorities are ordered by how much they block normal use of the local runtime.
 3. **Transcript parity** — render the answered `question` tool result, subagent stack,
    unread state.
 4. **Session drawer** — unread badges, archived page, bulk actions.
-5. **Media** — image/file viewer, video/audio gallery, share sheet.
+5. **Media** — image/file viewer, video/audio gallery; session export/share has landed.
 6. **Settings** — a single settings surface for theme, model defaults, agent defaults,
    experimental flags.
 7. **Voice** — dictation first, then live calls (only if the local runtime can host them).

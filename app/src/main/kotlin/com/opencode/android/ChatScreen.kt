@@ -1,6 +1,7 @@
 package com.opencode.android
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -16,6 +17,7 @@ import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.CheckBox
 import android.widget.EditText
@@ -31,6 +33,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.widget.ImageViewCompat
 import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -165,6 +168,7 @@ class ChatScreen(
     private var headerRendered = false
     private var renderedSessionId: String? = null
     private var sendReady = true
+    private var screenAwake = false
 
     private var refreshPending = false
     private val refreshRunnable = Runnable {
@@ -224,11 +228,13 @@ class ChatScreen(
 
     fun hide() {
         root.visibility = View.GONE
+        updateScreenAwake(false)
         stopStream()
     }
 
     fun pause() {
         paused = true
+        updateScreenAwake(false)
         stopStream()
     }
 
@@ -300,6 +306,7 @@ class ChatScreen(
         if (released) return
         saveDraft()
         released = true
+        updateScreenAwake(false)
         handler.removeCallbacksAndMessages(null)
         stopStream()
         attachmentLauncher?.unregister()
@@ -627,6 +634,7 @@ class ChatScreen(
         }
 
         val running = isRunning()
+        updateScreenAwake(running)
         fadeView(stopButton, running, fromScale = 0.9f)
         updateSendState()
 
@@ -703,6 +711,22 @@ class ChatScreen(
      * poll. A stale "running" tool row from an interrupted run must not keep the stop button up.
      */
     private fun isRunning(): Boolean = optimisticRunning || session?.active == true
+
+    /**
+     * Keep the display awake while a reply streams and the chat is the visible screen. A run can
+     * take minutes; letting the device sleep hides the live transcript and drops the user out of
+     * the conversation. Hiding, pausing or finishing the run releases the flag.
+     */
+    private fun updateScreenAwake(running: Boolean) {
+        val wanted = running && !released && !paused && root.visibility == View.VISIBLE
+        if (wanted == screenAwake) return
+        screenAwake = wanted
+        if (wanted) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     private fun updateBanner() {
         val pending = pendingForms.size + pendingPermissions.size
@@ -1722,12 +1746,16 @@ class ChatScreen(
         popup.menu.add(0, 2, 1, "Nén ngữ cảnh")
         popup.menu.add(0, 3, 2, "Lưu trữ")
         popup.menu.add(0, 4, 3, "Xoá")
+        popup.menu.add(0, 5, 4, "Xuất Markdown")
+        popup.menu.add(0, 6, 5, "Xuất JSON")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> renameCurrentSession()
                 2 -> compactCurrentSession()
                 3 -> archiveCurrentSession()
                 4 -> deleteCurrentSession()
+                5 -> exportCurrentSession("md")
+                6 -> exportCurrentSession("json")
             }
             true
         }
@@ -1765,6 +1793,66 @@ class ChatScreen(
             }
             .setNegativeButton("Huỷ", null)
             .show()
+    }
+
+    /**
+     * Fetch the session transfer payload, turn it into Markdown or JSON, write it to the cache and
+     * hand the file to the system share sheet. The server is the source of the transcript, so an
+     * export includes messages that were paginated out of the open screen.
+     */
+    private fun exportCurrentSession(extension: String) {
+        val active = client ?: return
+        val current = session ?: return
+        listener.onShowSnack("Đang chuẩn bị bản xuất…")
+        background {
+            val root = try {
+                active.exportSession(current.id)
+            } catch (e: Exception) {
+                post {
+                    listener.onShowSnack(e.message ?: "Không xuất được cuộc trò chuyện.")
+                }
+                return@background
+            }
+            val content = if (extension == "json") {
+                sessionExportJson(root)
+            } else {
+                sessionExportMarkdown(root)
+            }
+            val file = try {
+                val directory = File(activity.cacheDir, "exports")
+                if (!directory.isDirectory && !directory.mkdirs()) {
+                    throw IllegalStateException("Không tạo được thư mục xuất.")
+                }
+                File(
+                    directory,
+                    sessionExportFileName(current.displayTitle, extension),
+                ).apply { writeText(content) }
+            } catch (e: Exception) {
+                post {
+                    listener.onShowSnack(e.message ?: "Không ghi được tệp xuất.")
+                }
+                return@background
+            }
+            post {
+                try {
+                    val uri = FileProvider.getUriForFile(
+                        activity,
+                        activity.packageName + ".files",
+                        file,
+                    )
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = if (extension == "json") "application/json" else "text/markdown"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, current.displayTitle)
+                        clipData = ClipData.newUri(activity.contentResolver, file.name, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    activity.startActivity(Intent.createChooser(intent, "Chia sẻ cuộc trò chuyện"))
+                } catch (e: Exception) {
+                    listener.onShowSnack(e.message ?: "Không mở được khay chia sẻ.")
+                }
+            }
+        }
     }
 
     private fun compactCurrentSession() {

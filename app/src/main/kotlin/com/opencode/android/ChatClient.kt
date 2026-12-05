@@ -194,6 +194,10 @@ class ChatClient(
         send("POST", "/api/session/${encode(id)}/compact", "{}")
     }
 
+    /** The full session transfer payload for export (`GET /api/experimental/session/{id}/export`). */
+    fun exportSession(id: String): JSONObject =
+        get("/api/experimental/session/${encode(id)}/export", EXPORT_TIMEOUT_MS)
+
     // ------------------------------------------------------------------ prompts
 
     fun sendPrompt(
@@ -453,8 +457,8 @@ class ChatClient(
 
     // ------------------------------------------------------------------ transport
 
-    private fun get(path: String): JSONObject {
-        val response = LoopbackHttp.get(port, path, secret, timeoutMs = READ_TIMEOUT_MS)
+    private fun get(path: String, timeoutMs: Int = READ_TIMEOUT_MS): JSONObject {
+        val response = LoopbackHttp.get(port, path, secret, timeoutMs = timeoutMs)
         return parse(response, path)
     }
 
@@ -529,6 +533,7 @@ class ChatClient(
     companion object {
         private const val READ_TIMEOUT_MS = 12_000
         private const val WRITE_TIMEOUT_MS = 30_000
+        private const val EXPORT_TIMEOUT_MS = 60_000
     }
 }
 
