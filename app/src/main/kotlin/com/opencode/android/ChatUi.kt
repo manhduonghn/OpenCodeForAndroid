@@ -49,11 +49,12 @@ object ChatUi {
     fun outline(context: Context): Int =
         color(context, com.google.android.material.R.attr.colorOutline)
 
+    // colorPrimary and colorError live in AppCompat, not in Material's attrs.
     fun primary(context: Context): Int =
-        color(context, com.google.android.material.R.attr.colorPrimary)
+        color(context, androidx.appcompat.R.attr.colorPrimary)
 
     fun error(context: Context): Int =
-        color(context, com.google.android.material.R.attr.colorError)
+        color(context, androidx.appcompat.R.attr.colorError)
 
     fun surfaceContainerLow(context: Context): Int =
         color(context, com.google.android.material.R.attr.colorSurfaceContainerLow)
