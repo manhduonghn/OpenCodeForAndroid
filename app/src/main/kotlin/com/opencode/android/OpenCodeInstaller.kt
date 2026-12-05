@@ -956,6 +956,20 @@ internal class OpenCodeInstaller(context: Context?, private val forceUpdate: Boo
             append("HOME_DIR=\"\${HOME:-").append(HOME).append("}\"\n")
             append("LINK=\"").append(LINK_PATH).append("\"\n")
             append("LOADER=\"").append(nativeGlibcLoader(context).orEmpty()).append("\"\n")
+            // The APK native-lib path changes on app update, so the baked path can go
+            // stale. Recover from the live env (set by the app/terminal) or from the
+            // LD_PRELOAD exec-shim sibling before falling back to the app-data launcher.
+            append("if [ -z \"\$LOADER\" ] || [ ! -x \"\$LOADER\" ]; then\n")
+            append("  if [ -n \"\${OC_GLIBC_LOADER:-}\" ] && [ -x \"\$OC_GLIBC_LOADER\" ]; then LOADER=\"\$OC_GLIBC_LOADER\"; fi\n")
+            append("fi\n")
+            append("if [ -z \"\$LOADER\" ] || [ ! -x \"\$LOADER\" ]; then\n")
+            append("  case \"\${LD_PRELOAD:-}\" in\n")
+            append("    */liboc_exec.so)\n")
+            append("      _oc_dir=\${LD_PRELOAD%/liboc_exec.so}\n")
+            append("      if [ -x \"\$_oc_dir/liboc_ld.so\" ]; then LOADER=\"\$_oc_dir/liboc_ld.so\"; fi\n")
+            append("      ;;\n")
+            append("  esac\n")
+            append("fi\n")
             // The extracted launcher lives in app data, so a shell without the bionic
             // exec shim gets EACCES from targetSdk 36. The APK loader is apk_data_file
             // and is always executable; use it first and keep the launcher only for an

@@ -367,10 +367,18 @@ func findLoader() string {
 	if loader := ocShimLoader(); loader != "" {
 		return loader
 	}
-	dir := filepath.Join(ocPrefix(), "glibc", "lib")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return ""
+	// Fallback: derive APK loader from LD_PRELOAD=.../liboc_exec.so when env
+	// vars were stripped from a spawned subprocess.
+	preload := os.Getenv("LD_PRELOAD")
+	if strings.HasPrefix(preload, "/") {
+		execName := "liboc_exec.so"
+		if strings.HasSuffix(preload, "/"+execName) {
+			candidate := filepath.Join(filepath.Dir(preload), ocLibLoader)
+			if ocIsExecutable(candidate) {
+				return candidate
+			}
+		}
+	}
 	}
 	for _, entry := range entries {
 		name := entry.Name()

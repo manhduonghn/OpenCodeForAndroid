@@ -1745,6 +1745,31 @@ static int find_loader(uint16_t machine, char *out, size_t size) {
                     return copy_path(candidate, out, size);
                 }
             }
+    /* Fallback: derive APK loader from LD_PRELOAD=.../liboc_exec.so when env
+     * vars were stripped from a spawned subprocess. */
+    const char *preload = getenv("LD_PRELOAD");
+    if (preload != NULL && preload[0] == '/') {
+        const char *exec_name = "liboc_exec.so";
+        size_t preload_len = strlen(preload);
+        size_t exec_len = strlen(exec_name);
+        if (preload_len > exec_len) {
+            const char *tail = preload + preload_len - exec_len;
+            if (strcmp(tail, exec_name) == 0 && tail > preload && tail[-1] == '/') {
+                char candidate[PATH_MAX];
+                size_t dir_len = (size_t)(tail - preload);
+                const char *name = "liboc_ld.so";
+                size_t name_len = strlen(name);
+                if (dir_len + name_len + 1 <= sizeof(candidate)) {
+                    memcpy(candidate, preload, dir_len);
+                    memcpy(candidate + dir_len, name, name_len + 1);
+                    if (executable_raw(candidate) && loader_machine_matches(candidate, machine)) {
+                        return copy_path(candidate, out, size);
+                    }
+                }
+            }
+        }
+    }
+
         }
     }
 

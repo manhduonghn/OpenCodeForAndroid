@@ -370,6 +370,31 @@ static inline int oc_find_loader(char *out, size_t size) {
         }
     }
 
+    /*
+     * Some launch paths (e.g. a subprocess spawned with a stripped env) drop
+     * OC_GLIBC_LOADER/OC_EXEC_SHIM but keep LD_PRELOAD=.../liboc_exec.so. Derive
+     * the APK loader from that sibling before falling back to a prefix loader:
+     * the prefix loader is app_data_file and cannot be execve()'d on Android.
+     */
+    const char *preload = getenv("LD_PRELOAD");
+    if (preload != NULL && preload[0] == '/') {
+        const char *exec_name = "liboc_exec.so";
+        size_t preload_len = strlen(preload);
+        size_t exec_len = strlen(exec_name);
+        if (preload_len > exec_len) {
+            const char *tail = preload + preload_len - exec_len;
+            if (strcmp(tail, exec_name) == 0 && tail > preload && tail[-1] == '/') {
+                size_t dir_len = (size_t)(tail - preload);
+                size_t name_len = strlen(OC_LIB_LOADER);
+                if (dir_len + name_len + 1 <= size) {
+                    memcpy(out, preload, dir_len);
+                    memcpy(out + dir_len, OC_LIB_LOADER, name_len + 1);
+                    if (oc_is_executable(out)) return 0;
+                }
+            }
+        }
+    }
+
     char dir[PATH_MAX];
     if (oc_join(dir, sizeof(dir), oc_prefix(), "glibc/lib") != 0) return -1;
     DIR *handle = opendir(dir);
