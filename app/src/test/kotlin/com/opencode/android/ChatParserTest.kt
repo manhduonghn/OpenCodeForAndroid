@@ -229,6 +229,32 @@ class ChatParserTest {
     }
 
     @Test
+    fun subagentToolRemembersItsChildSession() {
+        val message = JSONObject()
+            .put("id", "msg_task")
+            .put("type", "assistant")
+            .put(
+                "content",
+                JSONArray().put(
+                    JSONObject()
+                        .put("type", "tool")
+                        .put("id", "tool_task")
+                        .put("name", "task")
+                        .put(
+                            "state",
+                            JSONObject()
+                                .put("status", "completed")
+                                .put("input", JSONObject().put("description", "Review the parser"))
+                                .put("metadata", JSONObject().put("sessionID", "ses_child")),
+                        ),
+                ),
+            )
+
+        val tool = page(message).rows.filterIsInstance<ChatRow.Tool>().single()
+        assertEquals("ses_child", tool.call.sessionID)
+    }
+
+    @Test
     fun retryBecomesItsOwnNotice() {
         val message = JSONObject()
             .put("id", "msg_6")

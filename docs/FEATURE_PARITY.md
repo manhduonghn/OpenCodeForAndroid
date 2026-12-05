@@ -48,7 +48,7 @@ marked `n/a` rather than "missing".
 |---|---|---|
 | Session list, create, rename, archive, delete | Done | Native drawer in `ChatScreen` |
 | Search sessions | Done | By title or project directory |
-| Session lineage / subagents | Partial | Pending questions/permissions from child sessions are surfaced (`ChatClient.descendantSessionIds`); a child transcript stack is still missing |
+| Session lineage / subagents | Partial | A `task`/`subagent` tool opens its child transcript in place and a header back button returns; pending child questions/permissions are surfaced too. No background-work panel yet; see [SESSION_LINEAGE.md](SESSION_LINEAGE.md) |
 | Unread/badge state | Partial | The session chooser marks sessions changed after their per-session read watermark and shows an unread count; no launcher icon badge |
 | Inbox sidebar / saved filters | Missing | Reference experiment |
 | Share a session | Done | Header menu exports Markdown or JSON through the system share sheet; see [SESSION_EXPORT.md](SESSION_EXPORT.md) |
@@ -65,7 +65,7 @@ marked `n/a` rather than "missing".
 | Token/cost/duration footer | Done | On the final assistant text part |
 | Compaction and error notices | Done | `ChatRow.Note` |
 | Historical `question` tool result | Done | Rendered as a card with the prompts and the recorded answers (`ToolCallData.questions`/`questionAnswers`) |
-| Subagent transcript stack | Missing | Reference opens a child session in place |
+| Subagent transcript stack | Done | A `task`/`subagent` card's **Mở phiên con** button opens the child session; the header back button walks the stack; see [SESSION_LINEAGE.md](SESSION_LINEAGE.md) |
 
 ### Composer
 
@@ -135,13 +135,12 @@ marked `n/a` rather than "missing".
 Priorities are ordered by how much they block normal use of the local runtime.
 
 1. **Question/permission answering** — inline options, multiselect/custom answers, validation,
-   conditional fields, subagent questions and the composer request dock landed; next is
-   multi-question paging.
+   conditional fields, paged forms, subagent questions and the composer request dock have landed.
 2. **Composer parity** — slash commands, `@file`/`@agent`/`@skill` mentions, queued prompts and a
    basic dictation control have landed; next are the reference's hold/lock dictation and audio
    levels.
-3. **Transcript parity** — render the answered `question` tool result, subagent stack,
-   unread state.
+3. **Transcript parity** — the answered `question` tool result, the subagent transcript stack and
+   unread state have landed.
 4. **Session drawer** — unread markers, archived page, bulk actions.
 5. **Media** — image/file viewer, video/audio gallery; session export/share has landed.
 6. **Settings** — a single settings surface for theme, model defaults, agent defaults,

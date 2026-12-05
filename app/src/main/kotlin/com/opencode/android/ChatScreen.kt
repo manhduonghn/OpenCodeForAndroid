@@ -91,6 +91,9 @@ class ChatScreen(
     private val stopButton = MaterialButton(activity)
     private val modelButton = MaterialButton(activity)
     private val agentButton = MaterialButton(activity)
+    private val sessionBackButton = AppCompatImageButton(activity)
+    /** Parents to return to when a child (subagent) transcript was opened in place. */
+    private val sessionStack = ArrayDeque<String>()
     private val attachmentsScroll = HorizontalScrollView(activity)
     private val attachmentsRow = LinearLayout(activity)
     private val jumpButton = MaterialButton(activity)
@@ -134,6 +137,7 @@ class ChatScreen(
         override fun onLoadEarlier() = loadEarlier()
 
         override fun onOpenPath(path: String) = openPath(path)
+        override fun onOpenSession(id: String) = openChildSession(id)
 
         override fun onCopied() = listener.onShowSnack("Đã sao chép câu trả lời.")
     })
@@ -285,10 +289,11 @@ class ChatScreen(
         if (current == null) loadSessions(null) else loadSessions(current)
     }
 
-    fun openSession(id: String) {
+    fun openSession(id: String, keepStack: Boolean = false) {
         val clean = id.trim()
         if (!clean.startsWith("ses_")) return
         val active = client ?: return
+        if (!keepStack) sessionStack.clear()
         // A notification tap can open a session while the chat is hidden behind another screen;
         // make sure the transcript is the visible layer and its live events are subscribed.
         root.visibility = View.VISIBLE
@@ -336,6 +341,19 @@ class ChatScreen(
                 if (runningNow) scheduleRefresh(1_500)
             }
         }
+    }
+
+    /** Opens a subagent transcript in place, remembering the parent for the header back button. */
+    private fun openChildSession(id: String) {
+        val current = session?.id
+        if (current == null || current == id) return
+        if (sessionStack.lastOrNull() != current) sessionStack.addLast(current)
+        openSession(id, keepStack = true)
+    }
+
+    private fun goBackSession() {
+        val previous = sessionStack.removeLastOrNull() ?: return
+        openSession(previous, keepStack = true)
     }
 
     fun currentSessionId(): String? = session?.id
@@ -469,6 +487,12 @@ class ChatScreen(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(4), dp(6), dp(4))
         }
+        sessionBackButton.apply {
+            styleIconButton(this, R.drawable.ic_arrow_back, "Quay lại phiên trước")
+            visibility = View.GONE
+            setOnClickListener { goBackSession() }
+        }
+        header.addView(sessionBackButton)
         header.addView(
             iconButton(R.drawable.ic_session, "Danh sách phiên") { showSessionsDialog() },
         )
@@ -684,6 +708,7 @@ class ChatScreen(
 
         val running = isRunning()
         updateScreenAwake(running)
+        sessionBackButton.visibility = if (sessionStack.isEmpty()) View.GONE else View.VISIBLE
         fadeView(stopButton, running, fromScale = 0.9f)
         updateSendState()
 
@@ -905,6 +930,17 @@ class ChatScreen(
                         setOnClickListener { scrollToBottom(smooth = true) }
                     },
             )
+            if (form.sessionID != id && form.sessionID.startsWith("ses_")) {
+                content.addView(
+                    ChatUi.button(activity, "Mở phiên con").apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { topMargin = dp(4) }
+                        setOnClickListener { openChildSession(form.sessionID) }
+                    },
+                )
+            }
             card.addView(content)
             requestDock.addView(card)
         }

@@ -82,6 +82,8 @@ data class ToolCallData(
     val metadataJson: String?,
     val questions: List<ToolQuestion> = emptyList(),
     val questionAnswers: List<List<String>> = emptyList(),
+    /** The child session a `task`/`subagent` call spawned, from `metadata.sessionID`. */
+    val sessionID: String? = null,
 ) {
     val running: Boolean get() = status == "running" || status == "streaming"
     val failed: Boolean get() = status == "error"
@@ -756,6 +758,7 @@ object ChatParser {
             metadataJson = metadata?.takeIf { it.length() > 0 }?.toString(2),
             questions = questions,
             questionAnswers = questionAnswers,
+            sessionID = metadata?.optString("sessionID", "")?.takeIf { it.isNotBlank() },
         )
     }
 

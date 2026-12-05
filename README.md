@@ -337,7 +337,9 @@ see [`docs/QUEUED_PROMPTS.md`](docs/QUEUED_PROMPTS.md). The microphone button di
 composer with the system recognizer; see
 [`docs/VOICE_DICTATION.md`](docs/VOICE_DICTATION.md). Sessions can be exported as
 Markdown or JSON from the header menu; see
-[`docs/SESSION_EXPORT.md`](docs/SESSION_EXPORT.md). Parity with the
+[`docs/SESSION_EXPORT.md`](docs/SESSION_EXPORT.md). A `task`/`subagent` tool card opens the
+child transcript in place, with a back button for the parent; see
+[`docs/SESSION_LINEAGE.md`](docs/SESSION_LINEAGE.md). Parity with the
 reference Android client is tracked in
 [`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md).
 

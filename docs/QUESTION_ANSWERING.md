@@ -171,4 +171,6 @@ shows "Đã bỏ qua", and a running one shows "Đang chờ trả lời…".
 
 ## Known limitations
 
-- A subagent's question is surfaced, but its own transcript is not opened in place.
+- A child session's transcript opens as a normal session; it does not keep the parent's scroll
+  position or a split-view header.
+- Closing the form dialog discards answers that were not submitted.

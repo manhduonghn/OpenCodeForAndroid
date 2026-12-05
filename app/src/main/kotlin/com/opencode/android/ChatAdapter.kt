@@ -42,6 +42,7 @@ class ChatAdapter(
         fun onDismissForm(request: FormRequest)
         fun onLoadEarlier()
         fun onOpenPath(path: String)
+        fun onOpenSession(id: String)
         fun onCopied()
     }
 
@@ -391,6 +392,23 @@ class ChatAdapter(
             content.addView(
                 ChatUi.label(context, statusBits.joinToString(" · "), statusColor(call)).apply {
                     setPadding(0, dp(context, 2), 0, 0)
+                },
+            )
+        }
+
+        // A task/subagent call names the child session it spawned. The child transcript opens
+        // in place, and the header back button returns to this parent.
+        val childSession = call.sessionID?.takeIf {
+            call.name == "task" || call.name == "subagent"
+        }
+        if (childSession != null) {
+            content.addView(
+                ChatUi.button(context, "Mở phiên con").apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(context, 6) }
+                    setOnClickListener { listener.onOpenSession(childSession) }
                 },
             )
         }
