@@ -78,6 +78,11 @@ the same state correct when a frame is missed.
 
 ## UI flow
 
+A pending form is painted twice: as a card in the transcript (with the full answer UI) and as a
+compact dock above the composer. The dock shows the first pending question and, for a one-field
+single-choice question, up to three option buttons that submit on tap; **Xem tất cả** (or
+**Trả lời** for a larger form) scrolls the transcript to the card.
+
 `ChatAdapter.bindForm()` chooses between two presentations.
 
 ### Inline question (the common `question` tool shape)
@@ -105,7 +110,9 @@ Everything else opens the existing modal dialog:
 - required-field checking before send.
 
 Both presentations call `submitForm()`, which posts the reply and removes the request from the
-local pending list optimistically. A later refresh reconciles the true server state.
+local pending list optimistically. A later refresh reconciles the true server state. If the post
+fails, the app re-reads `/api/form`: a request that is now gone counts as settled, otherwise the
+card stays and the failure reason appears in the snackbar.
 
 ## Answer construction
 
@@ -138,8 +145,12 @@ run. A dismissal lets the tool receive "the user dismissed this question".
 
 - a question keeps its options in declaration order;
 - `isQuestion` comes from `metadata.kind`;
-- `multiselect`, `minItems`/`maxItems` and numeric defaults survive parsing;
+- `multiselect`, `minItems`/`maxItems`, `pattern` and numeric defaults survive parsing;
+- `when` guards are parsed and `eq`/`neq` match scalar and multiselect answers;
 - an ordinary boolean form is not treated as a question.
+
+`ChatParserTest.kt` covers the transcript side: a `question` tool keeps its prompts, headers and
+recorded answers.
 
 UI bindings are exercised by the CI debug build; the repository has no instrumentation tests
 for Views.
@@ -156,5 +167,3 @@ shows "Đã bỏ qua", and a running one shows "Đang chờ trả lời…".
 
 - A subagent's question is surfaced, but its own transcript is not opened in place.
 - Multi-question forms are answered on one page rather than paged like the reference client.
-- An ambiguous reply failure is not re-read from `/api/session/<id>/form/<id>`; the reference
-  re-reads the form state to decide whether the answer landed.

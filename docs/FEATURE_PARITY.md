@@ -80,7 +80,7 @@ marked `n/a` rather than "missing".
 | Draft persistence per session | Partial | Last session is remembered; per-session drafts are not |
 | Queued prompts while running | Missing | Reference queues undelivered prompts |
 | Voice dictation | Missing | Reference has live dictation |
-| Request dock in the composer | Partial | Questions/permissions render as transcript cards and a dialog; reference docks them in the composer |
+| Request dock in the composer | Partial | The first pending form docks above the composer, with one-tap options for a single-choice question; permissions still render only in the transcript |
 
 ### Questions, permissions and forms
 
@@ -95,7 +95,7 @@ marked `n/a` rather than "missing".
 | Field validation | Done | Required/blank, pattern, min/max length, min/max number, multiselect counts, email and URI formats; date/date-time formats are not checked |
 | Multiple question pages | Missing | Reference pages through a form's questions |
 | Questions from subagent sessions | Done | Pending lists include the open session's descendants (`descendantSessionIds`) |
-| Form reply retry / settle detection | Missing | Reference re-reads form state after an ambiguous failure |
+| Form reply retry / settle detection | Done | A failed reply re-reads `/api/form`; if the request is gone the answer landed, otherwise the form stays with a snackbar |
 
 ### Workspace tools (this app only)
 

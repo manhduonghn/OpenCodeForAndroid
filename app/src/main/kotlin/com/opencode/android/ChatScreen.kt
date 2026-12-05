@@ -79,6 +79,7 @@ class ChatScreen(
     private val emptyHint = TextView(activity)
     private val emptyProgress = ProgressBar(activity)
     private val composer = EditText(activity)
+    private val requestDock = LinearLayout(activity)
     private val sendButton = MaterialButton(activity)
     private val stopButton = MaterialButton(activity)
     private val modelButton = MaterialButton(activity)
@@ -475,6 +476,9 @@ class ChatScreen(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(2), dp(10), dp(10))
         }
+        requestDock.orientation = LinearLayout.VERTICAL
+        requestDock.visibility = View.GONE
+        wrap.addView(requestDock)
         val card = ChatUi.card(activity)
         card.setCardBackgroundColor(ChatUi.surfaceContainerHighest(activity))
         val content = LinearLayout(activity).apply {
@@ -610,6 +614,7 @@ class ChatScreen(
         }
 
         updateBanner()
+        updateRequestDock()
         if (scroll) scrollToBottom() else if (stickToBottom && rows.isNotEmpty()) scrollToBottom()
     }
 
@@ -690,6 +695,70 @@ class ChatScreen(
             if (!connected && everConnected) ChatUi.error(activity)
             else ContextCompat.getColor(activity, R.color.oc_warning),
         )
+    }
+
+    /**
+     * A compact copy of the first pending request above the composer. For a one-field question
+     * the options are tappable right there, so the answer is visible without scrolling the
+     * transcript; larger forms offer a shortcut to the card.
+     */
+    private fun updateRequestDock() {
+        requestDock.removeAllViews()
+        val id = session?.id
+        val form = if (id == null) {
+            null
+        } else {
+            pendingForms.firstOrNull {
+                it.sessionID == id || it.sessionID == "global" || it.sessionID in familyIds
+            }
+        }
+        if (form == null) {
+            requestDock.visibility = View.GONE
+            return
+        }
+        requestDock.visibility = View.VISIBLE
+        val card = ChatUi.card(activity)
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        content.addView(
+            ChatUi.label(
+                activity,
+                if (form.isQuestion) "Câu hỏi đang chờ" else "Biểu mẫu đang chờ",
+                ChatUi.primary(activity),
+            ),
+        )
+        content.addView(
+            ChatUi.text(activity, form.title, 14f, ChatUi.onSurface(activity)).apply {
+                setPadding(0, dp(2), 0, dp(4))
+            },
+        )
+        val field = form.fields.singleOrNull()
+            ?.takeIf { form.isQuestion && it.options.isNotEmpty() && it.type != "multiselect" }
+        if (field != null) {
+            field.options.take(3).forEach { option ->
+                content.addView(
+                    ChatUi.button(activity, option.label).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { topMargin = dp(4) }
+                        setOnClickListener {
+                            submitForm(form, JSONObject().put(field.key, option.value))
+                        }
+                    },
+                )
+            }
+        }
+        content.addView(
+            ChatUi.button(activity, if (field == null) "Trả lời" else "Xem tất cả")
+                .apply {
+                    setOnClickListener { scrollToBottom(smooth = true) }
+                },
+        )
+        card.addView(content)
+        requestDock.addView(card)
     }
 
     private fun updateSendState() {
@@ -1986,11 +2055,30 @@ class ChatScreen(
         val active = client ?: return
         val directory = session?.directory ?: OpenCodeSettings.workspaceDir(activity)
         background {
-            active.replyForm(request.sessionID, request.id, answer, directory)
-            post {
-                pendingForms = pendingForms.filterNot { it.id == request.id }
-                render()
-                scheduleRefresh(250)
+            try {
+                active.replyForm(request.sessionID, request.id, answer, directory)
+                post {
+                    pendingForms = pendingForms.filterNot { it.id == request.id }
+                    render()
+                    scheduleRefresh(250)
+                }
+            } catch (error: Exception) {
+                // The reply may have landed even though the response was lost. Re-read the
+                // pending forms: if this one is gone, the answer settled and there is nothing
+                // to show; otherwise keep it on screen with the failure reason.
+                val forms = runCatching { active.forms(directory) }.getOrDefault(emptyList())
+                post {
+                    val settled = forms.none { it.id == request.id }
+                    if (settled) {
+                        pendingForms = pendingForms.filterNot { it.id == request.id }
+                        render()
+                    } else {
+                        listener.onShowSnack(
+                            error.message ?: "Không gửi được câu trả lời, hãy thử lại.",
+                        )
+                    }
+                    scheduleRefresh(250)
+                }
             }
         }
     }
