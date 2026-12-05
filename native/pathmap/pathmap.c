@@ -1716,12 +1716,38 @@ static int scan_loader_dir(const char *dir, uint16_t machine, char *out, size_t 
 }
 
 /*
- * Pick the loader of the prefix for the ELF machine. The exact soname wins, then
- * the arch-neutral ld.so symlink, then any ld-linux found in the directory (a
- * distribution may rename it, but the e_machine check keeps a foreign loader
- * from being picked).
+ * Pick the loader for the ELF machine. Prefer the APK loader: a prefix loader is
+ * app_data_file and cannot be exec'd on Android (targetSdk 29+), which makes
+ * posix_spawn/exec of a glibc binary fail with EACCES. OC_GLIBC_LOADER is set by
+ * the app; the OC_EXEC_SHIM sibling is a fallback when the env is missing/stale.
+ * The prefix scan is the last resort for a host test or an older layout.
  */
 static int find_loader(uint16_t machine, char *out, size_t size) {
+    const char *env = getenv("OC_GLIBC_LOADER");
+    if (env != NULL && env[0] != '\0' && executable_raw(env) &&
+        loader_machine_matches(env, machine)) {
+        return copy_path(env, out, size);
+    }
+
+    const char *shim = getenv("OC_EXEC_SHIM");
+    if (shim != NULL && shim[0] == '/') {
+        const char *slash = strrchr(shim, '/');
+        if (slash != NULL) {
+            char candidate[PATH_MAX];
+            size_t dir_len = (size_t)(slash - shim);
+            const char *name = "liboc_ld.so";
+            size_t name_len = strlen(name);
+            if (dir_len + 1 + name_len + 1 <= sizeof(candidate)) {
+                memcpy(candidate, shim, dir_len);
+                candidate[dir_len] = '/';
+                memcpy(candidate + dir_len + 1, name, name_len + 1);
+                if (executable_raw(candidate) && loader_machine_matches(candidate, machine)) {
+                    return copy_path(candidate, out, size);
+                }
+            }
+        }
+    }
+
     const char *soname = loader_soname(machine);
     if (soname == NULL || g_prefix_len == 0) return 0;
     static const char *const dirs[] = {"glibc/lib", "lib"};
