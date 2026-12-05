@@ -1146,8 +1146,68 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         return view
     }
 
+    /** True when the runtime and the web UI are ready to open or create a chat. */
+    private fun isChatReady(): Boolean = OpenCodeBootstrap.isRuntimeComplete() && pageLoaded
+
+    /**
+     * The chat/actions that need the server cannot work while libraries are still downloading or
+     * the server is not up. Return to the install/boot screen instead of leaving the user on a
+     * blank screen or showing a spurious chat error.
+     */
+    private fun showSetupScreen() {
+        if (::filesScreen.isInitialized) filesScreen.hide()
+        if (::terminalScreen.isInitialized) terminalScreen.hide()
+        if (::imagePreviewScreen.isInitialized) imagePreviewScreen.hide()
+        if (::gitChangesScreen.isInitialized) gitChangesScreen.hide()
+        if (::githubScreen.isInitialized) githubScreen.hide()
+        if (::editorScreen.isInitialized) editorScreen.hide()
+        if (settingsPanel.visibility == View.VISIBLE) closeSettings()
+        if (pageLoaded) return
+        webView.visibility = View.INVISIBLE
+        statusPanel.visibility = View.VISIBLE
+        if (!OpenCodeBootstrap.isRuntimeComplete()) {
+            if (OpenCodeBootstrap.isInstallRunning()) {
+                applyState(OpenCodeBootstrap.getInstallState())
+            } else {
+                // Install was never started or was interrupted: start it and show progress.
+                waitingForInstall = true
+                statusRetry.visibility = View.GONE
+                statusProgress.visibility = View.VISIBLE
+                bootStepper.clearFailure()
+                showBootStage(BootStage.ENVIRONMENT)
+                showBootPanel(
+                    getString(R.string.opencode_preparing),
+                    getString(R.string.opencode_preparing_detail),
+                )
+                updateStatusSubtitle(ConnectionState.STARTING)
+                OpenCodeBootstrap.setupIfNeeded(this, null)
+            }
+        } else {
+            // Runtime is installed but the server/UI is not ready yet: resume the normal boot flow.
+            waitingForInstall = false
+            statusRetry.visibility = View.GONE
+            statusProgress.visibility = View.VISIBLE
+            statusProgress.isIndeterminate = true
+            bootStepper.clearFailure()
+            showBootStage(BootStage.SERVER)
+            showBootPanel(
+                getString(R.string.opencode_status_starting),
+                getString(R.string.opencode_starting_detail),
+            )
+            updateStatusSubtitle(ConnectionState.STARTING)
+            startServerService()
+            handler.removeCallbacks(poll)
+            handler.post(poll)
+        }
+    }
+
     /** Create a session in [directory] so the project appears in the web UI, then show it. */
     private fun openProject(directory: File) {
+        if (!directory.isDirectory) return
+        if (!isChatReady()) {
+            showSetupScreen()
+            return
+        }
         if (::filesScreen.isInitialized) filesScreen.hide()
         // Remember the folder for the native terminal. The running server does not need a
         // restart: every session carries its own location, and the shell tool resolves its cwd
@@ -1164,11 +1224,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 if (destroyed) return@post
                 if (result.ok) {
                     closeSettings()
-                    if (pageLoaded) {
-                        webView.loadUrl("$baseUrl/")
-                    } else {
-                        pendingSessionId = null
-                    }
+                    webView.loadUrl("$baseUrl/")
                 } else {
                     copyPath(directory.absolutePath)
                     showSnack(
@@ -1188,6 +1244,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
      */
     private fun openChatIn(directory: File) {
         if (!directory.isDirectory) return
+        if (!isChatReady()) {
+            showSetupScreen()
+            return
+        }
         val target = directory.absoluteFile
         if (::filesScreen.isInitialized) filesScreen.hide()
         if (::terminalScreen.isInitialized) terminalScreen.hide()
@@ -1210,7 +1270,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 if (destroyed) return@post
                 if (id != null) {
                     OpenCodeSettings.setWorkspaceDir(this, target.absolutePath)
-                    if (pageLoaded) openSession(id) else pendingSessionId = id
+                    openSession(id)
                 } else {
                     if (::filesScreen.isInitialized) filesScreen.show()
                     showSnack(
