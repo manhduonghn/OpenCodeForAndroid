@@ -67,7 +67,10 @@ answer must not be blank.
    the event's `sessionID` is not the open session (a subagent can ask).
 3. `refreshInternal()` reads the session, the transcript, `/api/form` and
    `/api/permission/request` in one background pass.
-4. Pending forms and permissions are appended after the transcript rows, and the list scrolls
+4. The pending list keeps the open session, its subagent descendants
+   (`ChatClient.descendantSessionIds`, walked only when a foreign session id shows up) and
+   `global` forms.
+5. Pending forms and permissions are appended after the transcript rows, and the list scrolls
    to them when a new request arrives.
 
 A slow poll (every 1.5 s while a run is active, plus a fallback when SSE is unavailable) keeps
@@ -114,6 +117,13 @@ For multiselect, unchecked values are omitted and the custom text, when non-empt
 to the JSON array. Empty single-choice text does not send: the user must pick an option or type
 something.
 
+## Validation
+
+The dialog checks server-side constraints before posting: required/blank, string
+`minLength`/`maxLength`, `pattern`, number `minimum`/`maximum`, integer-ness, multiselect
+`minItems`/`maxItems`, and the `email`/`uri` formats. A failure keeps the dialog open and shows
+the reason in the snackbar. Date and date-time formats are not validated.
+
 ## Dismissal
 
 `Bỏ qua` sends `DELETE /api/session/<session>/form/<formID>`. This is important: the agent's
@@ -134,9 +144,8 @@ for Views.
 
 ## Known limitations
 
-- Only the open session's forms and `global` forms are listed. A subagent's question is
-  refreshed by events but filtered out until session-family tracking lands.
-- Conditional fields (`when`) and `pattern`/format validation are not implemented yet.
+- A subagent's question is surfaced, but its own transcript is not opened in place.
+- Conditional fields (`when`) are not implemented yet.
 - Multi-question forms are answered on one page rather than paged like the reference client.
 - An ambiguous reply failure is not re-read from `/api/session/<id>/form/<id>`; the reference
   re-reads the form state to decide whether the answer landed.

@@ -48,7 +48,7 @@ marked `n/a` rather than "missing".
 |---|---|---|
 | Session list, create, rename, archive, delete | Done | Native drawer in `ChatScreen` |
 | Search sessions | Done | By title or project directory |
-| Session lineage / subagents | Partial | Transcript parses subagent tool calls; pending questions from child sessions are not surfaced yet (see roadmap) |
+| Session lineage / subagents | Partial | Pending questions/permissions from child sessions are surfaced (`ChatClient.descendantSessionIds`); a child transcript stack is still missing |
 | Unread/badge state | Missing | Reference tracks unread sessions and app icon badges |
 | Inbox sidebar / saved filters | Missing | Reference experiment |
 | Share a session | Missing | Reference exports/shares |
@@ -92,9 +92,9 @@ marked `n/a` rather than "missing".
 | Multiselect + custom answer inline | **Done (this change)** | Checkboxes and a "Khác…" field with a send button |
 | Complex multi-field forms | Done | Modal form dialog with typed inputs |
 | Conditional fields (`when`) | Missing | Reference hides fields until their condition matches |
-| Field validation (pattern, min/max, formats) | Partial | Required/blank is checked; pattern and format are not |
+| Field validation | Done | Required/blank, pattern, min/max length, min/max number, multiselect counts, email and URI formats; date/date-time formats are not checked |
 | Multiple question pages | Missing | Reference pages through a form's questions |
-| Questions from subagent sessions | Missing | Pending lists are filtered to the open session (and `global`) |
+| Questions from subagent sessions | Done | Pending lists include the open session's descendants (`descendantSessionIds`) |
 | Form reply retry / settle detection | Missing | Reference re-reads form state after an ambiguous failure |
 
 ### Workspace tools (this app only)
@@ -134,8 +134,9 @@ marked `n/a` rather than "missing".
 
 Priorities are ordered by how much they block normal use of the local runtime.
 
-1. **Question/permission answering** — inline option cards (this change); then conditional
-   fields, validation, subagent questions, and a composer request dock.
+1. **Question/permission answering** — inline options, multiselect/custom answers, validation
+   and subagent questions landed in this change; next are conditional fields and a composer
+   request dock.
 2. **Composer parity** — per-session drafts, queued prompts, slash/`@` autocomplete.
 3. **Transcript parity** — render the answered `question` tool result, subagent stack,
    unread state.

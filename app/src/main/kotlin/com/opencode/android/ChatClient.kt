@@ -97,6 +97,40 @@ class ChatClient(
         return ChatParser.parseMessages(get(path))
     }
 
+    /**
+     * The ids of the sessions below [rootID]. A question asked by a subagent blocks that child
+     * session, so the parent transcript has to know the whole family to surface it. The server
+     * lists sessions by `parentID`, so this walks the tree level by level with a depth and size
+     * cap; a failed level is skipped rather than failing the whole read.
+     */
+    fun descendantSessionIds(rootID: String, maxDepth: Int = 4, maxSessions: Int = 200): Set<String> {
+        val result = LinkedHashSet<String>()
+        val visited = HashSet<String>()
+        var frontier = listOf(rootID)
+        var depth = 0
+        while (frontier.isNotEmpty() && depth < maxDepth && result.size < maxSessions) {
+            val next = ArrayList<String>()
+            for (parent in frontier) {
+                if (!visited.add(parent)) continue
+                val root = runCatching {
+                    get("/api/session?parentID=${encode(parent)}&archived=false&order=desc&limit=100")
+                }.getOrNull() ?: continue
+                val data = root.optJSONArray("data") ?: continue
+                for (index in 0 until data.length()) {
+                    val id = data.optJSONObject(index)
+                        ?.optString("id", "")
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: continue
+                    if (result.size >= maxSessions) break
+                    if (result.add(id)) next += id
+                }
+            }
+            frontier = next
+            depth++
+        }
+        return result
+    }
+
     fun createSession(directory: String): ChatSession {
         val body = JSONObject()
             .put("location", JSONObject().put("directory", directory))

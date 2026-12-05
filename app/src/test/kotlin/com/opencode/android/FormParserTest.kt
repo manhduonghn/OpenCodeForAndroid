@@ -34,6 +34,7 @@ class FormParserTest {
                     .put("title", "Cơ sở dữ liệu")
                     .put("required", true)
                     .put("custom", true)
+                    .put("pattern", "^[a-z]+$")
                     .put(
                         "options",
                         JSONArray()
@@ -55,6 +56,7 @@ class FormParserTest {
         assertEquals("Cơ sở dữ liệu", field.title)
         assertTrue(field.required)
         assertTrue(field.custom)
+        assertEquals("^[a-z]+$", field.pattern)
         assertEquals(listOf("pg", "sqlite"), field.options.map { it.value })
         assertEquals(listOf("PostgreSQL", "SQLite"), field.options.map { it.label })
         assertEquals("Máy chủ quan hệ", field.options.first().description)

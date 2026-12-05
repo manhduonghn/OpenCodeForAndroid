@@ -124,6 +124,8 @@ class ChatScreen(
     private var olderCursor: String? = null
     private var pendingPermissions: List<PermissionRequest> = emptyList()
     private var pendingForms: List<FormRequest> = emptyList()
+    /** The open session plus its subagents; their requests belong in this transcript too. */
+    private var familyIds: Set<String> = emptySet()
 
     private var connected = false
     private var everConnected = false
@@ -231,6 +233,7 @@ class ChatScreen(
         }
         requestToken++
         val token = requestToken
+        familyIds = setOf(clean)
         loading = true
         render()
         background {
@@ -240,14 +243,16 @@ class ChatScreen(
             val forms = runCatching { active.forms(info.directory) }.getOrDefault(emptyList())
             val runningNow = runCatching { clean in active.activeSessionIds() }
                 .getOrDefault(info.running)
+            val family = sessionFamily(active, clean, permissions, forms)
             post {
                 if (released || token != requestToken) return@post
                 session = info.copy(active = runningNow)
                 latestRows = page.rows
                 olderRows = emptyList()
                 olderCursor = page.nextCursor
-                pendingPermissions = permissions.filter { it.sessionID == clean }
-                pendingForms = forms.filter { it.sessionID == clean || it.sessionID == "global" }
+                familyIds = family
+                pendingPermissions = permissions.filter { it.sessionID in family }
+                pendingForms = forms.filter { it.sessionID in family || it.sessionID == "global" }
                 loading = false
                 connected = true
                 everConnected = true
@@ -628,12 +633,16 @@ class ChatScreen(
         rows += latestRows
         val id = session?.id
         if (id != null) {
-            pendingForms.filter { it.sessionID == id || it.sessionID == "global" }.forEach { form ->
-                rows += ChatRow.Form("form:${form.id}", form)
-            }
-            pendingPermissions.filter { it.sessionID == id }.forEach { permission ->
-                rows += ChatRow.Permission("permission:${permission.id}", permission)
-            }
+            pendingForms
+                .filter { it.sessionID == id || it.sessionID == "global" || it.sessionID in familyIds }
+                .forEach { form ->
+                    rows += ChatRow.Form("form:${form.id}", form)
+                }
+            pendingPermissions
+                .filter { it.sessionID == id || it.sessionID in familyIds }
+                .forEach { permission ->
+                    rows += ChatRow.Permission("permission:${permission.id}", permission)
+                }
         }
         if (isRunning() && !hasLiveRow()) {
             rows += ChatRow.Note("running", "Đang xử lý…")
@@ -844,6 +853,7 @@ class ChatScreen(
             val forms = runCatching { active.forms(info.directory) }.getOrDefault(emptyList())
             val runningNow = runCatching { id in active.activeSessionIds() }
                 .getOrDefault(info.running)
+            val family = sessionFamily(active, id, permissions, forms)
             post {
                 refreshing = false
                 // A refresh that started for the previous transcript must not write its rows
@@ -852,8 +862,9 @@ class ChatScreen(
                 session = info.copy(active = runningNow)
                 latestRows = page.rows
                 if (olderRows.isEmpty()) olderCursor = page.nextCursor
-                val nextPermissions = permissions.filter { it.sessionID == id }
-                val nextForms = forms.filter { it.sessionID == id || it.sessionID == "global" }
+                familyIds = family
+                val nextPermissions = permissions.filter { it.sessionID in family }
+                val nextForms = forms.filter { it.sessionID in family || it.sessionID == "global" }
                 // A question/permission that just arrived is the one thing the user has to act on;
                 // bring the transcript down to it instead of leaving it below the fold.
                 val attentionGrew =
@@ -1605,6 +1616,23 @@ class ChatScreen(
 
     // ------------------------------------------------------------------ attention
 
+    /**
+     * The open session plus any subagents below it. Only walks the tree when the pending list
+     * actually mentions another session, so an idle refresh stays at the existing request count.
+     */
+    private fun sessionFamily(
+        active: ChatClient,
+        id: String,
+        permissions: List<PermissionRequest>,
+        forms: List<FormRequest>,
+    ): Set<String> {
+        val hasForeign = permissions.any { it.sessionID != id } ||
+            forms.any { it.sessionID != id && it.sessionID != "global" }
+        if (!hasForeign) return setOf(id)
+        val descendants = runCatching { active.descendantSessionIds(id) }.getOrDefault(emptySet())
+        return descendants + id
+    }
+
     private fun replyPermission(request: PermissionRequest, decision: String) {
         val active = client ?: return
         background {
@@ -1804,6 +1832,13 @@ class ChatScreen(
                         }
                         continue
                     }
+                    val field = request.fields.firstOrNull { it.key == input.key }
+                    if (field != null) {
+                        validateField(field, value)?.let { message ->
+                            listener.onShowSnack(message)
+                            return@setOnClickListener
+                        }
+                    }
                     answer.put(input.key, value)
                 }
                 dialog.dismiss()
@@ -1818,6 +1853,65 @@ class ChatScreen(
         is String -> value.isBlank()
         is JSONArray -> value.length() == 0
         else -> false
+    }
+
+    /**
+     * Server-side constraints are checked before posting so a mistyped answer is caught in the
+     * dialog instead of coming back as a failed reply. Required/blank is handled by the caller.
+     */
+    private fun validateField(field: FormField, value: Any?): String? {
+        val label = field.title ?: field.key
+        when (value) {
+            is String -> {
+                field.minLength?.let {
+                    if (value.codePointCount(0, value.length) < it) {
+                        return "$label cần ít nhất $it ký tự"
+                    }
+                }
+                field.maxLength?.let {
+                    if (value.codePointCount(0, value.length) > it) {
+                        return "$label chỉ được tối đa $it ký tự"
+                    }
+                }
+                if (field.options.isNotEmpty() && !field.custom &&
+                    field.options.none { it.value == value }
+                ) {
+                    return "Hãy chọn một lựa chọn cho $label"
+                }
+                field.pattern?.let { pattern ->
+                    val matches = runCatching { Regex(pattern).containsMatchIn(value) }
+                        .getOrDefault(true)
+                    if (!matches) return "$label không đúng định dạng"
+                }
+                if (field.format == "email" && !value.contains("@")) {
+                    return "$label không phải email hợp lệ"
+                }
+                if (field.format == "uri" && !value.contains("://")) {
+                    return "$label không phải liên kết hợp lệ"
+                }
+            }
+            is Number -> {
+                val number = value.toDouble()
+                field.minimum?.let {
+                    if (number < it) return "$label phải lớn hơn hoặc bằng $it"
+                }
+                field.maximum?.let {
+                    if (number > it) return "$label phải nhỏ hơn hoặc bằng $it"
+                }
+                if (field.type == "integer" && number != Math.rint(number)) {
+                    return "$label phải là số nguyên"
+                }
+            }
+            is JSONArray -> {
+                field.minItems?.let {
+                    if (value.length() < it) return "$label cần ít nhất $it mục"
+                }
+                field.maxItems?.let {
+                    if (value.length() > it) return "$label chỉ được tối đa $it mục"
+                }
+            }
+        }
+        return null
     }
 
     private fun submitForm(request: FormRequest, answer: JSONObject) {

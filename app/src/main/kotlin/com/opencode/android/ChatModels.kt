@@ -135,6 +135,7 @@ data class FormField(
     val defaultNumber: Double?,
     val defaultBoolean: Boolean?,
     val format: String?,
+    val pattern: String?,
     val minimum: Double?,
     val maximum: Double?,
     val minItems: Int?,
@@ -322,6 +323,7 @@ object ChatParser {
                 else -> null
             },
             format = item.optString("format", "").takeIf { it.isNotEmpty() },
+            pattern = item.optString("pattern", "").takeIf { it.isNotEmpty() },
             minimum = if (item.has("minimum")) item.optDouble("minimum") else null,
             maximum = if (item.has("maximum")) item.optDouble("maximum") else null,
             minItems = if (item.has("minItems")) item.optInt("minItems") else null,
