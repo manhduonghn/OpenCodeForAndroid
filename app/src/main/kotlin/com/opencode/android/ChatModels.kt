@@ -80,9 +80,14 @@ data class ToolCallData(
     val startedAt: Long,
     val completedAt: Long,
     val metadataJson: String?,
+    val questions: List<ToolQuestion> = emptyList(),
+    val questionAnswers: List<List<String>> = emptyList(),
 ) {
     val running: Boolean get() = status == "running" || status == "streaming"
     val failed: Boolean get() = status == "error"
+
+    /** The `question` tool stays in the transcript after it is answered. */
+    val isQuestion: Boolean get() = questions.isNotEmpty()
 
     val displayName: String
         get() {
@@ -98,6 +103,7 @@ data class ToolCallData(
                 "grep" -> "Tìm trong tệp"
                 "glob" -> "Tìm tệp"
                 "task" -> "Tác vụ con"
+                "question" -> "Câu hỏi"
                 else -> {
                     val words = bare.replace('_', ' ').replace('-', ' ')
                     words.replaceFirstChar { it.uppercase() }
@@ -105,6 +111,9 @@ data class ToolCallData(
             }
         }
 }
+
+/** One prompt the agent asked through the `question` tool. */
+data class ToolQuestion(val question: String, val header: String)
 
 data class PermissionRequest(
     val id: String,
@@ -122,6 +131,27 @@ data class PermissionRequest(
 }
 
 data class FormOption(val value: String, val label: String, val description: String?)
+
+/**
+ * A `when` guard on a form field: show it only when another answer matches. The server sends
+ * `{ "key": "...", "op": "eq"|"neq", "value": ... }`; a missing answer never matches.
+ */
+data class FormCondition(val key: String, val op: String, val values: List<String>) {
+    fun matches(answer: Any?): Boolean {
+        if (answer == null || answer == JSONObject.NULL) return false
+        val actual = when (answer) {
+            is String -> listOf(answer)
+            is Boolean -> listOf(answer.toString())
+            is Number -> listOf(answer.toString())
+            is JSONArray -> (0 until answer.length()).mapNotNull { index ->
+                answer.optString(index, "").takeIf { it.isNotEmpty() }
+            }
+            else -> return false
+        }
+        val hit = values.any { it in actual }
+        return if (op == "neq") !hit else hit
+    }
+}
 
 data class FormField(
     val key: String,
@@ -144,6 +174,8 @@ data class FormField(
     val maxLength: Int?,
     /** `external` fields point at the page the user must complete before confirming. */
     val url: String?,
+    /** Guards from the server's `when` array; empty means always visible. */
+    val conditions: List<FormCondition> = emptyList(),
 )
 
 data class FormRequest(
@@ -331,7 +363,32 @@ object ChatParser {
             minLength = if (item.has("minLength")) item.optInt("minLength") else null,
             maxLength = if (item.has("maxLength")) item.optInt("maxLength") else null,
             url = item.optString("url", "").takeIf { it.isNotEmpty() },
+            conditions = parseConditions(item.optJSONArray("when")),
         )
+    }
+
+    private fun parseConditions(array: JSONArray?): List<FormCondition> {
+        if (array == null) return emptyList()
+        val result = ArrayList<FormCondition>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val key = item.optString("key", "")
+            if (key.isEmpty()) continue
+            val value = item.opt("value")
+            val values = when (value) {
+                is JSONArray -> (0 until value.length()).mapNotNull { position ->
+                    value.optString(position, "").takeIf { it.isNotEmpty() }
+                }
+                null, JSONObject.NULL -> emptyList()
+                else -> listOf(value.toString())
+            }
+            result += FormCondition(
+                key = key,
+                op = item.optString("op", "eq"),
+                values = values,
+            )
+        }
+        return result
     }
 
     private fun parseMessage(message: JSONObject): List<ChatRow> {
@@ -556,6 +613,42 @@ object ChatParser {
             else -> null
         }
         val metadata = state?.optJSONObject("metadata")
+        val name = part.optString("name", "tool").ifEmpty { "tool" }
+
+        // The `question` tool keeps its prompts and answers in the transcript after the run
+        // settles. Parsing them here lets the adapter paint a Q&A card instead of raw JSON.
+        val questions = ArrayList<ToolQuestion>()
+        if (name == "question") {
+            inputObject?.optJSONArray("questions")?.let { array ->
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val question = item.optString("question", "").trim()
+                    if (question.isEmpty()) continue
+                    questions += ToolQuestion(question, item.optString("header", "").trim())
+                }
+            }
+            if (questions.isEmpty()) {
+                val question = inputObject?.optString("question", "").orEmpty().trim()
+                if (question.isNotEmpty()) {
+                    questions += ToolQuestion(question, inputObject?.optString("header", "").orEmpty())
+                }
+            }
+        }
+        val questionAnswers = ArrayList<List<String>>()
+        metadata?.optJSONArray("answers")?.let { array ->
+            for (index in 0 until array.length()) {
+                when (val item = array.opt(index)) {
+                    is JSONArray -> {
+                        val values = ArrayList<String>()
+                        for (value in 0 until item.length()) {
+                            item.optString(value, "").takeIf { it.isNotBlank() }?.let(values::add)
+                        }
+                        questionAnswers += values
+                    }
+                    is String -> if (item.isNotBlank()) questionAnswers += listOf(item)
+                }
+            }
+        }
 
         val patches = ArrayList<FilePatch>()
         metadata?.optJSONArray("files")?.let { array ->
@@ -585,7 +678,6 @@ object ChatParser {
             }
         }
 
-        val name = part.optString("name", "tool").ifEmpty { "tool" }
         val path = inputString(inputObject, "path", "filePath", "file_path")
         val command = inputString(inputObject, "command")
         val url = inputString(inputObject, "url")
@@ -621,6 +713,8 @@ object ChatParser {
                 ?: (time?.optLong("created", 0L) ?: 0L),
             completedAt = time?.optLong("completed", 0L) ?: 0L,
             metadataJson = metadata?.takeIf { it.length() > 0 }?.toString(2),
+            questions = questions,
+            questionAnswers = questionAnswers,
         )
     }
 

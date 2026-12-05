@@ -100,6 +100,8 @@ Everything else opens the existing modal dialog:
 - single choice as radio buttons;
 - multiselect as checkboxes;
 - custom text and multiline text;
+- conditional fields: a field with `when` guards stays hidden until the answers it depends on
+  match, and hidden fields are left out of the posted answer;
 - required-field checking before send.
 
 Both presentations call `submitForm()`, which posts the reply and removes the request from the
@@ -142,10 +144,17 @@ run. A dismissal lets the tool receive "the user dismissed this question".
 UI bindings are exercised by the CI debug build; the repository has no instrumentation tests
 for Views.
 
+## Historical questions
+
+An answered `question` tool stays in the transcript. `ChatParser.parseTool()` reads its
+`input.questions` (prompt and header) and `metadata.answers` (one string list per question), and
+`ChatAdapter.bindTool()` paints the prompts with their answers above the tool details. The block
+stays visible when the card is collapsed, so the conversation keeps the decision; a failed call
+shows "Đã bỏ qua", and a running one shows "Đang chờ trả lời…".
+
 ## Known limitations
 
 - A subagent's question is surfaced, but its own transcript is not opened in place.
-- Conditional fields (`when`) are not implemented yet.
 - Multi-question forms are answered on one page rather than paged like the reference client.
 - An ambiguous reply failure is not re-read from `/api/session/<id>/form/<id>`; the reference
   re-reads the form state to decide whether the answer landed.

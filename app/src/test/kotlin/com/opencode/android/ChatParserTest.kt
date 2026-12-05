@@ -169,6 +169,66 @@ class ChatParserTest {
     }
 
     @Test
+    fun questionToolKeepsPromptsAndAnswers() {
+        val message = JSONObject()
+            .put("id", "msg_7")
+            .put("type", "assistant")
+            .put(
+                "content",
+                JSONArray().put(
+                    JSONObject()
+                        .put("type", "tool")
+                        .put("id", "tool3")
+                        .put("name", "question")
+                        .put(
+                            "state",
+                            JSONObject()
+                                .put("status", "completed")
+                                .put(
+                                    "input",
+                                    JSONObject().put(
+                                        "questions",
+                                        JSONArray()
+                                            .put(
+                                                JSONObject()
+                                                    .put("header", "Database")
+                                                    .put(
+                                                        "question",
+                                                        "Which database should I use?",
+                                                    ),
+                                            )
+                                            .put(
+                                                JSONObject()
+                                                    .put("header", "Cache")
+                                                    .put("question", "Enable the cache?"),
+                                            ),
+                                    ),
+                                )
+                                .put(
+                                    "metadata",
+                                    JSONObject().put(
+                                        "answers",
+                                        JSONArray()
+                                            .put(JSONArray().put("PostgreSQL"))
+                                            .put(JSONArray().put("yes")),
+                                    ),
+                                ),
+                        ),
+                ),
+            )
+
+        val tool = page(message).rows.filterIsInstance<ChatRow.Tool>().single()
+        assertTrue(tool.call.isQuestion)
+        assertEquals("Câu hỏi", tool.call.displayName)
+        assertEquals(
+            listOf("Which database should I use?", "Enable the cache?"),
+            tool.call.questions.map { it.question },
+        )
+        assertEquals(listOf("Database", "Cache"), tool.call.questions.map { it.header })
+        assertEquals(listOf(listOf("PostgreSQL"), listOf("yes")), tool.call.questionAnswers)
+    }
+
+    @Test
     fun retryBecomesItsOwnNotice() {
         val message = JSONObject()
             .put("id", "msg_6")

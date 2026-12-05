@@ -395,6 +395,35 @@ class ChatAdapter(
             )
         }
 
+        // An answered question is part of the conversation, so its prompts and answers stay
+        // visible even when the rest of the tool card is collapsed.
+        if (call.isQuestion) {
+            call.questions.forEachIndexed { index, question ->
+                val heading = question.header.ifBlank { "Câu hỏi ${index + 1}" }
+                content.addView(
+                    ChatUi.label(context, heading, ChatUi.primary(context)).apply {
+                        setPadding(0, dp(context, 8), 0, dp(context, 2))
+                    },
+                )
+                content.addView(ChatUi.text(context, question.question, 13f, ChatUi.onSurface(context)))
+                val answers = call.questionAnswers.getOrNull(index).orEmpty()
+                val answer = when {
+                    answers.isNotEmpty() -> answers.joinToString(", ")
+                    call.failed -> "Đã bỏ qua"
+                    call.running -> "Đang chờ trả lời…"
+                    else -> "Chưa trả lời"
+                }
+                content.addView(
+                    ChatUi.text(
+                        context,
+                        "→ $answer",
+                        13f,
+                        if (answers.isEmpty()) ChatUi.outline(context) else ChatUi.success(context),
+                    ).apply { setPadding(dp(context, 12), dp(context, 2), 0, 0) },
+                )
+            }
+        }
+
         if (open) {
             if (call.patches.isNotEmpty()) {
                 call.patches.forEach { patch ->
@@ -446,15 +475,15 @@ class ChatAdapter(
                     },
                 )
             }
-            if (call.output.isNotBlank()) {
+            if (call.output.isNotBlank() && !call.isQuestion) {
                 content.addView(
                     ChatUi.code(context, call.output).apply {
                         setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
                     },
                 )
             }
-            if (call.output.isBlank() && call.patches.isEmpty() && call.todos.isEmpty() &&
-                call.inputJson.isNotBlank()
+            if (!call.isQuestion && call.output.isBlank() && call.patches.isEmpty() &&
+                call.todos.isEmpty() && call.inputJson.isNotBlank()
             ) {
                 content.addView(
                     ChatUi.code(context, call.inputJson).apply {

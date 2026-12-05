@@ -64,7 +64,7 @@ marked `n/a` rather than "missing".
 | Live streaming refresh | Done | SSE + debounced transcript read |
 | Token/cost/duration footer | Done | On the final assistant text part |
 | Compaction and error notices | Done | `ChatRow.Note` |
-| Historical `question` tool result | Partial | Rendered as a generic tool card; reference renders the answered questions |
+| Historical `question` tool result | Done | Rendered as a card with the prompts and the recorded answers (`ToolCallData.questions`/`questionAnswers`) |
 | Subagent transcript stack | Missing | Reference opens a child session in place |
 
 ### Composer
@@ -91,7 +91,7 @@ marked `n/a` rather than "missing".
 | Single-choice question answered inline | **Done (this change)** | One-field questions paint their options directly in the transcript card |
 | Multiselect + custom answer inline | **Done (this change)** | Checkboxes and a "Khác…" field with a send button |
 | Complex multi-field forms | Done | Modal form dialog with typed inputs |
-| Conditional fields (`when`) | Missing | Reference hides fields until their condition matches |
+| Conditional fields (`when`) | Done | Dialog hides a field until its guard matches the answers so far; hidden fields are not submitted |
 | Field validation | Done | Required/blank, pattern, min/max length, min/max number, multiselect counts, email and URI formats; date/date-time formats are not checked |
 | Multiple question pages | Missing | Reference pages through a form's questions |
 | Questions from subagent sessions | Done | Pending lists include the open session's descendants (`descendantSessionIds`) |
@@ -134,9 +134,9 @@ marked `n/a` rather than "missing".
 
 Priorities are ordered by how much they block normal use of the local runtime.
 
-1. **Question/permission answering** — inline options, multiselect/custom answers, validation
-   and subagent questions landed in this change; next are conditional fields and a composer
-   request dock.
+1. **Question/permission answering** — inline options, multiselect/custom answers, validation,
+   conditional fields and subagent questions landed in this change; next are multi-question
+   paging and a composer request dock.
 2. **Composer parity** — per-session drafts, queued prompts, slash/`@` autocomplete.
 3. **Transcript parity** — render the answered `question` tool result, subagent stack,
    unread state.

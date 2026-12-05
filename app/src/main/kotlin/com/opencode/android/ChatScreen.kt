@@ -7,8 +7,10 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.view.Gravity
@@ -1653,8 +1655,37 @@ class ChatScreen(
         }
         scroll.addView(box)
         val inputs = ArrayList<FieldInput>()
+        val fieldViews = ArrayList<FieldView>()
+        var updatingVisibility = false
+
+        // Fields can carry `when` guards. Conditions are evaluated in declaration order against
+        // the answers typed so far, so a hidden field also drops out of the submitted answer.
+        fun refreshVisibility() {
+            if (updatingVisibility) return
+            updatingVisibility = true
+            try {
+                val answers = LinkedHashMap<String, Any?>()
+                for (view in fieldViews) {
+                    val visible = view.field.conditions.all { it.matches(answers[it.key]) }
+                    view.visible = visible
+                    for (index in view.start until view.end) {
+                        box.getChildAt(index)?.visibility =
+                            if (visible) View.VISIBLE else View.GONE
+                    }
+                    if (visible) {
+                        val value = runCatching { view.getter() }.getOrNull()
+                        if (value != null && !isBlankAnswer(value)) {
+                            answers[view.field.key] = value
+                        }
+                    }
+                }
+            } finally {
+                updatingVisibility = false
+            }
+        }
 
         request.fields.forEach { field ->
+            val start = box.childCount
             val caption = TextView(activity).apply {
                 text = (field.title ?: field.key) + if (field.required) " *" else ""
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -1798,7 +1829,12 @@ class ChatScreen(
                     }
                 }
             }
+            val getter = inputs.lastOrNull { it.key == field.key }?.getter ?: { null }
+            fieldViews += FieldView(field, start, box.childCount, getter)
         }
+
+        watchFormInputs(box) { refreshVisibility() }
+        refreshVisibility()
 
         if (request.fields.isEmpty()) {
             box.addView(
@@ -1820,6 +1856,8 @@ class ChatScreen(
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val answer = JSONObject()
                 for (input in inputs) {
+                    val fieldView = fieldViews.firstOrNull { it.field.key == input.key }
+                    if (fieldView != null && !fieldView.visible) continue
                     val value = try {
                         input.getter()
                     } catch (e: Exception) {
@@ -1914,6 +1952,36 @@ class ChatScreen(
         return null
     }
 
+    /** Re-evaluates conditional fields whenever one of their inputs changes. */
+    private fun watchFormInputs(view: View, onChange: () -> Unit) {
+        when (view) {
+            is RadioGroup -> view.setOnCheckedChangeListener { _, _ -> onChange() }
+            is CheckBox -> view.setOnCheckedChangeListener { _, _ -> onChange() }
+            is EditText -> view.addTextChangedListener(
+                object : TextWatcher {
+                    override fun beforeTextChanged(
+                        text: CharSequence?,
+                        start: Int,
+                        count: Int,
+                        after: Int,
+                    ) = Unit
+
+                    override fun onTextChanged(
+                        text: CharSequence?,
+                        start: Int,
+                        before: Int,
+                        count: Int,
+                    ) = onChange()
+
+                    override fun afterTextChanged(text: Editable?) = Unit
+                },
+            )
+            is ViewGroup -> for (index in 0 until view.childCount) {
+                watchFormInputs(view.getChildAt(index), onChange)
+            }
+        }
+    }
+
     private fun submitForm(request: FormRequest, answer: JSONObject) {
         val active = client ?: return
         val directory = session?.directory ?: OpenCodeSettings.workspaceDir(activity)
@@ -1993,6 +2061,15 @@ class ChatScreen(
         val key: String,
         val required: Boolean,
         val getter: () -> Any?,
+    )
+
+    /** A field's child range in the dialog plus whether its `when` guards currently pass. */
+    private data class FieldView(
+        val field: FormField,
+        val start: Int,
+        val end: Int,
+        val getter: () -> Any?,
+        var visible: Boolean = true,
     )
 
     private data class PendingAttachment(

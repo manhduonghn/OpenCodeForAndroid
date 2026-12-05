@@ -78,6 +78,69 @@ class FormParserTest {
     }
 
     @Test
+    fun conditionalFieldsCarryTheirWhenGuards() {
+        val form = request(
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("key", "mode")
+                        .put("type", "string")
+                        .put("title", "Chế độ")
+                        .put(
+                            "options",
+                            JSONArray()
+                                .put(JSONObject().put("value", "custom").put("label", "Tuỳ chỉnh"))
+                                .put(JSONObject().put("value", "auto").put("label", "Tự động")),
+                        ),
+                )
+                .put(
+                    JSONObject()
+                        .put("key", "command")
+                        .put("type", "string")
+                        .put("title", "Lệnh")
+                        .put(
+                            "when",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("key", "mode")
+                                    .put("op", "eq")
+                                    .put("value", "custom"),
+                            ),
+                        ),
+                )
+                .put(
+                    JSONObject()
+                        .put("key", "note")
+                        .put("type", "string")
+                        .put("title", "Ghi chú")
+                        .put(
+                            "when",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("key", "mode")
+                                    .put("op", "neq")
+                                    .put("value", "auto"),
+                            ),
+                        ),
+                ),
+        )
+
+        val command = form.fields[1]
+        val condition = command.conditions.single()
+        assertEquals("mode", condition.key)
+        assertEquals("eq", condition.op)
+        assertTrue(condition.matches("custom"))
+        assertFalse(condition.matches("auto"))
+        assertFalse(condition.matches(null))
+
+        val note = form.fields[2].conditions.single()
+        assertFalse(note.matches("auto"))
+        assertTrue(note.matches("custom"))
+        assertFalse(note.matches(JSONArray().put("custom").put("auto")))
+        assertTrue(note.matches(JSONArray().put("custom")))
+    }
+
+    @Test
     fun multiselectAndDefaultsAreParsed() {
         val form = request(
             JSONArray().put(
