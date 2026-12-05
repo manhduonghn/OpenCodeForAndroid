@@ -57,6 +57,9 @@ class FilesScreen(
     interface Listener {
         fun onOpenProject(directory: File)
 
+        /** Open the chat of [directory], creating a new session there when none exists yet. */
+        fun onOpenChat(directory: File)
+
         fun onOpenGitHub()
 
         /** Open [file] in the in-app editor. */
@@ -660,8 +663,8 @@ class FilesScreen(
                 listener.onOpenProject(current)
                 hide()
             }
-            // Leave the current folder (and any selection) and return to the chat right away.
-            R.id.action_files_back_to_chat -> hide()
+            // Open the chat in the folder being browsed instead of returning to the last session.
+            R.id.action_files_back_to_chat -> listener.onOpenChat(current)
             R.id.action_selection_copy -> copySelection(move = false)
             R.id.action_selection_move -> copySelection(move = true)
             R.id.action_selection_delete -> confirmDelete(selectedEntries().map { it.file })

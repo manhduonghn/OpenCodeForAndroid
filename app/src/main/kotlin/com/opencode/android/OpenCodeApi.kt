@@ -64,23 +64,41 @@ object OpenCodeApi {
         }
     }
 
+    /** Result of [createSession]: the HTTP status and the id when the server returned one. */
+    data class SessionCreation(val code: Int, val id: String?) {
+        val ok: Boolean get() = code in 200..299
+    }
+
     /**
      * Create a session in [directory]. The server derives the project list from the sessions, so
      * opening a folder this way makes it appear in the web UI.
      *
-     * @return the HTTP status code of the request.
+     * The id is needed by the caller that wants to open the new chat immediately; a caller that
+     * only registers the project can check [SessionCreation.ok].
      */
-    fun createSession(port: Int, secret: String, directory: String): Int {
+    fun createSession(port: Int, secret: String, directory: String): SessionCreation {
         val payload = JSONObject()
             .put("location", JSONObject().put("directory", directory))
             .toString()
-        return LoopbackHttp.post(
+        val response = LoopbackHttp.post(
             port = port,
             path = SESSION_PATH,
             secret = secret,
             body = payload,
             timeoutMs = 15000,
-        ).code
+        )
+        val id = try {
+            response.body?.let { body ->
+                JSONObject(body).optJSONObject("data")
+                    ?.optString("id", "")
+                    ?.trim()
+                    ?.takeIf { it.startsWith("ses_") }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not parse the created session", e)
+            null
+        }
+        return SessionCreation(response.code, id)
     }
 
     /** The latest OpenCode version published for this device, or null when offline. */

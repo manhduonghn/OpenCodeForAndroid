@@ -559,11 +559,12 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
                 override fun onCloneCompleted(directory: File) {
                     // A finished clone is the moment the user wants to see the files, so leave
-                    // GitHub and open the new checkout in Files.
+                    // GitHub and open the new checkout in Files. The checkout is not registered
+                    // as a chat by itself: the chat button of Files creates or reopens the
+                    // session in that folder, and a new chat from the start page stays in HOME.
                     githubScreen.hide()
                     filesScreen.show()
                     filesScreen.openDirectory(directory)
-                    registerProject(directory)
                 }
 
                 override fun onOpenDirectory(directory: File) {
@@ -645,6 +646,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             object : FilesScreen.Listener {
                 override fun onOpenProject(directory: File) {
                     openProject(directory)
+                }
+
+                override fun onOpenChat(directory: File) {
+                    openChatIn(directory)
                 }
 
                 override fun onOpenGitHub() {
@@ -1144,9 +1149,9 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /** Create a session in [directory] so the project appears in the web UI, then show it. */
     private fun openProject(directory: File) {
         if (::filesScreen.isInitialized) filesScreen.hide()
-        // Remember the folder for the next spawn and for the native terminal. The running server
-        // does not need a restart: every session carries its own location, and the shell tool
-        // resolves its cwd from that location instead of the process working directory.
+        // Remember the folder for the native terminal. The running server does not need a
+        // restart: every session carries its own location, and the shell tool resolves its cwd
+        // from that location instead of the process working directory.
         OpenCodeSettings.setWorkspaceDir(this, directory.absolutePath)
         showSnack(
             getString(R.string.opencode_picker_opening, directory.absolutePath),
@@ -1154,10 +1159,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         )
         val secret = gateway.password
         backgroundExecutor.execute {
-            val status = OpenCodeApi.createSession(PORT, secret, directory.absolutePath)
+            val result = OpenCodeApi.createSession(PORT, secret, directory.absolutePath)
             handler.post {
                 if (destroyed) return@post
-                if (status in 200..299) {
+                if (result.ok) {
                     closeSettings()
                     if (pageLoaded) {
                         webView.loadUrl("$baseUrl/")
@@ -1176,6 +1181,61 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
     }
 
+    /**
+     * Open the chat of [directory]: the most recent session already located there, or a new one
+     * when the folder has no chat yet. This is what the chat action of Files uses, so browsing a
+     * checkout and tapping chat works in that checkout instead of returning to the last session.
+     */
+    private fun openChatIn(directory: File) {
+        if (!directory.isDirectory) return
+        val target = directory.absoluteFile
+        if (::filesScreen.isInitialized) filesScreen.hide()
+        if (::terminalScreen.isInitialized) terminalScreen.hide()
+        if (settingsPanel.visibility == View.VISIBLE) closeSettings()
+        showSnack(
+            getString(R.string.opencode_files_chat_opening, target.absolutePath),
+            Snackbar.LENGTH_SHORT,
+        )
+        val secret = gateway.password
+        backgroundExecutor.execute {
+            val existing = OpenCodeApi.sessionList(PORT, secret, 3500)
+                ?.firstOrNull { session -> sameDirectory(session.directory, target.absolutePath) }
+            val created = if (existing == null) {
+                OpenCodeApi.createSession(PORT, secret, target.absolutePath)
+            } else {
+                null
+            }
+            val id = existing?.id ?: created?.id
+            handler.post {
+                if (destroyed) return@post
+                if (id != null) {
+                    OpenCodeSettings.setWorkspaceDir(this, target.absolutePath)
+                    if (pageLoaded) openSession(id) else pendingSessionId = id
+                } else {
+                    if (::filesScreen.isInitialized) filesScreen.show()
+                    showSnack(
+                        getString(R.string.opencode_files_chat_failed, target.absolutePath),
+                        actionText = getString(R.string.opencode_files_copy_path),
+                        action = { copyPath(target.absolutePath) },
+                    )
+                }
+            }
+        }
+    }
+
+    /** Compare session directories even when one side reached them through a symlink. */
+    private fun sameDirectory(first: String, second: String): Boolean {
+        if (first.isEmpty() || second.isEmpty()) return false
+        val left = File(first)
+        val right = File(second)
+        if (left.absolutePath == right.absolutePath) return true
+        return try {
+            left.canonicalPath == right.canonicalPath
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     private fun copyPath(path: String) {
         try {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -1186,19 +1246,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     }
 
     /* ------------------------------------------------------------------ GitHub */
-
-    /** Make a fresh checkout visible as a project of the local server. */
-    private fun registerProject(directory: File) {
-        if (!directory.isDirectory) return
-        // Record the checkout so the next server spawn and the native terminal start there. A
-        // running server must keep serving: the session itself is located in this directory, so
-        // its shell and file tools already see the new checkout without a restart.
-        OpenCodeSettings.setWorkspaceDir(this, directory.absolutePath)
-        val secret = gateway.password
-        backgroundExecutor.execute {
-            OpenCodeApi.createSession(PORT, secret, directory.absolutePath)
-        }
-    }
 
     /**
      * The GitHub token is passed to the server through its environment, which cannot change
@@ -1974,6 +2021,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         viewModel.configureShell(
             generation = credential.generation,
             allowRetry = RuntimeStateHolder.state.phase == RuntimePhase.STARTING,
+            homeDirectory = RuntimePaths.HOME,
         )
         Log.i(TAG, "Loading the paired OpenCode web UI")
         webView.loadUrl(gateway.authorizedUrl(credential.secret))

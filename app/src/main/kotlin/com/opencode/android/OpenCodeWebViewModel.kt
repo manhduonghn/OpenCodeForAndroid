@@ -152,6 +152,15 @@ class OpenCodeWebViewModel : ViewModel() {
     @Volatile
     private var shellAllowRetry = false
 
+    /**
+     * Directory a chat started from the home page must land in. The web app remembers the last
+     * project it used, so without this a new chat from the start page could inherit the checkout
+     * the user happened to browse last. The shell rewrites the location of a home-origin session
+     * creation to this directory.
+     */
+    @Volatile
+    private var shellHomeDirectory = ""
+
     /** The activity of the moment, used for the JavaScript dialogs and the file picker only. */
     var ui: Ui? = null
 
@@ -354,12 +363,14 @@ class OpenCodeWebViewModel : ViewModel() {
     }
 
     /**
-     * Give the injected shell the current supervisor generation and whether a cold-start retry is
-     * allowed. Native, not JavaScript, decides when retrying still makes sense.
+     * Give the injected shell the current supervisor generation, whether a cold-start retry is
+     * allowed and the directory a chat started from the home page should use. Native, not
+     * JavaScript, decides when retrying still makes sense.
      */
-    fun configureShell(generation: Int, allowRetry: Boolean) {
+    fun configureShell(generation: Int, allowRetry: Boolean, homeDirectory: String) {
         shellGeneration = generation
         shellAllowRetry = allowRetry
+        shellHomeDirectory = homeDirectory
         // If a document is already live, tell it to re-read the contract; the next navigation gets
         // it from HostBridge.contract() at document-start, so no global has to survive a reload.
         val view = webViewInstance ?: return
@@ -471,6 +482,7 @@ class OpenCodeWebViewModel : ViewModel() {
         fun contract(): String = org.json.JSONObject()
             .put("generation", shellGeneration)
             .put("allowRetry", shellAllowRetry)
+            .put("homeDirectory", shellHomeDirectory)
             .toString()
 
         @JavascriptInterface
@@ -586,12 +598,25 @@ class OpenCodeWebViewModel : ViewModel() {
                 lost: false,
                 authFailed: false,
                 pending: 0,
+                // True while the app is on the start page (or a draft opened from it). A chat
+                // created there is meant for HOME, not for the last project the app remembers.
+                homeDraft: true,
+                // A draft opened from a real session must keep that session's project; a draft
+                // opened from the start page is the one that defaults to HOME.
+                draftFromSession: false,
+                lastRoute: window.location.pathname || '/',
+                // Project selection captured when the start page was last entered. A fresh chat
+                // starts from HOME, but a project the user picks after entering the start page
+                // changes the stored selection and must be respected.
+                homeEntry: null,
                 generation: contract.generation || 0,
                 allowRetry: contract.allowRetry === true,
+                homeDirectory: contract.homeDirectory || '',
                 rebind: function () {
                   var next = readContract();
                   state.generation = next.generation || 0;
                   state.allowRetry = next.allowRetry === true;
+                  state.homeDirectory = next.homeDirectory || '';
                   reportRoute();
                 }
               };
@@ -604,7 +629,9 @@ class OpenCodeWebViewModel : ViewModel() {
               }
               function apiPath(input) {
                 try {
-                  var raw = typeof input === 'string' ? input : (input && input.url) || '';
+                  var raw = typeof input === 'string'
+                    ? input
+                    : (input && (input.url || input.href)) || '';
                   if (!raw) return '';
                   var url = new URL(raw, window.location.href);
                   if (url.origin !== window.location.origin) return '';
@@ -612,6 +639,84 @@ class OpenCodeWebViewModel : ViewModel() {
                 } catch (e) {
                   return '';
                 }
+              }
+              function routeIsHome(pathname) {
+                var path = pathname || window.location.pathname || '/';
+                return path === '' || path === '/' || path === '/new-session';
+              }
+              // Read the project selection the web app persisted in its layout store. It is plain
+              // JSON inside `localStorage`; the `.scoped` key is the current server scope, so it
+              // wins over an older `layout` key that may still exist after an upgrade.
+              function layoutHome(key) {
+                try {
+                  var data = JSON.parse(localStorage.getItem(key));
+                  var selection = data && data.home && data.home.selection;
+                  var directory = selection && selection.directory;
+                  return typeof directory === 'string' ? directory : null;
+                } catch (e) {
+                  return null;
+                }
+              }
+              function layoutKeys() {
+                var keys = [];
+                try {
+                  for (var i = 0; i < localStorage.length; i++) {
+                    var key = localStorage.key(i);
+                    if (key && key.indexOf('opencode.global.dat:layout') === 0) keys.push(key);
+                  }
+                } catch (e) {
+                  return [];
+                }
+                keys.sort(function (first, second) {
+                  return (first.indexOf('.scoped') >= 0 ? 0 : 1) -
+                    (second.indexOf('.scoped') >= 0 ? 0 : 1);
+                });
+                return keys;
+              }
+              function persistedHomeDirectory() {
+                var keys = layoutKeys();
+                for (var i = 0; i < keys.length; i++) {
+                  var directory = layoutHome(keys[i]);
+                  if (directory !== null) return directory;
+                }
+                return null;
+              }
+              // Rewrite the location of a chat created from the start page. The web app fills the
+              // draft from its remembered last project, which is why a new chat used to land in
+              // the last GitHub checkout. Browses made through Files create the session natively
+              // in the folder being viewed, so they never pass through this request.
+              function useHomeLocation(input, init) {
+                var home = state.homeDirectory;
+                if (!home || !state.homeDraft) return init;
+                // A draft opened from an existing session already carries that session's project.
+                if (state.draftFromSession) return init;
+                if (methodOf(input, init) !== 'POST') return init;
+                if (apiPath(input) !== '/api/session') return init;
+                if (!init || typeof init.body !== 'string') return init;
+                var body;
+                try {
+                  body = JSON.parse(init.body);
+                } catch (e) {
+                  return init;
+                }
+                if (!body || typeof body !== 'object') return init;
+                var location = body.location;
+                if (!location || typeof location !== 'object') {
+                  location = body.location = {};
+                }
+                // Opening a session, for example a Files chat, updates the stored selection too,
+                // so a non-empty value alone does not prove the user chose a project on the
+                // start page. Only a selection that changed after the page was entered is an
+                // explicit choice; otherwise the web app is falling back to the project it
+                // remembers and the chat belongs to HOME. The selection is persisted before the
+                // first message, which is when the session is actually created, so this also
+                // catches a project picked from the start page.
+                var baseline = state.homeEntry;
+                var current = persistedHomeDirectory();
+                if (baseline && current && current !== baseline) return init;
+                if (location.directory === home) return init;
+                location.directory = home;
+                return Object.assign({}, init, { body: JSON.stringify(body) });
               }
               function methodOf(input, init) {
                 if (init && init.method) return String(init.method).toUpperCase();
@@ -701,11 +806,16 @@ class OpenCodeWebViewModel : ViewModel() {
                   return fail(error, path);
                 });
               }
+              // Remember the selection the app starts with. It is only a baseline: entering the
+              // start page again captures the current value, and a change made while the page is
+              // open is what marks a selection as explicit.
+              state.homeEntry = persistedHomeDirectory();
               var nativeFetch = window.fetch;
               if (typeof nativeFetch !== 'function') return;
               window.fetch = function (input, init) {
                 var path = apiPath(input);
                 if (path) state.pending++;
+                init = useHomeLocation(input, init);
                 var request;
                 try {
                   request = fetchWithRetry(input, init, 0);
@@ -744,8 +854,35 @@ class OpenCodeWebViewModel : ViewModel() {
               // Single page app route: one bridge method, no second watcher script.
               function reportRoute() {
                 try {
-                  var match = location.pathname.match(/\/session\/([^\/?#]+)/);
+                  var path = location.pathname || '/';
+                  var previous = state.lastRoute || path;
+                  var match = path.match(/\/session\/([^\/?#]+)/);
                   var id = match ? decodeURIComponent(match[1]) : '';
+                  // A real session route leaves the home origin behind. A draft route (a
+                  // non-`ses_` id) keeps the origin it was opened from, so the flag is only
+                  // cleared once the app actually shows a session with its own directory.
+                  if (routeIsHome(path)) {
+                    state.homeDraft = true;
+                    // Entering the start page again from a chat makes the remembered project
+                    // stale for a fresh chat, so use the value at this moment as the baseline.
+                    // A selection changed while staying on the start page is explicit.
+                    if (!routeIsHome(previous)) {
+                      state.homeEntry = persistedHomeDirectory();
+                    }
+                    if (path === '/new-session') {
+                      if (!routeIsHome(previous) && /\/session\/ses_/.test(previous)) {
+                        state.draftFromSession = true;
+                      } else if (previous !== '/new-session') {
+                        state.draftFromSession = false;
+                      }
+                    } else {
+                      state.draftFromSession = false;
+                    }
+                  } else if (id.indexOf('ses_') === 0) {
+                    state.homeDraft = false;
+                    state.draftFromSession = false;
+                  }
+                  state.lastRoute = path;
                   if (bridge && typeof bridge.setSession === 'function') bridge.setSession(id);
                 } catch (e) {}
               }

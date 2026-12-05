@@ -205,18 +205,15 @@ object OpenCodeSettings {
     }
 
     /**
-     * Default folder of the server process and of the native terminal. The CLI derives its
-     * default location from `getcwd()` when a request omits one; sessions send their own
-     * `location[directory]`, so a running server does not have to match the active session. A
-     * stale or unreadable preference falls back to the app home instead of breaking the spawn.
+     * Starting folder of the native terminal. The server process always runs in
+     * [RuntimePaths.HOME]; only the terminal follows the folder the user opened from Files. The
+     * last browsed folder is a fallback for installs that never opened a chat, and a stale or
+     * unreadable path falls back to the app home instead of breaking the launch.
      */
     fun workspaceDir(context: Context): String {
         val prefs = prefs(context)
         val candidates = listOfNotNull(
             prefs.getString(KEY_WORKSPACE_DIR, null),
-            // Installs upgrading to this fix never recorded an explicit workspace. The Files
-            // screen already remembers the cloned project, so use it instead of silently
-            // starting the server and the shell in HOME (which hides the files from the agent).
             lastFilesDir(context),
         )
         return candidates.firstNotNullOfOrNull { path ->
@@ -225,19 +222,19 @@ object OpenCodeSettings {
     }
 
     /**
-     * Remember the checkout used as the server's default location when it is (re)spawned and as
-     * the starting folder of the native terminal.
+     * Remember the folder the native terminal should start in. The server itself always runs in
+     * [RuntimePaths.HOME], and each session carries its own location for the shell and file tools.
      *
      * @return true when the stored path changed. A caller must not restart the running server for
-     * this alone: each session has its own location, and the shell tool resolves its cwd from it.
+     * this alone.
      */
     fun setWorkspaceDir(context: Context, path: String): Boolean {
         val directory = File(path)
         if (!directory.isDirectory || !directory.canRead()) return false
         val normalized = directory.absolutePath
         if (prefs(context).getString(KEY_WORKSPACE_DIR, null) == normalized) return false
-        // The foreground service can spawn the server immediately after a project is opened;
-        // commit so its ProcessBuilder cannot observe the old workspace.
+        // The native terminal may be launched right after a project is opened; commit so it
+        // cannot observe the old folder.
         prefs(context).edit().putString(KEY_WORKSPACE_DIR, normalized).commit()
         return true
     }

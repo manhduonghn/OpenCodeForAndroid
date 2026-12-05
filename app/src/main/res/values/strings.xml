@@ -286,6 +286,8 @@
     <string name="opencode_files_options_for">Tuỳ chọn cho %1$s</string>
     <string name="opencode_files_back">Quay lại</string>
     <string name="opencode_files_back_to_chat">Về chat</string>
+    <string name="opencode_files_chat_opening">Đang mở chat trong %1$s…</string>
+    <string name="opencode_files_chat_failed">Không mở được chat trong thư mục: %1$s</string>
 
     <!-- Git in Files -->
     <string name="opencode_files_git_title">Git • %1$s</string>

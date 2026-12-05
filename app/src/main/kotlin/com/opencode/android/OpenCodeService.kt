@@ -442,10 +442,12 @@ class OpenCodeService : Service() {
         OpenCodeBootstrap.refreshResolvConf(this)
 
         val builder = ProcessBuilder("/system/bin/sh", "-c", command)
-        // The CLI takes its default location from getcwd(), so start in the folder the user last
-        // opened. A session keeps its own location for the shell and file tools; this only makes
-        // requests that omit a location land in the expected project.
-        builder.directory(File(OpenCodeSettings.workspaceDir(this)))
+        // The CLI takes its default location from getcwd(). Start in HOME, never in the last
+        // checkout: the server's default location backs the home page and any request that omits
+        // one, and pinning it here is what keeps a fresh chat from silently landing in the last
+        // GitHub clone. A session still carries its own `location.directory` for the shell and
+        // file tools, so opening a folder in Files continues to work in that folder.
+        builder.directory(File(RuntimePaths.HOME))
         builder.redirectErrorStream(true)
         val service = this
         val gitHubToken = System.getenv("GH_TOKEN")?.takeIf { it.isNotEmpty() }
@@ -1283,9 +1285,9 @@ class OpenCodeService : Service() {
                 sessions.firstOrNull { it.id == id }
             }
             ?: sessions.firstOrNull()
-        // Keep the last checkout for the next spawn and for the native terminal, but do not
-        // respawn a running server when the user switches session. The server resolves the shell
-        // cwd from the request's location, and the session already carries its own directory.
+        // Only the native terminal follows the active session: the server process always runs in
+        // HOME, and the session keeps its own location for the shell and file tools. Keeping this
+        // preference in sync does not affect the server default or the home page any more.
         active?.directory?.takeIf { it.isNotEmpty() }?.let { directory ->
             OpenCodeSettings.setWorkspaceDir(this, directory)
         }

@@ -37,7 +37,7 @@
         android:icon="@drawable/ic_git_repo"
         android:title="@string/opencode_files_open_project"
         app:showAsAction="never" />
-    <!-- Always visible: leave any folder and go straight back to the chat WebView. -->
+    <!-- Always visible: open the chat of the folder currently being browsed. -->
     <item
         android:id="@+id/action_files_back_to_chat"
         android:icon="@drawable/ic_session"
