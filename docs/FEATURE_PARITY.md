@@ -1,0 +1,154 @@
+# Feature parity with `anomalyco/opencode-android`
+
+This document tracks how this app (a self-contained Android runtime for OpenCode) compares
+with the reference Android client at
+[`anomalyco/opencode-android`](https://github.com/anomalyco/opencode-android) (branch `dev`).
+It is a living document: update the matrix when a feature lands, and keep the rationale for
+features that do not apply to this product.
+
+## The two products are not the same
+
+| | This app (`OpenCodeForAndroid`) | Reference (`anomalyco/opencode-android`) |
+|---|---|---|
+| Server | Runs the full OpenCode runtime inside the app, in its own Linux prefix | Connects to an OpenCode server on a computer |
+| Install | No Termux, no root; downloads packages and the npm binary | Pair with a desktop (`opencode pair --remote`) |
+| UI | Kotlin Views, Material 3 | Kotlin + Jetpack Compose, Material 3 Expressive |
+| Scope | Local workspace: chat, files, editor, terminal, git, GitHub | Remote workspace: chat, media, voice, sharing, notifications |
+| Spec | This README and `docs/` | The iOS OpenCode app, file by file in `docs/parity` |
+
+Because the server location differs, some reference features are **not applicable** here
+(pairing, multiple remote servers, push notifications about a remote computer). Those are
+marked `n/a` rather than "missing".
+
+## Status legend
+
+- **Done** — implemented and covered by the app's own tests or CI build.
+- **Partial** — the core exists, but a reference behaviour is missing.
+- **Missing** — not implemented yet.
+- **n/a** — does not apply to the local-runtime product.
+
+## Matrix
+
+### Runtime and lifecycle
+
+| Area | Status | Notes |
+|---|---|---|
+| Install packages without Termux | Done | `.deb` download, SHA-256 verification, path rewriting, ELF shebang patching |
+| Download and launch OpenCode | Done | npm platform package, `sha512` check, relocated glibc loader |
+| Boot/keep-alive/watchdog | Done | Foreground service, boot receiver, pkg receiver, watchdog |
+| Update OpenCode | Done | `OpenCodeRelease` + `UpdatesController` |
+| Update the app itself | Partial | Release check exists; compare with the reference's in-app update flow |
+| Remote servers / pairing | n/a | The server always runs in this app |
+| Multiple servers | n/a | One local server; sessions may target different project directories |
+| Diagnostics / crash reports | Partial | Reference has a diagnostics journal and problem-report sheet; this app deliberately keeps no diagnostics files |
+
+### Sessions and drawer
+
+| Area | Status | Notes |
+|---|---|---|
+| Session list, create, rename, archive, delete | Done | Native drawer in `ChatScreen` |
+| Search sessions | Done | By title or project directory |
+| Session lineage / subagents | Partial | Transcript parses subagent tool calls; pending questions from child sessions are not surfaced yet (see roadmap) |
+| Unread/badge state | Missing | Reference tracks unread sessions and app icon badges |
+| Inbox sidebar / saved filters | Missing | Reference experiment |
+| Share a session | Missing | Reference exports/shares |
+
+### Transcript
+
+| Area | Status | Notes |
+|---|---|---|
+| User/assistant text, Markdown, code | Done | Native `MarkdownRenderer` |
+| Reasoning / thinking blocks | Done | Collapsible |
+| Tool cards (shell, patches, todos) | Done | Collapsible, syntax-highlighted paths |
+| File/image attachments in prompts | Done | `data:` URIs + `displayText` |
+| Live streaming refresh | Done | SSE + debounced transcript read |
+| Token/cost/duration footer | Done | On the final assistant text part |
+| Compaction and error notices | Done | `ChatRow.Note` |
+| Historical `question` tool result | Partial | Rendered as a generic tool card; reference renders the answered questions |
+| Subagent transcript stack | Missing | Reference opens a child session in place |
+
+### Composer
+
+| Area | Status | Notes |
+|---|---|---|
+| Text input + send + stop | Done | |
+| File attachments | Done | Picker, size cap, inline `data:` upload |
+| Model picker | Done | Includes variants |
+| Agent picker | Done | |
+| Slash commands / autocomplete | Missing | Reference autocompletes commands, mentions and sessions |
+| `@file` / `@agent` mentions | Missing | |
+| Draft persistence per session | Partial | Last session is remembered; per-session drafts are not |
+| Queued prompts while running | Missing | Reference queues undelivered prompts |
+| Voice dictation | Missing | Reference has live dictation |
+| Request dock in the composer | Partial | Questions/permissions render as transcript cards and a dialog; reference docks them in the composer |
+
+### Questions, permissions and forms
+
+| Area | Status | Notes |
+|---|---|---|
+| Permission requests (reject / once / always) | Done | |
+| Form requests (`/api/form`) | Done | See [QUESTION_ANSWERING.md](QUESTION_ANSWERING.md) |
+| Single-choice question answered inline | **Done (this change)** | One-field questions paint their options directly in the transcript card |
+| Multiselect + custom answer inline | **Done (this change)** | Checkboxes and a "Khác…" field with a send button |
+| Complex multi-field forms | Done | Modal form dialog with typed inputs |
+| Conditional fields (`when`) | Missing | Reference hides fields until their condition matches |
+| Field validation (pattern, min/max, formats) | Partial | Required/blank is checked; pattern and format are not |
+| Multiple question pages | Missing | Reference pages through a form's questions |
+| Questions from subagent sessions | Missing | Pending lists are filtered to the open session (and `global`) |
+| Form reply retry / settle detection | Missing | Reference re-reads form state after an ambiguous failure |
+
+### Workspace tools (this app only)
+
+| Area | Status | Notes |
+|---|---|---|
+| Files browser | Done | |
+| Text editor + Markdown preview | Done | Native renderer, sandboxed preview |
+| Terminal | Done | Native PTY + emulator |
+| Git changes/diff | Done | |
+| GitHub repos/files | Done | |
+| Image preview | Done | |
+| Browser | n/a / Missing | Reference embeds a full browser; this app opens external links |
+| Media viewer (video/audio galleries) | Missing | |
+
+### System integration
+
+| Area | Status | Notes |
+|---|---|---|
+| Foreground service + notification | Done | |
+| App shortcuts / share targets | Partial | Check the manifest against the reference's share inbox |
+| Push notifications for remote prompts | n/a | Local server |
+| Screen-awake during a run/call | Missing | Reference `ScreenAwakeClient` |
+| Voice calls | Missing | Reference feature |
+
+### Design and accessibility
+
+| Area | Status | Notes |
+|---|---|---|
+| Material You / dynamic color | Done | |
+| Day/night | Done | |
+| Motion/reduce-motion | Partial | Adapter animations exist; no single reduce-motion switch |
+| TalkBack labels | Partial | Semantic labels are present but not audited like the reference |
+| Localisation | Partial | Mixed Vietnamese UI strings and English docs/README |
+
+## Roadmap
+
+Priorities are ordered by how much they block normal use of the local runtime.
+
+1. **Question/permission answering** — inline option cards (this change); then conditional
+   fields, validation, subagent questions, and a composer request dock.
+2. **Composer parity** — per-session drafts, queued prompts, slash/`@` autocomplete.
+3. **Transcript parity** — render the answered `question` tool result, subagent stack,
+   unread state.
+4. **Session drawer** — unread badges, archived page, bulk actions.
+5. **Media** — image/file viewer, video/audio gallery, share sheet.
+6. **Settings** — a single settings surface for theme, model defaults, agent defaults,
+   experimental flags.
+7. **Voice** — dictation first, then live calls (only if the local runtime can host them).
+
+## How to update this document
+
+1. Verify the reference behaviour in `anomalyco/opencode-android` (`feature/…`, `server/…`,
+   `docs/parity/…`).
+2. Change the matrix row and add a one-line note with the file or endpoint involved.
+3. Add or update the focused design doc under `docs/` when the feature has its own contract.
+4. Link tests: JVM tests live in `app/src/test/kotlin/com/opencode/android/`.

@@ -98,6 +98,9 @@ class ChatScreen(
 
         override fun onForm(request: FormRequest) = showForm(request)
 
+        override fun onFormAnswer(request: FormRequest, answer: JSONObject) =
+            submitForm(request, answer)
+
         override fun onDismissForm(request: FormRequest) = dismissForm(request)
 
         override fun onLoadEarlier() = loadEarlier()
@@ -849,8 +852,15 @@ class ChatScreen(
                 session = info.copy(active = runningNow)
                 latestRows = page.rows
                 if (olderRows.isEmpty()) olderCursor = page.nextCursor
-                pendingPermissions = permissions.filter { it.sessionID == id }
-                pendingForms = forms.filter { it.sessionID == id || it.sessionID == "global" }
+                val nextPermissions = permissions.filter { it.sessionID == id }
+                val nextForms = forms.filter { it.sessionID == id || it.sessionID == "global" }
+                // A question/permission that just arrived is the one thing the user has to act on;
+                // bring the transcript down to it instead of leaving it below the fold.
+                val attentionGrew =
+                    nextPermissions.size + nextForms.size > pendingPermissions.size + pendingForms.size
+                if (attentionGrew) stickToBottom = true
+                pendingPermissions = nextPermissions
+                pendingForms = nextForms
                 connected = true
                 everConnected = true
                 val recentlySent = sentAt != 0L &&
@@ -921,8 +931,13 @@ class ChatScreen(
                         val eventSession = data?.optString("sessionID", "")
                             .orEmpty()
                             .takeIf { it.isNotEmpty() }
+                        // A permission or form event can belong to a subagent session, whose id is
+                        // not the open one. The pending list is location-scoped, so a read here
+                        // still surfaces the prompt instead of only refreshing the drawer.
+                        val attention = type.startsWith("form.") || type.startsWith("permission.")
                         when {
                             type == "server.connected" -> scheduleRefresh(150)
+                            attention -> scheduleRefresh(120)
                             eventSession != null && eventSession != session?.id ->
                                 handler.removeCallbacks(sessionListRunnable).also {
                                     handler.postDelayed(sessionListRunnable, 1_500)

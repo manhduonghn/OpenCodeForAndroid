@@ -12,10 +12,14 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.color.MaterialColors
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 /**
@@ -34,6 +38,7 @@ class ChatAdapter(
     interface Listener {
         fun onPermission(request: PermissionRequest, decision: String)
         fun onForm(request: FormRequest)
+        fun onFormAnswer(request: FormRequest, answer: JSONObject)
         fun onDismissForm(request: FormRequest)
         fun onLoadEarlier()
         fun onOpenPath(path: String)
@@ -577,6 +582,7 @@ class ChatAdapter(
     }
 
     private fun bindForm(root: LinearLayout, row: ChatRow.Form) {
+        val request = row.request
         root.setPadding(dp(context, 4), dp(context, 6), dp(context, 4), dp(context, 6))
         val card = ChatUi.card(context)
         card.setStrokeWidth(dp(context, 1))
@@ -585,22 +591,138 @@ class ChatAdapter(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10))
         }
-        content.addView(ChatUi.label(context, "Câu hỏi từ OpenCode", ChatUi.primary(context)))
         content.addView(
-            ChatUi.text(context, row.request.title, 15f, ChatUi.onSurface(context)).apply {
+            ChatUi.label(
+                context,
+                if (request.isQuestion) "Câu hỏi từ OpenCode" else "Biểu mẫu từ OpenCode",
+                ChatUi.primary(context),
+            ),
+        )
+        content.addView(
+            ChatUi.text(context, request.title, 15f, ChatUi.onSurface(context)).apply {
                 setPadding(0, dp(context, 4), 0, dp(context, 6))
             },
         )
-        row.request.fields.forEach { field ->
-            val title = field.title ?: field.key
-            content.addView(
-                ChatUi.text(
-                    context,
-                    "• $title" + if (field.required) " *" else "",
-                    13f,
-                    ChatUi.onSurfaceVariant(context),
-                ).apply { setPadding(0, dp(context, 2), 0, 0) },
+        // The question tool sends one choice field. Painting its options straight into the card
+        // means the user can answer with one tap instead of opening a dialog whose choices are
+        // hidden behind a "Trả lời" button first.
+        val inline = request.fields.singleOrNull()
+            ?.takeIf { request.isQuestion && it.options.isNotEmpty() }
+        if (inline != null) {
+            bindInlineQuestion(content, request, inline)
+        } else {
+            request.fields.forEach { field ->
+                val title = field.title ?: field.key
+                content.addView(
+                    ChatUi.text(
+                        context,
+                        "• $title" + if (field.required) " *" else "",
+                        13f,
+                        ChatUi.onSurfaceVariant(context),
+                    ).apply { setPadding(0, dp(context, 2), 0, 0) },
+                )
+                if (!field.description.isNullOrBlank()) {
+                    content.addView(
+                        ChatUi.text(
+                            context,
+                            field.description.orEmpty(),
+                            11f,
+                            ChatUi.onSurfaceVariant(context),
+                        ).apply { setPadding(dp(context, 10), 0, 0, dp(context, 2)) },
+                    )
+                }
+            }
+            val actions = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            actions.addView(
+                ChatUi.button(context, "Bỏ qua").apply {
+                    setOnClickListener { listener.onDismissForm(request) }
+                },
             )
+            actions.addView(
+                ChatUi.button(context, "Trả lời", filled = true).apply {
+                    setOnClickListener { listener.onForm(request) }
+                },
+            )
+            content.addView(actions)
+        }
+        card.addView(content)
+        root.addView(card)
+    }
+
+    /**
+     * A one-field question, answered in place. Single choice options submit on tap; a multiselect
+     * or a "Khác…" answer gathers its values and submits through the same reply route.
+     */
+    private fun bindInlineQuestion(
+        content: LinearLayout,
+        request: FormRequest,
+        field: FormField,
+    ) {
+        if (!field.title.isNullOrBlank() && field.title != request.title) {
+            content.addView(
+                ChatUi.text(context, field.title.orEmpty(), 13f, ChatUi.onSurfaceVariant(context)).apply {
+                    setPadding(0, 0, 0, dp(context, 2))
+                },
+            )
+        }
+        if (!field.description.isNullOrBlank()) {
+            content.addView(
+                ChatUi.text(context, field.description.orEmpty(), 11f, ChatUi.onSurfaceVariant(context)).apply {
+                    setPadding(0, 0, 0, dp(context, 2))
+                },
+            )
+        }
+        val multi = field.type == "multiselect"
+        val checks = ArrayList<Pair<String, CheckBox>>()
+        if (multi) {
+            field.options.forEach { option ->
+                checks += option.value to CheckBox(context).apply {
+                    text = option.label
+                    tag = option.value
+                    setPadding(0, dp(context, 2), 0, dp(context, 2))
+                }
+                content.addView(checks.last().second)
+                if (!option.description.isNullOrBlank()) {
+                    content.addView(
+                        ChatUi.text(context, option.description.orEmpty(), 11f, ChatUi.onSurfaceVariant(context))
+                            .apply { setPadding(dp(context, 28), 0, 0, dp(context, 4)) },
+                    )
+                }
+            }
+        } else {
+            val choices = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            field.options.forEach { option ->
+                val button = ChatUi.button(context, option.label).apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(context, 4) }
+                    setOnClickListener {
+                        val answer = JSONObject().put(field.key, option.value)
+                        listener.onFormAnswer(request, answer)
+                    }
+                }
+                choices.addView(button)
+                if (!option.description.isNullOrBlank()) {
+                    choices.addView(
+                        ChatUi.text(context, option.description.orEmpty(), 11f, ChatUi.onSurfaceVariant(context))
+                            .apply { setPadding(dp(context, 12), 0, dp(context, 12), dp(context, 2)) },
+                    )
+                }
+            }
+            content.addView(choices)
+        }
+        val custom = if (field.custom) {
+            EditText(context).apply {
+                hint = "Khác…"
+                setSingleLine()
+            }.also { content.addView(it) }
+        } else {
+            null
         }
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -608,17 +730,36 @@ class ChatAdapter(
         }
         actions.addView(
             ChatUi.button(context, "Bỏ qua").apply {
-                setOnClickListener { listener.onDismissForm(row.request) }
+                setOnClickListener { listener.onDismissForm(request) }
             },
         )
-        actions.addView(
-            ChatUi.button(context, "Trả lời", filled = true).apply {
-                setOnClickListener { listener.onForm(row.request) }
-            },
-        )
+        // A single-choice field already submits when an option is tapped; the explicit button is
+        // only needed for a multiselect or for the free-form "Khác…" answer.
+        if (multi || custom != null) {
+            actions.addView(
+                ChatUi.button(context, "Gửi", filled = true).apply {
+                    setOnClickListener {
+                        val answer = JSONObject()
+                        if (multi) {
+                            val array = JSONArray()
+                            checks.forEach { (value, check) ->
+                                if (check.isChecked) array.put(value)
+                            }
+                            custom?.text?.toString()?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                                ?.let { array.put(it) }
+                            answer.put(field.key, array)
+                        } else {
+                            val text = custom?.text?.toString()?.trim().orEmpty()
+                            if (text.isEmpty()) return@setOnClickListener
+                            answer.put(field.key, text)
+                        }
+                        listener.onFormAnswer(request, answer)
+                    }
+                },
+            )
+        }
         content.addView(actions)
-        card.addView(content)
-        root.addView(card)
     }
 
     private fun bindEarlier(root: LinearLayout) {

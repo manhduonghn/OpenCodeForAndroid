@@ -1,0 +1,142 @@
+# Answering questions from the agent
+
+OpenCode lets the model ask the user a question through its `question` tool. The local server
+turns that tool call into a **form request**; this app renders the request in the native chat
+and posts the chosen answer back. This document describes the contract and the UI flow.
+
+## Server contract
+
+The app never talks to the `question` tool directly. It uses the same form routes as the
+reference client (`anomalyco/opencode-android`, `server/.../live/LiveRequests.kt`).
+
+| Step | Request |
+|---|---|
+| Read pending requests | `GET /api/form?location[directory]=<dir>` |
+| Answer | `POST /api/session/<sessionID>/form/<formID>/reply` with `{"answer": {...}}` |
+| Dismiss | `DELETE /api/session/<sessionID>/form/<formID>?message=<reason>` |
+| Global form answer | append `?location[directory]=<dir>` to the reply route |
+
+`GET /api/form` is location-scoped. A response item has this shape:
+
+```json
+{
+  "id": "frm_…",
+  "sessionID": "ses_…",
+  "title": "Which database should I use?",
+  "metadata": { "kind": "question" },
+  "fields": [
+    {
+      "key": "database",
+      "type": "string",
+      "title": "Database",
+      "description": "The engine for the new service",
+      "required": true,
+      "custom": true,
+      "options": [
+        { "value": "pg", "label": "PostgreSQL", "description": "Relational" },
+        { "value": "sqlite", "label": "SQLite" }
+      ]
+    }
+  ]
+}
+```
+
+`metadata.kind == "question"` is what distinguishes a question from an ordinary form.
+`sessionID` is `"global"` for requests that belong to no single session; the reply must carry
+the location query in that case.
+
+Field types the app understands:
+
+| `type` | Answer shape |
+|---|---|
+| `string` (with `options`) | the selected option's `value` |
+| `string` (no options) | the typed text |
+| `multiselect` | array of selected `value`s, plus any custom text |
+| `number` | a JSON number |
+| `integer` | a JSON integer |
+| `boolean` | `true` / `false` |
+| `external` | `true` once the external step is done |
+
+`custom: true` adds a free-form "Khác…" input next to the options. `required: true` means the
+answer must not be blank.
+
+## How the app discovers a request
+
+1. `ChatEventStream` keeps an SSE subscription to `/api/event`.
+2. Any `form.*` or `permission.*` event schedules a transcript refresh immediately, even when
+   the event's `sessionID` is not the open session (a subagent can ask).
+3. `refreshInternal()` reads the session, the transcript, `/api/form` and
+   `/api/permission/request` in one background pass.
+4. Pending forms and permissions are appended after the transcript rows, and the list scrolls
+   to them when a new request arrives.
+
+A slow poll (every 1.5 s while a run is active, plus a fallback when SSE is unavailable) keeps
+the same state correct when a frame is missed.
+
+## UI flow
+
+`ChatAdapter.bindForm()` chooses between two presentations.
+
+### Inline question (the common `question` tool shape)
+
+A question with **one field that has options** is painted directly in the transcript card:
+
+- the question title;
+- one full-width outlined button per option (single choice);
+- checkbox rows for `multiselect`;
+- an optional "Khác…" text field for `custom`;
+- **Bỏ qua** (dismiss) and, for multiselect/custom, **Gửi** (send).
+
+Tapping a single-choice option submits the answer immediately. No dialog, no hidden choices.
+
+### Complex form
+
+Everything else opens the existing modal dialog:
+
+- text, number/integer, boolean and external fields;
+- single choice as radio buttons;
+- multiselect as checkboxes;
+- custom text and multiline text;
+- required-field checking before send.
+
+Both presentations call `submitForm()`, which posts the reply and removes the request from the
+local pending list optimistically. A later refresh reconciles the true server state.
+
+## Answer construction
+
+The inline card builds the same `JSONObject` the dialog does:
+
+```json
+{ "database": "pg" }
+```
+
+For multiselect, unchecked values are omitted and the custom text, when non-empty, is appended
+to the JSON array. Empty single-choice text does not send: the user must pick an option or type
+something.
+
+## Dismissal
+
+`Bỏ qua` sends `DELETE /api/session/<session>/form/<formID>`. This is important: the agent's
+`question` tool is blocked until the request settles, so leaving it unanswered would hang the
+run. A dismissal lets the tool receive "the user dismissed this question".
+
+## Tests
+
+`app/src/test/kotlin/com/opencode/android/FormParserTest.kt` covers the parser boundary:
+
+- a question keeps its options in declaration order;
+- `isQuestion` comes from `metadata.kind`;
+- `multiselect`, `minItems`/`maxItems` and numeric defaults survive parsing;
+- an ordinary boolean form is not treated as a question.
+
+UI bindings are exercised by the CI debug build; the repository has no instrumentation tests
+for Views.
+
+## Known limitations
+
+- Only the open session's forms and `global` forms are listed. A subagent's question is
+  refreshed by events but filtered out until session-family tracking lands.
+- Conditional fields (`when`) and `pattern`/format validation are not implemented yet.
+- Multi-question forms are answered on one page rather than paged like the reference client.
+- An ambiguous reply failure is not re-read from `/api/session/<id>/form/<id>`; the reference
+  re-reads the form state to decide whether the answer landed.

@@ -324,6 +324,15 @@ position. Assistant replies show model, agent, token usage, cost and duration on
 the final text row; tool rows show status, duration and a coloured unified diff
 with `+N −M` stats; long transcripts load earlier pages on demand.
 
+When the model asks the user to choose (the `question` tool), the server exposes the
+request as a form. A one-field question is answered inline: its options are painted
+directly in the transcript card, and tapping one sends the answer. Multiselect and
+custom answers use checkboxes and a "Khác…" field; larger forms open the typed form
+dialog. The contract and the limitations are documented in
+[`docs/QUESTION_ANSWERING.md`](docs/QUESTION_ANSWERING.md), and parity with the
+reference Android client is tracked in
+[`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md).
+
 Motion is part of the native surfaces, not a decoration layer: new rows fade in while streaming
 updates stay still, tool and reasoning cards expand with a height/fade transition and a rotating
 chevron, live rows pulse, the boot stepper animates each stage, the boot panel cross-fades into the
