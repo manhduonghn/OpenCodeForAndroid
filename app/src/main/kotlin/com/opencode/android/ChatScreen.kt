@@ -132,6 +132,8 @@ class ChatScreen(
     private var olderCursor: String? = null
     private var pendingPermissions: List<PermissionRequest> = emptyList()
     private var pendingForms: List<FormRequest> = emptyList()
+    /** Prompts the server admitted while the run was live, still waiting in the inbox. */
+    private var pendingInputs: List<PendingInput> = emptyList()
     /** The open session plus its subagents; their requests belong in this transcript too. */
     private var familyIds: Set<String> = emptySet()
     /** Session whose unsent composer text is currently in [composer]. */
@@ -284,6 +286,7 @@ class ChatScreen(
             val page = active.messages(clean)
             val permissions = runCatching { active.permissions(info.directory) }.getOrDefault(emptyList())
             val forms = runCatching { active.forms(info.directory) }.getOrDefault(emptyList())
+            val inbox = runCatching { active.pendingInputs(clean) }.getOrDefault(emptyList())
             val runningNow = runCatching { clean in active.activeSessionIds() }
                 .getOrDefault(info.running)
             val family = sessionFamily(active, clean, permissions, forms)
@@ -298,6 +301,7 @@ class ChatScreen(
                 restoreDraft(clean)
                 pendingPermissions = permissions.filter { it.sessionID in family }
                 pendingForms = forms.filter { it.sessionID in family || it.sessionID == "global" }
+                pendingInputs = inbox
                 loading = false
                 connected = true
                 everConnected = true
@@ -581,7 +585,7 @@ class ChatScreen(
             text = "Gửi"
             isAllCaps = false
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
-            setOnClickListener { send() }
+            setOnClickListener { if (isRunning()) chooseDelivery() else send() }
         }
         actions.addView(
             iconButton(R.drawable.ic_file, "Đính kèm tệp") {
@@ -771,6 +775,9 @@ class ChatScreen(
      * A compact copy of the first pending request above the composer. For a one-field question
      * the options are tappable right there, so the answer is visible without scrolling the
      * transcript; larger forms offer a shortcut to the card.
+     *
+     * Prompts waiting in the server's inbox are listed here too: a queued message would otherwise
+     * be invisible, and the row lets the user promote it to steering, demote it, or cancel it.
      */
     private fun updateRequestDock() {
         requestDock.removeAllViews()
@@ -782,11 +789,60 @@ class ChatScreen(
                 it.sessionID == id || it.sessionID == "global" || it.sessionID in familyIds
             }
         }
-        if (form == null) {
+        val queued = pendingInputs.filter { !it.isCompaction }.take(3)
+        if (form == null && queued.isEmpty()) {
             requestDock.visibility = View.GONE
             return
         }
         requestDock.visibility = View.VISIBLE
+        if (form != null) {
+            val card = ChatUi.card(activity)
+            val content = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+            content.addView(
+                ChatUi.label(
+                    activity,
+                    if (form.isQuestion) "Câu hỏi đang chờ" else "Biểu mẫu đang chờ",
+                    ChatUi.primary(activity),
+                ),
+            )
+            content.addView(
+                ChatUi.text(activity, form.title, 14f, ChatUi.onSurface(activity)).apply {
+                    setPadding(0, dp(2), 0, dp(4))
+                },
+            )
+            val field = form.fields.singleOrNull()
+                ?.takeIf { form.isQuestion && it.options.isNotEmpty() && it.type != "multiselect" }
+            if (field != null) {
+                field.options.take(3).forEach { option ->
+                    content.addView(
+                        ChatUi.button(activity, option.label).apply {
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply { topMargin = dp(4) }
+                            setOnClickListener {
+                                submitForm(form, JSONObject().put(field.key, option.value))
+                            }
+                        },
+                    )
+                }
+            }
+            content.addView(
+                ChatUi.button(activity, if (field == null) "Trả lời" else "Xem tất cả")
+                    .apply {
+                        setOnClickListener { scrollToBottom(smooth = true) }
+                    },
+            )
+            card.addView(content)
+            requestDock.addView(card)
+        }
+        queued.forEach { input -> requestDock.addView(queuedInputCard(input)) }
+    }
+
+    private fun queuedInputCard(input: PendingInput): View {
         val card = ChatUi.card(activity)
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -795,40 +851,84 @@ class ChatScreen(
         content.addView(
             ChatUi.label(
                 activity,
-                if (form.isQuestion) "Câu hỏi đang chờ" else "Biểu mẫu đang chờ",
-                ChatUi.primary(activity),
+                if (input.delivery == "queue") "Đang xếp hàng" else "Sẽ chèn vào lượt chạy",
+                if (input.delivery == "queue") ChatUi.onSurfaceVariant(activity) else ChatUi.primary(activity),
             ),
         )
         content.addView(
-            ChatUi.text(activity, form.title, 14f, ChatUi.onSurface(activity)).apply {
-                setPadding(0, dp(2), 0, dp(4))
+            ChatUi.text(
+                activity,
+                input.text.take(240).ifBlank { "Tin nhắn đang chờ" },
+                14f,
+                ChatUi.onSurface(activity),
+            ).apply { setPadding(0, dp(2), 0, dp(4)) },
+        )
+        val actions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(
+            ChatUi.button(
+                activity,
+                if (input.delivery == "queue") "Chèn ngay" else "Xếp hàng",
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(8) }
+                setOnClickListener {
+                    val target = if (input.delivery == "queue") "steer" else "queue"
+                    changePendingInputDelivery(input, target)
+                }
             },
         )
-        val field = form.fields.singleOrNull()
-            ?.takeIf { form.isQuestion && it.options.isNotEmpty() && it.type != "multiselect" }
-        if (field != null) {
-            field.options.take(3).forEach { option ->
-                content.addView(
-                    ChatUi.button(activity, option.label).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ).apply { topMargin = dp(4) }
-                        setOnClickListener {
-                            submitForm(form, JSONObject().put(field.key, option.value))
-                        }
-                    },
-                )
+        actions.addView(
+            ChatUi.button(activity, "Huỷ").apply {
+                setOnClickListener { cancelPendingInput(input) }
+            },
+        )
+        content.addView(actions)
+        card.addView(content)
+        return card
+    }
+
+    /** The active run gets a choice: join it now (`steer`) or wait for it (`queue`). */
+    private fun chooseDelivery() {
+        val text = composer.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty() && pendingAttachments.isEmpty()) return
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Phiên đang chạy")
+            .setMessage(
+                "Chèn ngay để OpenCode xử lý tin nhắn trong lượt đang chạy, " +
+                    "hoặc xếp hàng để gửi sau khi lượt này xong.",
+            )
+            .setPositiveButton("Chèn ngay") { _, _ -> send("steer") }
+            .setNeutralButton("Xếp hàng") { _, _ -> send("queue") }
+            .setNegativeButton("Huỷ", null)
+            .show()
+    }
+
+    private fun changePendingInputDelivery(input: PendingInput, delivery: String) {
+        val active = client ?: return
+        val current = session ?: return
+        background {
+            try {
+                active.setPendingInputDelivery(current.id, input.id, delivery)
+                post { scheduleRefresh(250) }
+            } catch (e: Exception) {
+                post { listener.onShowSnack(e.message ?: "Không đổi được cách gửi.") }
             }
         }
-        content.addView(
-            ChatUi.button(activity, if (field == null) "Trả lời" else "Xem tất cả")
-                .apply {
-                    setOnClickListener { scrollToBottom(smooth = true) }
-                },
-        )
-        card.addView(content)
-        requestDock.addView(card)
+    }
+
+    private fun cancelPendingInput(input: PendingInput) {
+        val active = client ?: return
+        val current = session ?: return
+        background {
+            try {
+                active.cancelPendingInput(current.id, input.id)
+                post { scheduleRefresh(150) }
+            } catch (e: Exception) {
+                post { listener.onShowSnack(e.message ?: "Không huỷ được tin nhắn đang chờ.") }
+            }
+        }
     }
 
     private fun updateSendState() {
@@ -992,6 +1092,7 @@ class ChatScreen(
             val permissions = runCatching { active.permissions(info.directory) }
                 .getOrDefault(emptyList())
             val forms = runCatching { active.forms(info.directory) }.getOrDefault(emptyList())
+            val inbox = runCatching { active.pendingInputs(id) }.getOrDefault(emptyList())
             val runningNow = runCatching { id in active.activeSessionIds() }
                 .getOrDefault(info.running)
             val family = sessionFamily(active, id, permissions, forms)
@@ -1014,6 +1115,7 @@ class ChatScreen(
                 if (attentionGrew) stickToBottom = true
                 pendingPermissions = nextPermissions
                 pendingForms = nextForms
+                pendingInputs = inbox
                 connected = true
                 everConnected = true
                 val recentlySent = sentAt != 0L &&
@@ -1059,6 +1161,7 @@ class ChatScreen(
                     olderCursor = null
                     pendingPermissions = emptyList()
                     pendingForms = emptyList()
+                    pendingInputs = emptyList()
                     restoreDraft(null)
                     loading = false
                     connected = true
@@ -1390,7 +1493,7 @@ class ChatScreen(
     private fun commandFor(text: String): Pair<String, String>? =
         splitSlashCommand(text, chosenCommand, commandCatalog)
 
-    private fun send() {
+    private fun send(delivery: String? = null) {
         val text = composer.text?.toString()?.trim().orEmpty()
         val attachments = pendingAttachments.toList()
         if (text.isEmpty() && attachments.isEmpty()) return
@@ -1448,6 +1551,7 @@ class ChatScreen(
                             mentions,
                             agentTargets,
                             skillTargets,
+                            delivery,
                         )
                     } else {
                         active.sendPrompt(
@@ -1457,6 +1561,7 @@ class ChatScreen(
                             mentions,
                             agentTargets,
                             skillTargets,
+                            delivery,
                         )
                     }
                     post { scheduleRefresh(350) }
@@ -1466,13 +1571,17 @@ class ChatScreen(
             }
             return
         }
-        latestRows = latestRows + userRow(
-            text,
-            names,
-            current.agent,
-            current.modelLabel,
-        )
-        render(scroll = true)
+        // A queued prompt is not in the transcript yet; it waits in the inbox dock, so an
+        // optimistic row would vanish on the next refresh and look like a lost message.
+        if (delivery != "queue") {
+            latestRows = latestRows + userRow(
+                text,
+                names,
+                current.agent,
+                current.modelLabel,
+            )
+            render(scroll = true)
+        }
         background {
             val outgoing = try {
                 prepareAttachments(attachments)
@@ -1490,6 +1599,7 @@ class ChatScreen(
                         mentions,
                         agentTargets,
                         skillTargets,
+                        delivery,
                     )
                 } else {
                     active.sendPrompt(
@@ -1499,6 +1609,7 @@ class ChatScreen(
                         mentions,
                         agentTargets,
                         skillTargets,
+                        delivery,
                     )
                 }
                 post { scheduleRefresh(350) }
@@ -1859,6 +1970,7 @@ class ChatScreen(
                 olderCursor = null
                 pendingPermissions = emptyList()
                 pendingForms = emptyList()
+                pendingInputs = emptyList()
                 restoreDraft(created.id)
                 listener.onSessionChanged(created.id, created.directory)
                 render(scroll = true)

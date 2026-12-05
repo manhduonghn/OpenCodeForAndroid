@@ -234,6 +234,18 @@ sealed class ChatRow {
     data class Earlier(override val key: String) : ChatRow()
 }
 
+/**
+ * One admitted prompt still waiting in the server's inbox. `delivery` is `steer` (join the
+ * current run) or `queue` (wait for the run to finish). Compaction rows are server work, not
+ * something the user can edit or cancel here.
+ */
+data class PendingInput(
+    val id: String,
+    val text: String,
+    val delivery: String,
+    val isCompaction: Boolean,
+)
+
 object ChatParser {
 
     /** A single shell/tool result is capped, so a runaway command cannot build a giant TextView. */
@@ -246,6 +258,35 @@ object ChatParser {
             data.optJSONObject(index)?.let { result += parseSession(it) }
         }
         return result.filter { it.parentID == null && !it.archived }.sortedByDescending { it.updated }
+    }
+
+    /**
+     * Rows from `GET /api/session/{id}/inbox`. `move` rows are transient UI bookkeeping on the
+     * server and `synthetic` rows are notices, so neither becomes a queued prompt.
+     */
+    fun parsePendingInputs(root: JSONObject): List<PendingInput> {
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val result = ArrayList<PendingInput>()
+        for (index in 0 until data.length()) {
+            val item = data.optJSONObject(index) ?: continue
+            val type = item.optString("type", "")
+            if (type == "move" || type == "synthetic") continue
+            val id = item.optString("id", "")
+            if (id.isEmpty()) continue
+            val payload = item.optJSONObject("payload")
+            val metadata = payload?.optJSONObject("metadata")
+            val text = metadata?.optString("displayText", "").orEmpty()
+                .ifBlank { payload?.optString("text", "").orEmpty() }
+            val delivery = item.optString("delivery", "steer").ifBlank { "steer" }
+            if (text.isBlank() && type != "compaction") continue
+            result += PendingInput(
+                id = id,
+                text = text,
+                delivery = delivery,
+                isCompaction = type == "compaction",
+            )
+        }
+        return result
     }
 
     fun parseSession(item: JSONObject): ChatSession {

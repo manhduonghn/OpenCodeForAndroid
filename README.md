@@ -330,8 +330,10 @@ directly in the transcript card, and tapping one sends the answer. Multiselect a
 custom answers use checkboxes and a "Khác…" field; larger forms open the typed form
 dialog. The contract and the limitations are documented in
 [`docs/QUESTION_ANSWERING.md`](docs/QUESTION_ANSWERING.md). The composer autocompletes slash
-commands and `@file` mentions from the server's own catalogs; see
-[`docs/COMPOSER_AUTOCOMPLETE.md`](docs/COMPOSER_AUTOCOMPLETE.md). Sessions can be exported as
+commands and `@` mentions from the server's own catalogs; see
+[`docs/COMPOSER_AUTOCOMPLETE.md`](docs/COMPOSER_AUTOCOMPLETE.md). Sending while a run is live
+asks whether to steer or queue, and waiting prompts can be promoted or cancelled from the dock;
+see [`docs/QUEUED_PROMPTS.md`](docs/QUEUED_PROMPTS.md). Sessions can be exported as
 Markdown or JSON from the header menu; see
 [`docs/SESSION_EXPORT.md`](docs/SESSION_EXPORT.md). Parity with the
 reference Android client is tracked in

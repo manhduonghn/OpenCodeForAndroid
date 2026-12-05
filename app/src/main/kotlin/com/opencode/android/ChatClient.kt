@@ -212,6 +212,24 @@ class ChatClient(
     fun exportSession(id: String): JSONObject =
         get("/api/experimental/session/${encode(id)}/export", EXPORT_TIMEOUT_MS)
 
+    /** Prompts still waiting in the session's inbox (`GET /api/session/{id}/inbox`). */
+    fun pendingInputs(sessionID: String): List<PendingInput> =
+        ChatParser.parsePendingInputs(get("/api/session/${encode(sessionID)}/inbox"))
+
+    /** Switch a waiting prompt between `steer` and `queue` (`PATCH …/inbox/{input}`). */
+    fun setPendingInputDelivery(sessionID: String, inputID: String, delivery: String) {
+        send(
+            "PATCH",
+            "/api/session/${encode(sessionID)}/inbox/${encode(inputID)}",
+            JSONObject().put("delivery", delivery).toString(),
+        )
+    }
+
+    /** Remove a waiting prompt (`DELETE …/inbox/{input}`). */
+    fun cancelPendingInput(sessionID: String, inputID: String) {
+        send("DELETE", "/api/session/${encode(sessionID)}/inbox/${encode(inputID)}", null)
+    }
+
     // ------------------------------------------------------------------ prompts
 
     fun sendPrompt(
@@ -221,8 +239,10 @@ class ChatClient(
         mentions: List<MentionFile> = emptyList(),
         agentMentions: List<MentionTarget> = emptyList(),
         skillMentions: List<MentionTarget> = emptyList(),
+        delivery: String? = null,
     ) {
         val body = JSONObject().put("id", newMessageID())
+        if (delivery != null) body.put("delivery", delivery)
         if (attachments.isEmpty() && mentions.isEmpty() &&
             agentMentions.isEmpty() && skillMentions.isEmpty()
         ) {
@@ -297,8 +317,10 @@ class ChatClient(
         mentions: List<MentionFile> = emptyList(),
         agentMentions: List<MentionTarget> = emptyList(),
         skillMentions: List<MentionTarget> = emptyList(),
+        delivery: String? = null,
     ) {
         val body = JSONObject().put("name", name).put("text", text)
+        if (delivery != null) body.put("delivery", delivery)
         val files = JSONArray()
         attachments.forEach { attachment ->
             val dataURL = "data:${attachment.mime};base64," +
