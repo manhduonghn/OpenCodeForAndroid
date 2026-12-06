@@ -7,11 +7,6 @@
         android:title="@string/opencode_files_new_folder"
         app:showAsAction="ifRoom" />
     <item
-        android:id="@+id/action_files_refresh"
-        android:icon="@drawable/ic_refresh"
-        android:title="@string/opencode_files_refresh"
-        app:showAsAction="ifRoom" />
-    <item
         android:id="@+id/action_files_new_file"
         android:icon="@drawable/ic_note_add"
         android:title="@string/opencode_files_new_file"

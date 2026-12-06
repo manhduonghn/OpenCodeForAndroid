@@ -660,7 +660,6 @@ class FilesScreen(
                 item.isChecked = showHidden
                 load()
             }
-            R.id.action_files_refresh -> load()
             R.id.action_files_go_to -> showGoToDialog()
             R.id.action_files_open_project -> {
                 listener.onOpenProject(current)
