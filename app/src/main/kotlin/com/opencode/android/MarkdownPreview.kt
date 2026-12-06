@@ -1,24 +1,21 @@
 package com.opencode.android
 
 import android.app.Activity
-import android.app.Dialog
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
+import android.graphics.Typeface
+import android.text.method.LinkMovementMethod
 import android.view.ViewGroup
-import android.view.Window
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /**
- * Small, dependency-free Markdown renderer used by the editor preview.
+ * Small, dependency-free Markdown renderer used by the editor preview and chat.
  *
- * The output is escaped before any markup is added, links are limited to the schemes accepted by
- * [EditorProtocol], and images are rendered as their alt text. The preview therefore never loads
- * a local file or remote resource; a Markdown document cannot turn into an HTML/script injection.
+ * The output is escaped before any markup is added, and images are rendered as their alt text.
  */
 object MarkdownRenderer {
 
@@ -221,210 +218,181 @@ object MarkdownRenderer {
                 continue
             }
 
-            if (unordered.matches(raw) || ordered.matches(raw)) {
-                val orderedList = ordered.matches(raw) && !unordered.matches(raw)
-                out.append(if (orderedList) "<ol>" else "<ul>")
+            val unorderedMatch = unordered.find(raw)
+            if (unorderedMatch != null) {
+                out.append("<ul>")
                 while (index < lines.size) {
-                    val item = (if (orderedList) {
-                        ordered.find(lines[index])
-                    } else {
-                        unordered.find(lines[index])
-                    }) ?: break
-                    val content = item.groupValues[1]
+                    val item = unordered.find(lines[index]) ?: break
                     out.append("<li>")
-                    val task = Regex("""^\[([ xX])]\s+(.*)$""").find(content)
-                    if (task != null) {
-                        out.append("<span class=\"task\">")
-                        out.append(if (task.groupValues[1].isBlank()) "☐" else "☑")
-                        out.append("</span>")
-                        out.append(inline(task.groupValues[2]))
-                    } else {
-                        out.append(inline(content))
-                    }
-                    out.append("</li>")
+                    out.append(renderListItem(item.groupValues[1]))
                     index++
                 }
-                out.append(if (orderedList) "</ol>" else "</ul>")
+                out.append("</ul>")
                 continue
             }
 
-            val paragraph = StringBuilder()
-            while (index < lines.size) {
-                val line = lines[index]
-                if (line.trim().isEmpty() || startsBlock(line)) break
-                if (paragraph.isNotEmpty()) paragraph.append('\n')
-                val hard = line.endsWith("  ") || line.trimEnd().endsWith("\\")
-                paragraph.append(if (hard) line.trimEnd().trimEnd('\\') else line)
-                if (hard) paragraph.append(HARD_BREAK)
+            val orderedMatch = ordered.find(raw)
+            if (orderedMatch != null) {
+                out.append("<ol>")
+                while (index < lines.size) {
+                    val item = ordered.find(lines[index]) ?: break
+                    out.append("<li>")
+                    out.append(renderListItem(item.groupValues[1]))
+                    index++
+                }
+                out.append("</ol>")
+                continue
+            }
+
+            out.append("<p>")
+            var first = true
+            while (index < lines.size && isParagraphLine(lines[index])) {
+                if (!first) {
+                    val previous = lines[index - 1]
+                    if (previous.endsWith("  ") || previous.endsWith('\\')) {
+                        out.append("<br>")
+                    } else {
+                        out.append(' ')
+                    }
+                }
+                out.append(inline(paragraphLine(lines[index])))
+                first = false
                 index++
             }
-            out.append("<p>")
-            out.append(inline(paragraph.toString()))
             out.append("</p>")
         }
         return out.toString()
     }
 
-    private fun startsBlock(line: String): Boolean {
+    private fun isParagraphLine(line: String): Boolean {
         val trimmed = line.trim()
-        return fence.find(line) != null ||
-            heading.find(trimmed) != null ||
-            rule.matches(line) ||
-            trimmed.startsWith(">") ||
-            unordered.matches(line) ||
-            ordered.matches(line)
+        if (trimmed.isEmpty()) return false
+        if (fence.containsMatchIn(line)) return false
+        if (heading.matches(trimmed)) return false
+        if (rule.matches(line)) return false
+        if (trimmed.startsWith(">")) return false
+        if (unordered.matches(line)) return false
+        if (ordered.matches(line)) return false
+        return true
+    }
+
+    private fun paragraphLine(line: String): String = line
+        .trimEnd()
+        .removeSuffix("  ")
+        .removeSuffix("\\")
+
+    private fun renderListItem(text: String): String {
+        val task = Regex("""^\[( |x|X)]\s+(.*)$""").find(text)
+        if (task != null) {
+            val checked = task.groupValues[1].equals("x", ignoreCase = true)
+            val marker = if (checked) "[x]" else "[ ]"
+            return "<span class=\"task\">$marker</span>" + inline(task.groupValues[2])
+        }
+        return inline(text)
     }
 
     private fun inline(text: String): String {
-        val out = StringBuilder(text.length + 16)
+        val out = StringBuilder()
         var index = 0
         while (index < text.length) {
-            val char = text[index]
-            when {
-                char == HARD_BREAK -> {
-                    out.append("<br>")
-                    index++
-                }
-                char == '`' -> {
-                    val end = text.indexOf('`', index + 1)
-                    if (end < 0) {
-                        out.append('`')
-                        index++
-                    } else {
+            when (val char = text[index]) {
+                '`' -> {
+                    val end = text.indexOf('`', startIndex = index + 1)
+                    if (end > index) {
                         out.append("<code>")
                         out.append(escape(text.substring(index + 1, end)))
                         out.append("</code>")
                         index = end + 1
+                        continue
                     }
                 }
-                char == '!' && index + 1 < text.length && text[index + 1] == '[' -> {
-                    val parsed = parseLink(text, index + 1)
-                    if (parsed == null) {
-                        out.append('!')
-                        index++
-                    } else {
-                        // Images stay textual: the preview has no safe file loader and no network.
-                        out.append("<em>")
-                        out.append(escape(parsed.label.ifEmpty { "image" }))
-                        out.append("</em>")
-                        index = parsed.end
-                    }
-                }
-                char == '[' -> {
-                    val parsed = parseLink(text, index)
-                    if (parsed == null) {
-                        out.append('[')
-                        index++
-                    } else {
-                        val label = inline(parsed.label)
-                        if (EditorProtocol.isSafeLink(parsed.url)) {
-                            out.append("<a href=\"")
-                            out.append(escapeAttribute(parsed.url))
-                            out.append("\">")
-                            out.append(label)
-                            out.append("</a>")
-                        } else {
-                            out.append(label)
+                '!' -> if (index + 1 < text.length && text[index + 1] == '[') {
+                    val labelEnd = text.indexOf(']', startIndex = index + 2)
+                    if (labelEnd > index && labelEnd + 1 < text.length && text[labelEnd + 1] == '(') {
+                        val urlEnd = text.indexOf(')', startIndex = labelEnd + 2)
+                        if (urlEnd > labelEnd) {
+                            out.append(escape(text.substring(index + 2, labelEnd)))
+                            index = urlEnd + 1
+                            continue
                         }
-                        index = parsed.end
                     }
                 }
-                char == '*' && index + 1 < text.length && text[index + 1] == '*' -> {
-                    val end = text.indexOf("**", index + 2)
-                    if (end < 0) {
-                        out.append("**")
-                        index += 2
+                '[' -> {
+                    val labelEnd = text.indexOf(']', startIndex = index + 1)
+                    if (labelEnd > index && labelEnd + 1 < text.length && text[labelEnd + 1] == '(') {
+                        val urlEnd = text.indexOf(')', startIndex = labelEnd + 2)
+                        if (urlEnd > labelEnd) {
+                            val label = text.substring(index + 1, labelEnd)
+                            val destination = text.substring(labelEnd + 2, urlEnd).trim()
+                            out.append(renderLink(label, destination))
+                            index = urlEnd + 1
+                            continue
+                        }
+                    }
+                }
+                '*' , '_' -> {
+                    val marker = if (index + 1 < text.length && text[index + 1] == char) {
+                        "$char$char"
                     } else {
-                        out.append("<strong>")
+                        char.toString()
+                    }
+                    val end = text.indexOf(marker, startIndex = index + marker.length)
+                    if (end > index) {
+                        val tag = if (marker.length == 2) "strong" else "em"
+                        out.append('<').append(tag).append('>')
+                        out.append(inline(text.substring(index + marker.length, end)))
+                        out.append("</").append(tag).append('>')
+                        index = end + marker.length
+                        continue
+                    }
+                }
+                '~' -> if (index + 1 < text.length && text[index + 1] == '~') {
+                    val end = text.indexOf("~~", startIndex = index + 2)
+                    if (end > index) {
+                        out.append("<del>")
                         out.append(inline(text.substring(index + 2, end)))
-                        out.append("</strong>")
+                        out.append("</del>")
                         index = end + 2
+                        continue
                     }
                 }
-                char == '*' -> {
-                    val end = text.indexOf('*', index + 1)
-                    if (end < 0) {
-                        out.append('*')
-                        index++
-                    } else {
-                        out.append("<em>")
-                        out.append(inline(text.substring(index + 1, end)))
-                        out.append("</em>")
-                        index = end + 1
-                    }
-                }
-                char == '_' && isWordBoundary(text, index) -> {
-                    val end = text.indexOf('_', index + 1)
-                    if (end < 0) {
-                        out.append('_')
-                        index++
-                    } else {
-                        out.append("<em>")
-                        out.append(inline(text.substring(index + 1, end)))
-                        out.append("</em>")
-                        index = end + 1
-                    }
-                }
-                char == '\\' && index + 1 < text.length -> {
-                    out.append(escape(text[index + 1].toString()))
-                    index += 2
-                }
-                char == '&' || char == '<' || char == '>' || char == '"' -> {
-                    out.append(escape(char.toString()))
+                HARD_BREAK -> {
+                    out.append("<br>")
                     index++
+                    continue
                 }
-                else -> {
-                    out.append(char)
-                    index++
-                }
+                else -> Unit
             }
+            out.append(escape(char.toString()))
+            index++
         }
         return out.toString()
     }
 
-    private data class ParsedLink(val label: String, val url: String, val end: Int)
-
-    private fun parseLink(text: String, start: Int): ParsedLink? {
-        if (start >= text.length || text[start] != '[') return null
-        var index = start + 1
-        var depth = 0
-        while (index < text.length) {
-            when (text[index]) {
-                '[' -> depth++
-                ']' -> {
-                    if (depth == 0) break
-                    depth--
-                }
-            }
-            index++
+    private fun renderLink(label: String, destination: String): String {
+        val safe = sanitizeLink(destination)
+        if (safe == null) {
+            return "<code>${escape(label)}</code>"
         }
-        if (index >= text.length || text[index] != ']') return null
-        val label = text.substring(start + 1, index)
-        if (index + 1 >= text.length || text[index + 1] != '(') return null
-        var end = index + 2
-        var parens = 1
-        while (end < text.length) {
-            when (text[end]) {
-                '(' -> parens++
-                ')' -> {
-                    parens--
-                    if (parens == 0) break
-                }
-            }
-            end++
-        }
-        if (end >= text.length) return null
-        val url = text.substring(index + 2, end).trim().substringBefore(' ')
-        return ParsedLink(label, url, end + 1)
+        return "<a href=\"${escapeAttribute(safe)}\" rel=\"noreferrer noopener nofollow\">${inline(label)}</a>"
     }
 
-    private fun isWordBoundary(text: String, index: Int): Boolean {
-        val before = if (index > 0) text[index - 1] else ' '
-        val after = if (index + 1 < text.length) text[index + 1] else ' '
-        return !before.isLetterOrDigit() && !after.isLetterOrDigit()
+    private fun sanitizeLink(destination: String): String? {
+        val value = destination.trim()
+        if (value.isEmpty()) return null
+        if (value.startsWith("#")) {
+            return if (value.matches(Regex("#[A-Za-z0-9_\\-:.]+"))) value else null
+        }
+        val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(value)?.groupValues?.get(1)
+            ?.lowercase(Locale.ROOT)
+        if (scheme != null) {
+            return if (scheme in EditorProtocol.SAFE_LINK_SCHEMES) value else null
+        }
+        if (value.startsWith("//")) return null
+        return value
     }
 
-    private fun escape(text: String): String = buildString(text.length) {
+    private fun escape(text: String): String = buildString(text.length + 16) {
         for (char in text) {
             when (char) {
                 '&' -> append("&amp;")
@@ -440,110 +408,113 @@ object MarkdownRenderer {
     private fun escapeAttribute(text: String): String = escape(text).replace("\n", " ")
 }
 
-/** Full-screen, read-only Markdown preview with no JavaScript and no network access. */
+/** Full-screen, read-only Markdown preview rendered with native text views (no WebView). */
 object MarkdownPreviewDialog {
 
-    @Suppress("DEPRECATION")
     fun show(activity: Activity, title: String, markdown: String, theme: EditorTheme) {
-        val background = theme.colors["background"] ?: "#fffbfe"
-        val foreground = theme.colors["foreground"] ?: "#1c1b1f"
-        val surface = theme.colors["surface"] ?: background
-        val web = WebView(activity).apply {
-            contentDescription = activity.getString(R.string.opencode_editor_preview_description, title)
-            setBackgroundColor(parseColor(background, Color.WHITE))
-            settings.javaScriptEnabled = false
-            settings.domStorageEnabled = false
-            settings.databaseEnabled = false
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.blockNetworkLoads = true
-            settings.allowFileAccessFromFileURLs = false
-            settings.allowUniversalAccessFromFileURLs = false
-            settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView,
-                    request: WebResourceRequest,
-                ): Boolean {
-                    confirmLink(activity, request.url.toString())
-                    return true
-                }
+        val background = parseColor(theme.colors["background"] ?: "#fffbfe", Color.WHITE)
+        val foreground = parseColor(theme.colors["foreground"] ?: "#1c1b1f", Color.BLACK)
+        val surface = parseColor(theme.colors["surface"] ?: theme.colors["background"] ?: "#fffbfe", background)
+        val codeBg = parseColor(theme.colors["gutter"] ?: theme.colors["surface"] ?: "#f5f5f5", background)
 
-                @Deprecated("Deprecated in Java")
-                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
-                    confirmLink(activity, url)
-                    return true
-                }
-            }
+        val density = activity.resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density + 0.5f).toInt()
+
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(background)
         }
         val toolbar = MaterialToolbar(activity).apply {
             setTitle(title)
             setNavigationIcon(R.drawable.ic_close)
             navigationContentDescription = activity.getString(R.string.opencode_cancel)
-            setNavigationOnClickListener { /* set after the dialog exists */ }
-            setBackgroundColor(parseColor(surface, Color.TRANSPARENT))
-            setTitleTextColor(parseColor(foreground, Color.BLACK))
+            setBackgroundColor(surface)
+            setTitleTextColor(foreground)
         }
-        val container = LinearLayout(activity).apply {
+        val scroll = ScrollView(activity).apply { setBackgroundColor(background) }
+        val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(parseColor(background, Color.WHITE))
-            addView(
-                toolbar,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    activity.resources.getDimensionPixelSize(R.dimen.toolbar_height),
-                ),
-            )
-            addView(
-                web,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f,
-                ),
-            )
+            setPadding(dp(16), dp(12), dp(16), dp(24))
         }
-        val dialog = Dialog(activity)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        dialog.setContentView(container)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(parseColor(background, Color.WHITE)))
-        toolbar.setNavigationOnClickListener { dialog.dismiss() }
-        dialog.setOnDismissListener {
-            // The preview is disposable; releasing the WebView avoids keeping a renderer process
-            // (and the rendered document) alive after the dialog closes.
-            web.stopLoading()
-            web.destroy()
-        }
-        dialog.show()
-        dialog.window?.setLayout(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        )
-        web.loadDataWithBaseURL(
-            null,
-            MarkdownRenderer.toHtml(markdown, theme),
-            "text/html",
-            "utf-8",
-            null,
-        )
-    }
 
-    private fun confirmLink(activity: Activity, url: String) {
-        if (!EditorProtocol.isSafeLink(url)) return
-        MaterialAlertDialogBuilder(activity)
-            .setTitle(R.string.opencode_editor_preview_open_link)
-            .setMessage(url)
-            .setPositiveButton(R.string.opencode_ok) { _, _ ->
-                try {
-                    activity.startActivity(
-                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)),
-                    )
-                } catch (e: Exception) {
-                    // A missing browser must not crash the preview.
+        val segments = MarkdownRenderer.segments(markdown)
+        if (segments.isEmpty()) {
+            body.addView(TextView(activity).apply {
+                setTextColor(foreground)
+                text = ""
+            })
+        } else {
+            for (segment in segments) {
+                when (segment) {
+                    is MarkdownRenderer.Segment.Text -> {
+                        body.addView(TextView(activity).apply {
+                            text = ChatUi.markdown(context, segment.markdown)
+                            setTextColor(foreground)
+                            textSize = 15f
+                            setLineSpacing(dp(4).toFloat(), 1f)
+                            movementMethod = LinkMovementMethod.getInstance()
+                            setTextIsSelectable(true)
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply { bottomMargin = dp(8) }
+                        })
+                    }
+                    is MarkdownRenderer.Segment.Code -> {
+                        val label = segment.language.trim()
+                        if (label.isNotEmpty()) {
+                            body.addView(TextView(activity).apply {
+                                text = label
+                                setTextColor(foreground)
+                                textSize = 12f
+                                typeface = Typeface.MONOSPACE
+                                alpha = 0.75f
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ).apply { bottomMargin = dp(4) }
+                            })
+                        }
+                        val codeScroll = HorizontalScrollView(activity).apply {
+                            setBackgroundColor(codeBg)
+                            isHorizontalScrollBarEnabled = false
+                        }
+                        codeScroll.addView(TextView(activity).apply {
+                            text = segment.code
+                            setTextColor(foreground)
+                            textSize = 13f
+                            typeface = Typeface.MONOSPACE
+                            setTextIsSelectable(true)
+                            setPadding(dp(12), dp(10), dp(12), dp(10))
+                            setHorizontallyScrolling(true)
+                        })
+                        body.addView(codeScroll, LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { bottomMargin = dp(10) })
+                    }
                 }
             }
-            .setNegativeButton(R.string.opencode_cancel, null)
-            .show()
+        }
+
+        scroll.addView(body)
+        container.addView(toolbar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            activity.resources.getDimensionPixelSize(R.dimen.toolbar_height),
+        ))
+        container.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f,
+        ))
+
+        val dialog = MaterialAlertDialogBuilder(activity)
+            .setView(container)
+            .create()
+        toolbar.setNavigationOnClickListener { dialog.dismiss() }
+        dialog.show()
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(background))
     }
 
     private fun parseColor(value: String, fallback: Int): Int = try {

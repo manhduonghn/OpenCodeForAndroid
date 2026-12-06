@@ -4,14 +4,11 @@ import android.content.Context
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * The chat session that is currently open in the WebView.
+ * The chat session that is currently open in the app.
  *
- * The route of the single page app (`/session/<id>`) is the only source of truth about which
- * session the user is chatting in; the HTTP API does not expose it. [OpenCodeWebViewModel]
- * injects a small script into the page that reports the route here through a JavaScript bridge
- * and [OpenCodeWebActivity] reports it again from `doUpdateVisitedHistory`. The foreground
- * service reads the value when it polls the session for the notification, even while the
- * activity is destroyed, because this object lives in the app process.
+ * The server's global event stream does not expose which session the user is viewing.
+ * The chat UI reports the active session here so the foreground service can name the right
+ * session in notifications. The value lives in the app process.
  */
 object OpenCodeSessionTracker {
 
@@ -35,8 +32,7 @@ object OpenCodeSessionTracker {
     private var appContext: Context? = null
 
     /**
-     * Connect the tracker to the preferences. Called by [OpenCodeWebActivity] before the WebView
-     * reports its first route, so the session survives the death of the app process.
+     * Connect the tracker to preferences so the active session survives process death.
      */
     fun attach(context: Context) {
         appContext = context.applicationContext
@@ -44,35 +40,33 @@ object OpenCodeSessionTracker {
 
     /**
      * Record the session of the current screen. A null or empty id means that no chat session is
-     * open (for example the files screen or settings).
+     * open.
      */
     fun setActiveSession(id: String?, title: String? = null) {
         val normalized = id?.trim()?.takeIf { it.isNotEmpty() && it.startsWith("ses_") }
-        val resolvedTitle = title?.trim().orEmpty()
         val changed = normalized != activeSessionId
-        if (resolvedTitle.isNotEmpty()) activeSessionTitle = resolvedTitle
-        if (normalized == null && activeSessionId == null) return
         activeSessionId = normalized
-        if (normalized == null) {
+        if (normalized != null) {
+            val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanTitle != null) activeSessionTitle = cleanTitle
+            val ctx = appContext
+            if (ctx != null) OpenCodeSettings.setLastSessionId(ctx, normalized)
+        } else if (changed) {
             activeSessionTitle = ""
-        } else {
-            // Keep the last real session when the user goes back to the start page: reopening
-            // the app continues that chat instead of showing an empty home screen.
-            appContext?.let { OpenCodeSettings.setLastSessionId(it, normalized) }
         }
         if (changed) {
-            for (listener in listeners) {
+            listeners.forEach { listener ->
                 try {
                     listener.onActiveSessionChanged(normalized)
                 } catch (e: Exception) {
-                    // A listener must never break the WebView bridge.
+                    // A listener must never break session tracking.
                 }
             }
         }
     }
 
     fun addListener(listener: Listener) {
-        if (!listeners.contains(listener)) listeners.add(listener)
+        listeners.add(listener)
     }
 
     fun removeListener(listener: Listener) {

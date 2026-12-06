@@ -45,7 +45,7 @@ import java.util.concurrent.Executors
 
 /**
  * Native shell for the OpenCode server. The actual OpenCode server runs as a foreground service
- * on 127.0.0.1:49374 and [ChatScreen] talks to it directly, so no page is rendered in a WebView.
+ * and [ChatScreen] talks to it directly.
  *
  * The first start installs the Linux toolchain and OpenCode, which takes several minutes on a
  * phone. The activity shows the progress of [OpenCodeBootstrap] instead of an empty screen and
@@ -60,7 +60,7 @@ import java.util.concurrent.Executors
  */
 class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListener {
 
-    private val viewModel: OpenCodeWebViewModel by viewModels()
+    private val viewModel: OpenCodeUiState by viewModels()
 
     /** Single owner of pairing, cookies and the session identity. */
     private lateinit var gateway: SessionGateway
@@ -484,7 +484,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     private fun bindSettings() {
         toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                R.id.action_refresh -> hardRefreshWebUi()
                 R.id.action_terminal -> showTerminal()
                 R.id.action_files -> showFiles()
                 R.id.action_settings -> openSettings()
@@ -494,9 +493,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
         findViewById<MaterialToolbar>(R.id.settings_toolbar).setNavigationOnClickListener {
             closeSettings()
-        }
-        findViewById<View>(R.id.settings_copy_address).setOnClickListener {
-            copyServerAddress()
         }
 
         githubScreen = GithubScreen(
@@ -869,7 +865,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 ConnectionState.STOPPED -> R.string.opencode_connection_stopped
             },
         )
-        val text = getString(R.string.opencode_status_line, label, PORT)
         val dot = SpannableString("●")
         dot.setSpan(
             ForegroundColorSpan(dotColor),
@@ -878,7 +873,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
         )
         dot.setSpan(RelativeSizeSpan(0.85f), 0, dot.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-        toolbar.subtitle = SpannableStringBuilder(dot).append(' ').append(text)
+        toolbar.subtitle = SpannableStringBuilder(dot).append(' ').append(label)
     }
 
     private fun toggleBootDetails() {
@@ -914,15 +909,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     }
 
     /* ------------------------------------------------------------------ server actions */
-
-    private fun copyServerAddress() {
-        val address = "127.0.0.1:$PORT"
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        clipboard?.setPrimaryClip(
-            ClipData.newPlainText(getString(R.string.opencode_copy_address), address),
-        )
-        showSnack(getString(R.string.opencode_address_copied), Snackbar.LENGTH_SHORT)
-    }
 
     private fun showAbout() {
         val installed = OpenCodeBootstrap.getInstalledVersion()
@@ -1626,16 +1612,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         probeFailures = 0
         handler.removeCallbacks(poll)
         handler.post(poll)
-    }
-
-    private fun hardRefreshWebUi() {
-        if (destroyed) return
-        if (!pageLoaded) {
-            showSetupScreen()
-            return
-        }
-        showSnack(getString(R.string.opencode_webui_refreshing), Snackbar.LENGTH_SHORT)
-        chatScreen.reload()
     }
 
     /** The supervisor is healthy and the password is verified: open the native chat. */

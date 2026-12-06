@@ -5,12 +5,10 @@ import androidx.lifecycle.ViewModel
 /**
  * Retained UI state of [OpenCodeWebActivity] across configuration changes.
  *
- * The chat is native, so this no longer owns a WebView, a document-start script or a pairing
- * cookie. It only keeps the flags and the destination that must survive a rotation: whether the
- * chat was opened, which server generation it belongs to, and the session the notification (or a
- * previous instance) asked to open.
+ * Keeps the flags and destination that must survive a rotation: whether the chat was opened,
+ * which server generation it belongs to, and the session/intent the activity should open.
  */
-class OpenCodeWebViewModel : ViewModel() {
+class OpenCodeUiState : ViewModel() {
 
     /** True once the native chat was opened successfully. */
     @Volatile

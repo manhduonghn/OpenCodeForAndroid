@@ -57,9 +57,8 @@ import java.util.concurrent.Executors
 /**
  * Native OpenCode chat.
  *
- * This is the replacement for the loopback WebView: a session drawer, a live transcript, rich
- * tool cards, pending permissions/forms and a composer, all built from ordinary Android Views.
- * The server still runs unchanged on 127.0.0.1; only the client is native.
+ * A session drawer, a live transcript, rich tool cards, pending permissions/forms and a composer,
+ * all built from ordinary Android Views and backed by the local OpenCode server.
  *
  * All HTTP work happens on [executor]; the SSE subscription calls back from its own thread and is
  * bounced to the main thread. A transcript replay is deliberately coarse: an event schedules one

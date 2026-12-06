@@ -20,7 +20,7 @@
     <string name="opencode_installing">Đang cài đặt OpenCode…</string>
     <string name="opencode_install_failed">Cài đặt thất bại</string>
     <string name="opencode_starting">Đang khởi động OpenCode…</string>
-    <string name="opencode_status_starting">Đang kết nối lại WebUI…</string>
+    <string name="opencode_status_starting">Đang kết nối lại server…</string>
     <string name="opencode_status_waiting">Đang chờ OpenCode khởi động lại.</string>
     <string name="opencode_install_done_detail">Quá trình cài đặt đã xong, server đang khởi động.</string>
     <string name="opencode_retry">Thử lại</string>
@@ -57,7 +57,6 @@
     <string name="opencode_connection_reconnecting">Đang kết nối lại</string>
     <string name="opencode_connection_offline">Mất kết nối</string>
     <string name="opencode_connection_stopped">Đã dừng</string>
-    <string name="opencode_status_line">%1$s · 127.0.0.1:%2$d</string>
 
     <!-- Overflow menu -->
     <string name="opencode_copy_address">Sao chép địa chỉ server</string>
@@ -103,7 +102,7 @@
 
     <!-- Top bar and settings -->
     <string name="opencode_web_title">OpenCode</string>
-    <string name="opencode_web_subtitle">Web UI · 127.0.0.1:49374</string>
+    <string name="opencode_web_subtitle">OpenCode trên thiết bị</string>
     <string name="opencode_settings">Cài đặt</string>
     <string name="opencode_settings_close">Đóng</string>
     <string name="opencode_settings_subtitle">Phiên chat, chạy nền, bộ nhớ và cập nhật</string>
@@ -115,8 +114,6 @@
     <string name="opencode_settings_opencode_version">Phiên bản OpenCode</string>
     <string name="opencode_settings_about">Giới thiệu ứng dụng</string>
     <string name="opencode_settings_open">Mở cài đặt</string>
-    <string name="opencode_webui_refresh">Làm mới WebUI</string>
-    <string name="opencode_webui_refreshing">Đang làm mới WebUI…</string>
 
     <!-- Current session -->
     <string name="opencode_session_title">Phiên chat</string>

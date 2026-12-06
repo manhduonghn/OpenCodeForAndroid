@@ -36,8 +36,8 @@ import java.util.concurrent.TimeUnit
  *
  * The official OpenCode CLI is a glibc binary. [OpenCodeBootstrap] installs the glibc runtime into
  * the app-private toolchain prefix and relocates its compiled-in Termux paths; the binary itself
- * keeps its interpreter and is started through the relocated loader from the APK. The server binds
- * to `127.0.0.1:<port>` and the [OpenCodeWebActivity] renders it inside a WebView.
+ * keeps its interpreter and is started through the relocated loader from the APK. The server runs
+ * locally and the app talks to it through the native chat UI.
  */
 class OpenCodeService : Service() {
 
@@ -396,9 +396,7 @@ class OpenCodeService : Service() {
                 }
                 // A server of an earlier installation was started with another password, or it
                 // still runs with the glibc of the previous installation (no DNS), or it does not
-                // know the terminal helper of this build. The WebView could never pair with the
-                // first one, would not resolve a host with the second one and could not open a
-                // terminal with the third one, so replace it with a fresh server.
+                // know the terminal helper of this build. Replace it with a fresh server.
                 val reason = when {
                     glibcRewritten -> " (glibc was just relocated)"
                     !envCurrent -> " (the environment changed, eg. a new terminal helper)"
@@ -617,7 +615,7 @@ class OpenCodeService : Service() {
         // Without it `opencode` starts a second server of its own, which then fights for the
         // port that this service already owns.
         writeServiceRegistration()
-        updateNotification("Running on http://127.0.0.1:$port")
+        updateNotification(getString(R.string.opencode_notification_title))
         // Show the sessions of the server that just (re)started without waiting for the next
         // four-second poll, so the notification never points at a session of the old server.
         refreshNotificationSessionsSoon()
