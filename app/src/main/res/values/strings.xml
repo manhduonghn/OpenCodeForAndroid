@@ -94,6 +94,37 @@
     <string name="opencode_notification_phantom_title">Android đã dừng server OpenCode</string>
     <string name="opencode_notification_phantom_text">Server bị Android kill (mã 9/137). Ứng dụng sẽ tự khởi động lại; nếu lặp lại, hãy tắt giới hạn tiến trình phantom.</string>
     <string name="opencode_notification_phantom_big">Android 12 trở lên giới hạn số tiến trình con của mọi ứng dụng (phantom process killer) và gửi SIGKILL khi vượt hạn mức hoặc khi tiến trình dùng quá nhiều CPU. Wake lock và foreground service không chặn được cơ chế này.\n\nCách xử lý:\n• Android 12L/13+: bật Tùy chọn nhà phát triển → “Tắt giới hạn tiến trình con” (Disable child process restrictions) nếu có.\n• Android 12L/13+: adb shell settings put global settings_enable_monitor_phantom_procs false\n• Android 12: adb shell device_config put activity_manager max_phantom_processes 2147483647\n• Android 14+: Tùy chọn nhà phát triển → tắt giới hạn tiến trình con.\n• Xiaomi/Oppo/vivo/Samsung: bật “Khởi động cùng hệ thống”/“Tự khởi động” và tắt tối ưu pin cho OpenCode.\n\nSau đó bấm “Khởi động lại” hoặc mở ứng dụng.</string>
+    <!-- Chat result notifications: a finished turn, a provider limit, a provider connection
+         failure and a lost connection to the local server. Kept on their own channel so the
+         ongoing server notification stays silent while a reply can alert. -->
+    <string name="opencode_chat_channel">Chat OpenCode</string>
+    <string name="opencode_chat_channel_desc">Báo khi agent trả lời xong, gặp lỗi, bị giới hạn, mất kết nối hoặc đang chờ bạn trả lời.</string>
+    <string name="opencode_chat_session_fallback">Phiên chat</string>
+    <string name="opencode_chat_completed_text">Đã trả lời xong · %1$s</string>
+    <string name="opencode_chat_completed_text_plain">Đã trả lời xong</string>
+    <string name="opencode_chat_completed_big">%1$s\n\nĐã trả lời xong:\n%2$s</string>
+    <string name="opencode_chat_rate_limited_text">Agent bị giới hạn · mở để xem chi tiết</string>
+    <string name="opencode_chat_rate_limited_big">%1$s\n\nAgent bị giới hạn (rate limit/quota) và đã dừng lượt chạy.\n\n%2$s</string>
+    <string name="opencode_chat_connection_text">Agent lỗi kết nối · mở để xem chi tiết</string>
+    <string name="opencode_chat_connection_big">%1$s\n\nAgent không kết nối được tới nhà cung cấp model.\n\n%2$s</string>
+    <string name="opencode_chat_failed_text">Agent gặp lỗi · mở để xem chi tiết</string>
+    <string name="opencode_chat_failed_big">%1$s\n\nLượt chạy thất bại:\n%2$s</string>
+    <string name="opencode_chat_error_no_detail">Máy chủ không trả về chi tiết lỗi.</string>
+    <string name="opencode_chat_attention_untitled">Agent đang chờ bạn xử lý</string>
+    <string name="opencode_chat_attention_question_text">Đang chờ bạn chọn: %1$s</string>
+    <string name="opencode_chat_attention_question_big">%1$s\n\nAgent đang chờ bạn chọn:\n%2$s</string>
+    <string name="opencode_chat_attention_form_text">Đang chờ bạn trả lời: %1$s</string>
+    <string name="opencode_chat_attention_form_big">%1$s\n\nAgent đang chờ bạn trả lời:\n%2$s</string>
+    <string name="opencode_chat_attention_permission_text">Cần quyền: %1$s</string>
+    <string name="opencode_chat_attention_permission_big">%1$s\n\nAgent đang chờ bạn cấp quyền:\n%2$s</string>
+    <string name="opencode_chat_attention_permission_fallback">Quyền truy cập</string>
+    <string name="opencode_chat_action_open">Mở phiên</string>
+    <string name="opencode_chat_action_answer">Trả lời</string>
+    <string name="opencode_chat_connection_lost_title">Mất kết nối tới OpenCode</string>
+    <string name="opencode_chat_connection_lost_text">Không đọc được phiên đang chạy. Agent có thể đã dừng.</string>
+    <string name="opencode_chat_connection_lost_big">Ứng dụng không đọc được danh sách phiên từ server cục bộ trong vài giây. Nếu agent đang chạy, lượt đó có thể đã bị dừng.\n\nMở ứng dụng để kiểm tra, hoặc khởi động lại server nếu nó không tự phục hồi.</string>
+    <string name="opencode_chat_action_open_app">Mở ứng dụng</string>
+    <string name="opencode_chat_action_restart">Khởi động lại server</string>
     <string name="opencode_moved_ports_title">Cổng đã được chuyển</string>
     <string name="opencode_moved_port_text">Android không cho phép cổng dưới 1024. Cổng %1$d đã được chuyển sang %2$d.</string>
     <string name="opencode_moved_ports_text">Android không cho phép cổng dưới 1024. %1$d cổng đã được chuyển.</string>

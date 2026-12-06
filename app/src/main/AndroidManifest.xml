@@ -12,6 +12,8 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- The foreground service posts session notifications; API 33+ requires a runtime grant. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The chat result channel vibrates by default, like any messaging notification. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- The foreground service holds a PARTIAL_WAKE_LOCK so the server keeps answering while
          the screen is off, exactly like `termux-wake-lock` does. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />

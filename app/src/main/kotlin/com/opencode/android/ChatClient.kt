@@ -152,6 +152,16 @@ class ChatClient(
     }
 
     /**
+     * How the newest settled turn of [sessionID] ended. The background notifier calls this after
+     * `/api/session/active` reports that the run left the active set; it reads the real message
+     * error instead of guessing from the session timestamps.
+     */
+    fun turnOutcome(sessionID: String, timeoutMs: Int = 5_000): ChatTurnOutcome? {
+        val path = "/api/session/${encode(sessionID)}/message?order=desc&limit=8"
+        return ChatOutcomeParser.parse(get(path, timeoutMs))
+    }
+
+    /**
      * The ids of the sessions below [rootID]. A question asked by a subagent blocks that child
      * session, so the parent transcript has to know the whole family to surface it. The server
      * lists sessions by `parentID`, so this walks the tree level by level with a depth and size
@@ -389,11 +399,13 @@ class ChatClient(
 
     // ------------------------------------------------------------------ pending attention
 
-    fun permissions(directory: String): List<PermissionRequest> =
-        ChatParser.parsePermissions(get("/api/permission/request${location(directory)}"))
+    fun permissions(directory: String, timeoutMs: Int = READ_TIMEOUT_MS): List<PermissionRequest> =
+        ChatParser.parsePermissions(
+            get("/api/permission/request${location(directory)}", timeoutMs),
+        )
 
-    fun forms(directory: String): List<FormRequest> =
-        ChatParser.parseForms(get("/api/form${location(directory)}"))
+    fun forms(directory: String, timeoutMs: Int = READ_TIMEOUT_MS): List<FormRequest> =
+        ChatParser.parseForms(get("/api/form${location(directory)}", timeoutMs))
 
     fun replyPermission(sessionID: String, requestID: String, decision: String, message: String? = null) {
         val body = JSONObject().put("decision", decision)

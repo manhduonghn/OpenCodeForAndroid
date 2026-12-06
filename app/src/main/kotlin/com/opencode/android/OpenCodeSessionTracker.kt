@@ -25,6 +25,20 @@ object OpenCodeSessionTracker {
     var activeSessionTitle: String = ""
         private set
 
+    /**
+     * True while the native chat transcript is actually on screen and the activity is resumed.
+     * The service uses it to suppress a result notification for the chat the user is already
+     * watching. It lives in the app process next to [activeSessionId].
+     */
+    @Volatile
+    var chatVisible: Boolean = false
+        private set
+
+    /** Record whether the chat transcript is visible; called by [ChatScreen]'s lifecycle. */
+    fun setChatVisible(visible: Boolean) {
+        chatVisible = visible
+    }
+
     private val listeners = CopyOnWriteArrayList<Listener>()
 
     /** Application context used to persist the last session, set by [attach]. */

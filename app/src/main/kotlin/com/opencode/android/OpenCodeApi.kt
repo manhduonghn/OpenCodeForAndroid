@@ -16,6 +16,7 @@ object OpenCodeApi {
 
     private const val TAG = "OpenCodeApi"
     private const val SESSION_PATH = "/api/session"
+    private const val ACTIVE_PATH = "/api/session/active"
 
     data class Session(
         val id: String,
@@ -30,16 +31,22 @@ object OpenCodeApi {
         val idle: Long = 0L,
         /** Result of the last turn (`succeeded`, …), empty while none has finished. */
         val outcome: String = "",
+        /** True when `/api/session/active` lists the session: the authoritative running state. */
+        val active: Boolean = false,
     ) {
         /**
-         * True while the agent is working: the server writes a new `busy` time when a turn starts
-         * and an `idle` time when it ends, so the most recent of the two tells the state.
+         * True while the agent is working. `/api/session/active` is the authority; the timestamps
+         * are only a fallback for callers that could not read it, and the most recent of `busy`
+         * and `idle` tells the state.
          */
-        val running: Boolean get() = busy > idle
+        val running: Boolean get() = active || busy > idle
     }
 
     fun sessionList(port: Int, secret: String, timeoutMs: Int = 5000): List<Session>? {
-        val body = body(port, SESSION_PATH, secret, timeoutMs) ?: return null
+        // Top-level sessions only: `/api/session` without a parent filter also returns the child
+        // transcripts spawned by `task`/`subagent` tool calls, which are not chats the user opens.
+        val path = "$SESSION_PATH?parentID=null&archived=false&order=desc&limit=100"
+        val body = body(port, path, secret, timeoutMs) ?: return null
         return try {
             val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
             val sessions = ArrayList<Session>(data.length())
@@ -49,6 +56,28 @@ object OpenCodeApi {
             sessions.sortedByDescending { it.updated }
         } catch (e: Exception) {
             Log.w(TAG, "Could not parse the session list", e)
+            null
+        }
+    }
+
+    /**
+     * Ids with a run in flight, from `/api/session/active`. Returns null when the request failed so
+     * the caller can tell "nothing is running" apart from "the server did not answer"; reporting
+     * every session as finished after a failed read would post false completion notifications.
+     */
+    fun activeSessionIds(port: Int, secret: String, timeoutMs: Int = 5000): Set<String>? {
+        val payload = body(port, ACTIVE_PATH, secret, timeoutMs) ?: return null
+        return try {
+            val data = JSONObject(payload).optJSONObject("data") ?: return emptySet()
+            val result = LinkedHashSet<String>()
+            val keys = data.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key.startsWith("ses_")) result += key
+            }
+            result
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not parse the active sessions", e)
             null
         }
     }

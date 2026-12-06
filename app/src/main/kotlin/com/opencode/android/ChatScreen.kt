@@ -306,6 +306,7 @@ class ChatScreen(
     fun show(serverPort: Int, serverSecret: String, targetSession: String? = null) {
         if (released) return
         root.visibility = View.VISIBLE
+        reportChatVisible()
         val validSecret = serverSecret.ifBlank { secret }
         if (client == null || port != serverPort || secret != validSecret) {
             // A replaced server has a new port/password: the old subscription would keep talking
@@ -332,6 +333,7 @@ class ChatScreen(
     fun hide() {
         closeDrawer()
         root.visibility = View.GONE
+        reportChatVisible()
         cancelDictation()
         updateScreenAwake(false)
         stopStream()
@@ -339,6 +341,7 @@ class ChatScreen(
 
     fun pause() {
         paused = true
+        reportChatVisible()
         cancelDictation()
         updateScreenAwake(false)
         stopStream()
@@ -346,6 +349,7 @@ class ChatScreen(
 
     fun resume() {
         paused = false
+        reportChatVisible()
         if (root.visibility == View.VISIBLE) {
             startStream()
             if (session == null) loadSessions(null) else scheduleRefresh(0)
@@ -365,6 +369,7 @@ class ChatScreen(
         // A notification tap can open a session while the chat is hidden behind another screen;
         // make sure the transcript is the visible layer and its live events are subscribed.
         root.visibility = View.VISIBLE
+        reportChatVisible()
         startStream()
         if (clean == session?.id && latestRows.isNotEmpty()) {
             scheduleRefresh(0)
@@ -389,6 +394,7 @@ class ChatScreen(
             post {
                 if (released || token != requestToken) return@post
                 session = info.copy(active = runningNow)
+                reportChatVisible()
                 OpenCodeSettings.markChatRead(activity, info.id, info.updated)
                 latestRows = page.rows
                 olderRows = emptyList()
@@ -425,6 +431,20 @@ class ChatScreen(
     }
 
     fun currentSessionId(): String? = session?.id
+
+    /**
+     * Publish the visibility of the transcript to [OpenCodeSessionTracker] so the foreground
+     * service can suppress a result notification for the chat the user is looking at, and clear
+     * the notification of a session that just became visible.
+     */
+    private fun reportChatVisible() {
+        val visible = !released && !paused && root.visibility == View.VISIBLE
+        OpenCodeSessionTracker.setChatVisible(visible)
+        if (visible) session?.id?.let {
+            ChatNotificationCenter.dismiss(activity, it)
+            ChatNotificationCenter.dismissAttentionForSession(activity, it)
+        }
+    }
 
     /**
      * Handles the chat's own back stack before the activity leaves the app.
@@ -464,6 +484,7 @@ class ChatScreen(
         saveDraft()
         cancelDictation()
         released = true
+        reportChatVisible()
         updateScreenAwake(false)
         handler.removeCallbacksAndMessages(null)
         stopStream()

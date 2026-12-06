@@ -163,6 +163,25 @@ class OpenCodeService : Service() {
     @Volatile
     private var notificationSessions: List<OpenCodeApi.Session> = emptyList()
 
+    /** Detects the sessions that left `/api/session/active` between two polls. */
+    private val runMonitor = ChatRunMonitor()
+
+    /** Detects questions and permission requests that appeared or disappeared between polls. */
+    private val attentionMonitor = ChatAttentionMonitor()
+
+    /**
+     * The authoritative active set could not be read last time. The next successful poll only
+     * primes [runMonitor], so an outage or a server restart never fabricates completions.
+     */
+    @Volatile
+    private var runMonitorNeedsPrime = true
+
+    /** Consecutive failed session polls; two in a row means the local server stopped answering. */
+    private var sessionPollFailures = 0
+
+    /** A lost-connection alert is currently posted, to avoid posting it on every poll. */
+    private var connectionAlertPosted = false
+
     /**
      * Fingerprint of the last notification content. The service polls every few seconds; posting
      * an identical notification each time would wake the system for nothing. The empty string is
@@ -203,6 +222,7 @@ class OpenCodeService : Service() {
         super.onCreate()
         sInstance = this
         createNotificationChannel()
+        ChatNotificationCenter.ensureChannel(this)
         // Markers may be left over from the previous app process: report them as soon as the
         // service exists instead of waiting for the first heartbeat.
         WORKER.execute { reportMovedPorts() }
@@ -292,6 +312,7 @@ class OpenCodeService : Service() {
         handler.removeCallbacksAndMessages(null)
         stopServer()
         releaseWakeLock()
+        ChatNotificationCenter.dismissConnectionLost(this)
         getSystemService(NotificationManager::class.java)?.cancel(PHANTOM_NOTIFICATION_ID)
         super.onDestroy()
         sInstance = null
@@ -618,6 +639,10 @@ class OpenCodeService : Service() {
         updateNotification(getString(R.string.opencode_notification_title))
         // Show the sessions of the server that just (re)started without waiting for the next
         // four-second poll, so the notification never points at a session of the old server.
+        // The active set of the old process is meaningless now: prime the run monitor instead of
+        // reporting every session that was running as finished.
+        runMonitorNeedsPrime = true
+        runMonitor.reset()
         refreshNotificationSessionsSoon()
         confirmHealthy()
     }
@@ -1264,32 +1289,67 @@ class OpenCodeService : Service() {
     }
 
     /**
-     * Resolve the sessions of the notification. The one open in the WebView comes first; the rest
-     * of the list makes a turn that runs in the background visible. Runs on [WORKER].
+     * Resolve the sessions of the notification and the runs that just finished. Runs on [WORKER].
+     *
+     * `/api/session/active` is the authority for "a run is in flight": the session list alone has
+     * no reliable idle watermark. The monitor is fed that authoritative set, and the last message
+     * of a session that left it decides whether the turn succeeded, hit a provider limit, lost its
+     * connection or failed. This is what makes the notification describe the native chat instead of
+     * guessing from timestamps or the old WebView route.
      */
     private fun refreshActiveSession() {
-        if (!bootstrapReady) return
+        if (sInstance !== this || stopping || !bootstrapReady) return
         val currentPort = port
         val secret = OpenCodeBootstrap.getServerPassword(this)
-        val sessions = OpenCodeApi.sessionList(currentPort, secret, 3500) ?: return
-        // The WebView reports the open route. When it is gone (the activity was destroyed, the
-        // process was restarted, the user is on the start page) prefer a session that is still
-        // working, then the persisted last session, then the most recently updated one. This is
-        // what makes the notification follow the turn that actually runs in the background.
+        val sessions = OpenCodeApi.sessionList(currentPort, secret, 3500)
+        if (sessions == null) {
+            onSessionPollFailed()
+            return
+        }
+        val activeIds = OpenCodeApi.activeSessionIds(currentPort, secret, 3500)
+        if (activeIds == null) {
+            onSessionPollFailed()
+            return
+        }
+        onSessionPollSucceeded()
+
+        // Merge the authoritative running flag into the list before it reaches the notification.
+        val known = sessions.map { it.copy(active = it.id in activeIds) }
+        // The chat reports the open session. When it is gone (the activity was destroyed, the
+        // process was restarted, the user is on another screen) prefer a session that is still
+        // working, then the persisted last session, then the most recently updated one.
         val reported = OpenCodeSessionTracker.activeSessionId
-        val active = reported?.let { id -> sessions.firstOrNull { it.id == id } }
-            ?: sessions.firstOrNull { it.running }
+        val active = reported?.let { id -> known.firstOrNull { it.id == id } }
+            ?: known.firstOrNull { it.running }
             ?: OpenCodeSettings.lastSessionId(this)?.let { id ->
-                sessions.firstOrNull { it.id == id }
+                known.firstOrNull { it.id == id }
             }
-            ?: sessions.firstOrNull()
+            ?: known.firstOrNull()
         // Only the native terminal follows the active session: the server process always runs in
         // HOME, and the session keeps its own location for the shell and file tools. Keeping this
         // preference in sync does not affect the server default or the home page any more.
         active?.directory?.takeIf { it.isNotEmpty() }?.let { directory ->
             OpenCodeSettings.setWorkspaceDir(this, directory)
         }
-        val shown = sessionsForNotification(active, sessions)
+        val shown = sessionsForNotification(active, known)
+
+        val client = ChatClient(currentPort, secret)
+        val blockedSessions = refreshAttention(client, known, active)
+        if (runMonitorNeedsPrime) {
+            runMonitor.prime(activeIds)
+            runMonitorNeedsPrime = false
+        } else {
+            for (id in runMonitor.update(activeIds)) {
+                // Child sessions of a subagent are active too, but they are not chats the user
+                // opens. Only a top-level session produces a notification.
+                val session = known.firstOrNull { it.id == id } ?: continue
+                // A turn that stopped only because it is waiting for the user is covered by the
+                // pending-request notification, not by a "finished" one.
+                if (session.id in blockedSessions) continue
+                announceFinished(client, session)
+            }
+        }
+
         val signature = buildString {
             // Prefix so an empty server list still differs from the initial empty signature.
             append("sessions")
@@ -1299,6 +1359,7 @@ class OpenCodeService : Service() {
                     .append(':').append(session.busy)
                     .append(':').append(session.idle)
                     .append(':').append(session.outcome)
+                    .append(':').append(session.running)
                     .append(':').append(session.title)
                     .append(':').append(session.directory)
                 // The line of an idle session shows the age of the last update, the line of a
@@ -1315,6 +1376,220 @@ class OpenCodeService : Service() {
         activeSession = active
         notificationSessions = shown
         postNotification()
+    }
+
+    /**
+     * Post the result of a run that just left the active set. The probe reads the real last message
+     * (the server's error object, not a timestamp guess). A failed probe stays silent: inventing a
+     * result would be worse than a missing notification.
+     */
+    private fun announceFinished(client: ChatClient, session: OpenCodeApi.Session) {
+        if (OpenCodeSessionTracker.chatVisible &&
+            OpenCodeSessionTracker.activeSessionId == session.id
+        ) {
+            // The user is already looking at this transcript; a heads-up would be noise.
+            ChatNotificationCenter.dismiss(this, session.id)
+            return
+        }
+        val outcome = try {
+            client.turnOutcome(session.id, 5_000)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not classify the finished session ${session.id}", e)
+            null
+        } ?: return
+        ChatNotificationCenter.notifyTurn(this, session.id, session.title, outcome)
+    }
+
+    /**
+     * Read the questions, forms and permission requests that the agent is waiting on.
+     *
+     * These routes are location-scoped, so the directories of the known projects are polled, the
+     * open and running ones first. A failed read keeps the previous baseline: a server that did
+     * not answer must not dismiss an alert for a request that is still pending. Requests of the
+     * transcript currently on screen stay silent, and a request that disappears because the user
+     * answered it loses its notification. Returns the session ids that are blocked by a request.
+     */
+    private fun refreshAttention(
+        client: ChatClient,
+        sessions: List<OpenCodeApi.Session>,
+        active: OpenCodeApi.Session?,
+    ): Set<String> {
+        val directories = attentionDirectories(sessions, active)
+        if (directories.isEmpty()) {
+            val change = attentionMonitor.update(emptySet())
+            for (key in change.removed) ChatNotificationCenter.dismissAttention(this, key)
+            return emptySet()
+        }
+
+        val current = LinkedHashMap<String, ChatAttention>()
+        for (directory in directories) {
+            val forms: List<FormRequest>
+            val permissions: List<PermissionRequest>
+            try {
+                forms = client.forms(directory, ATTENTION_READ_TIMEOUT_MS)
+                permissions = client.permissions(directory, ATTENTION_READ_TIMEOUT_MS)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not read the pending prompts of $directory", e)
+                return emptySet()
+            }
+            for (form in forms) {
+                if (form.id.isEmpty()) continue
+                val attention = formAttention(form, sessions)
+                current[attention.key] = attention
+            }
+            for (permission in permissions) {
+                if (permission.id.isEmpty()) continue
+                val attention = permissionAttention(permission, sessions)
+                current[attention.key] = attention
+            }
+        }
+
+        val change = attentionMonitor.update(current.keys)
+        for (key in change.removed) ChatNotificationCenter.dismissAttention(this, key)
+
+        val visibleSession = if (OpenCodeSessionTracker.chatVisible) {
+            OpenCodeSessionTracker.activeSessionId
+        } else {
+            null
+        }
+        val visibleIds = visibleFamily(client, visibleSession, sessions, current.values)
+        if (visibleSession != null) {
+            for ((key, attention) in current) {
+                if (attention.isVisibleIn(visibleIds)) {
+                    // The user is looking at the card; an alert posted earlier is stale now.
+                    ChatNotificationCenter.dismissAttention(this, key)
+                    ChatNotificationCenter.dismiss(this, attention.sessionId)
+                }
+            }
+        }
+        for (key in change.added) {
+            val attention = current[key] ?: continue
+            if (visibleSession != null && attention.isVisibleIn(visibleIds)) continue
+            // The request supersedes a result left over from the previous turn of that chat.
+            ChatNotificationCenter.dismiss(this, attention.sessionId)
+            ChatNotificationCenter.notifyAttention(this, attention)
+        }
+        return current.values
+            .map { it.sessionId }
+            .filterTo(LinkedHashSet<String>()) { it.startsWith("ses_") }
+    }
+
+    /**
+     * The transcripts the chat shows together with [visibleSession]: the session itself and its
+     * subagent descendants, because the parent transcript renders a child's question in its dock.
+     * The family walk only runs when a pending request actually names another session.
+     */
+    private fun visibleFamily(
+        client: ChatClient,
+        visibleSession: String?,
+        sessions: List<OpenCodeApi.Session>,
+        attention: Collection<ChatAttention>,
+    ): Set<String> {
+        if (visibleSession == null) return emptySet()
+        val topLevel = sessions.mapTo(HashSet()) { it.id }
+        val hasChildRequest = attention.any {
+            it.sessionId.startsWith("ses_") && it.sessionId !in topLevel
+        }
+        if (!hasChildRequest) return setOf(visibleSession)
+        val descendants = runCatching { client.descendantSessionIds(visibleSession) }
+            .getOrDefault(emptySet())
+        return descendants + visibleSession
+    }
+
+    /**
+     * Directories whose pending prompts are polled, capped so a user with many projects does not
+     * turn every four-second poll into a flood of requests. The open session, then the running
+     * ones, then the most recently updated ones have priority.
+     */
+    private fun attentionDirectories(
+        sessions: List<OpenCodeApi.Session>,
+        active: OpenCodeApi.Session?,
+    ): List<String> {
+        val ordered = ArrayList<OpenCodeApi.Session>(sessions.size + 1)
+        if (active != null) ordered += active
+        for (session in sessions) {
+            if (session.running && session.id != active?.id) ordered += session
+        }
+        for (session in sessions) {
+            if (!session.running && session.id != active?.id) ordered += session
+        }
+        val directories = LinkedHashSet<String>()
+        for (session in ordered) {
+            val directory = session.directory.trim()
+            if (directory.isEmpty()) continue
+            directories += directory
+            if (directories.size >= MAX_ATTENTION_DIRECTORIES) break
+        }
+        return directories.toList()
+    }
+
+    private fun formAttention(
+        form: FormRequest,
+        sessions: List<OpenCodeApi.Session>,
+    ): ChatAttention {
+        val options = form.fields.flatMap { it.options }.map { it.label }.filter { it.isNotBlank() }
+        val fields = form.fields.map { field ->
+            field.title?.takeIf { it.isNotBlank() } ?: field.key
+        }.filter { it.isNotBlank() }
+        val items = (options.ifEmpty { fields }).distinct().take(MAX_ATTENTION_DETAIL_ITEMS)
+        return ChatAttention(
+            key = "form:${form.id}",
+            sessionId = form.sessionID,
+            sessionTitle = attentionSessionTitle(form.sessionID, sessions),
+            headline = form.title.ifBlank { fields.firstOrNull().orEmpty() },
+            detail = items.joinToString("\n"),
+            kind = if (form.isQuestion) ChatAttention.Kind.QUESTION else ChatAttention.Kind.FORM,
+        )
+    }
+
+    private fun permissionAttention(
+        request: PermissionRequest,
+        sessions: List<OpenCodeApi.Session>,
+    ): ChatAttention {
+        val resources = request.resources.filter { it.isNotBlank() }
+        return ChatAttention(
+            key = "permission:${request.id}",
+            sessionId = request.sessionID,
+            sessionTitle = attentionSessionTitle(request.sessionID, sessions),
+            headline = request.action.ifBlank {
+                getString(R.string.opencode_chat_attention_permission_fallback)
+            },
+            detail = resources.take(MAX_ATTENTION_DETAIL_ITEMS).joinToString("\n"),
+            kind = ChatAttention.Kind.PERMISSION,
+        )
+    }
+
+    private fun attentionSessionTitle(
+        sessionId: String,
+        sessions: List<OpenCodeApi.Session>,
+    ): String = sessions.firstOrNull { it.id == sessionId }?.title.orEmpty()
+
+    private fun ChatAttention.isVisibleIn(family: Set<String>): Boolean =
+        sessionId == "global" || sessionId in family
+
+    /**
+     * The session poll could not read the authoritative state. Rebuild the baseline on the next
+     * success, and explain a longer outage once, without turning a server restart into a false
+     * completion for every running session.
+     */
+    private fun onSessionPollFailed() {
+        runMonitorNeedsPrime = true
+        runMonitor.reset()
+        sessionPollFailures++
+        if (sessionPollFailures < CONNECTION_ALERT_AFTER_FAILURES) return
+        if (connectionAlertPosted || OpenCodeSessionTracker.chatVisible) return
+        if (OpenCodeSettings.stoppedByUser(this)) return
+        // A restart, a degraded server or a bootstrap already has its own foreground explanation.
+        if (RuntimeStateHolder.state.phase != RuntimePhase.HEALTHY) return
+        connectionAlertPosted = true
+        ChatNotificationCenter.notifyConnectionLost(this)
+    }
+
+    private fun onSessionPollSucceeded() {
+        sessionPollFailures = 0
+        if (!connectionAlertPosted) return
+        connectionAlertPosted = false
+        ChatNotificationCenter.dismissConnectionLost(this)
     }
 
     /**
@@ -1360,6 +1635,18 @@ class OpenCodeService : Service() {
 
         /** How often the service refreshes the session shown in the notification. */
         private const val SESSION_POLL_INTERVAL_MS = 4000L
+
+        /** Consecutive failed session polls before a lost-connection alert is posted. */
+        private const val CONNECTION_ALERT_AFTER_FAILURES = 2
+
+        /** Directories whose pending questions/permissions are polled each cycle. */
+        private const val MAX_ATTENTION_DIRECTORIES = 5
+
+        /** Items (options, fields, resources) listed in a pending-request notification. */
+        private const val MAX_ATTENTION_DETAIL_ITEMS = 8
+
+        /** The pending-prompt read must not hold the session poll for the full chat timeout. */
+        private const val ATTENTION_READ_TIMEOUT_MS = 2_000
 
         /** Sessions listed in the expanded notification, the active one included. */
         private const val NOTIFICATION_SESSION_LIMIT = 5

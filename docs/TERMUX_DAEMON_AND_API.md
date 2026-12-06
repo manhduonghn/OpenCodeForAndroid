@@ -42,6 +42,12 @@ Nguồn đã đọc:
 - `OpenCodeService`: foreground service `specialUse`, notification ongoing (Open/Stop),
   `START_STICKY`, `PARTIAL_WAKE_LOCK` (bật/tắt trong Settings), adopt server cũ qua
   `$HOME/.opencode/server.pid` + quét `/proc`, restart khi binary đổi.
+- Kênh `Chat OpenCode` riêng, có thể tắt tiếng/âm thanh, cho kết quả của từng lượt chạy:
+  agent trả lời xong, rate limit/quota, lỗi kết nối provider, lỗi khác, và cả câu hỏi/quyền
+  đang chờ người dùng trả lời. Service dùng `/api/session/active` làm nguồn xác thực cho
+  "đang chạy", đọc message cuối để phân loại kết quả, và poll `/api/form` +
+  `/api/permission/request` để báo khi agent bị chặn; lượt bị người dùng huỷ thì im lặng,
+  và chat đang mở trên màn hình thì không báo.
 - `onCreate()` tự chạy bootstrap rồi start server; `onStartCommand(null)` (hệ thống restart
   service sau khi giết app process) cũng start server ngay khi runtime đã sẵn sàng.
 - UI đã có nút xin **ignore battery optimizations**

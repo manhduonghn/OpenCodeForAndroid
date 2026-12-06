@@ -510,16 +510,39 @@ port dead until the next watchdog run.
 The foreground notification is the handle that keeps the service alive, and it
 also reports what the server is doing. The collapsed form names the session open
 in the UI, its project directory and the state of the agent: `đang chạy · 3
-phút` while `time.busy` is newer than `time.idle`, `nhàn rỗi · 5 phút trước`
+phút` while `/api/session/active` lists the session, `nhàn rỗi · 5 phút trước`
 otherwise, with a non-`succeeded` outcome appended as `lỗi`. The expanded form
 lists up to five sessions — the active one, then every other working session,
 then the most recently updated ones — so a turn started from the terminal or a
-second tab is visible without opening the app. The service polls `/api/session`
-every four seconds and posts only when the fingerprint changes, plus once a
-minute while something runs so the elapsed time advances. When no chat is open
-the notification follows a session that is still working (then the persisted
-last session, then the most recently updated one), and tapping it opens that
-exact session in the existing activity instead of stacking a second one.
+second tab is visible without opening the app. The service polls
+`/api/session/active` every four seconds, because that endpoint is the
+authoritative answer for "a run is in flight"; the session timestamps are only a
+fallback. It posts only when the fingerprint changes, plus once a minute while
+something runs so the elapsed time advances. When no chat is open the
+notification follows a session that is still working (then the persisted last
+session, then the most recently updated one), and tapping it opens that exact
+session in the existing activity instead of stacking a second one.
+
+Chat results use a separate, dismissible channel so they can alert while the
+ongoing server notification stays silent. When a session leaves
+`/api/session/active`, the service reads its newest message and posts one result
+per session: the reply preview for a normal finish, a rate-limit/quota warning,
+a provider connection error, or another failure. The `idle` message's
+`outcome`/`error` and the assistant message's `error`/`retry` are both
+inspected, so the notification never depends on a timestamp guess. A user
+interruption is silent, and a result is suppressed while that exact transcript
+is open in the app.
+
+The same channel also announces a prompt that blocks the agent. Every poll reads
+`/api/form` and `/api/permission/request` for the known project directories,
+the open and running ones first; a new `question` tool request, an ordinary
+form, or a permission request gets one notification that opens the exact
+session. The notification is dismissed when the server stops listing the
+request (the user answered it) or when the transcript on screen shows it, so
+the agent never waits without the user noticing. If the local server stops
+answering the session poll twice in a row, a separate alert explains that a
+running turn may have stopped, with actions to open the app or restart the
+server. The next successful poll dismisses it.
 
 ## Security notes
 

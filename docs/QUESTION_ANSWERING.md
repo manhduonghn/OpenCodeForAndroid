@@ -76,6 +76,12 @@ answer must not be blank.
 A slow poll (every 1.5 s while a run is active, plus a fallback when SSE is unavailable) keeps
 the same state correct when a frame is missed.
 
+The foreground service also polls these two routes for the known project directories, the open
+and running ones first. A request that appears while its transcript is not on screen posts a
+notification in the `Chat OpenCode` channel; the notification is dismissed when the server stops
+listing the request (it was answered) or when the chat shows it. A turn that stops only because
+it is waiting for an answer does not produce a separate "finished" notification.
+
 ## UI flow
 
 A pending form or permission is painted twice: as a card in the transcript (with the full answer
