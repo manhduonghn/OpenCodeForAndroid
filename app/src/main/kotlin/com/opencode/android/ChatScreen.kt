@@ -1225,7 +1225,7 @@ class ChatScreen(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(18), dp(8), dp(14), dp(8))
-            minHeight = dp(56)
+            minimumHeight = dp(56)
             isClickable = true
             isFocusable = true
             background = selectableItemBackground()
