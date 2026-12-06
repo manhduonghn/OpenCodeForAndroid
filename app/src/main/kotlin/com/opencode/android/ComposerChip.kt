@@ -34,16 +34,30 @@ class ComposerChip(
         gravity = Gravity.CENTER
         isClickable = true
         isFocusable = true
-        background = roundedBackground(context, accentContainer, radiusDp = 14)
+        // The ripple covers the whole 44 dp target above the badge while the tinted face stays a
+        // compact 36 dp, so the two context pickers read lighter than Send and do not crowd the
+        // toolbar.
+        foreground = touchRipple(context)
         addView(
             ImageView(context).apply {
                 setImageResource(iconRes)
                 ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(accent))
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = ChatUi.dp(context, 12).toFloat()
+                    setColor(accentContainer)
+                }
+                setPadding(
+                    ChatUi.dp(context, 8),
+                    ChatUi.dp(context, 8),
+                    ChatUi.dp(context, 8),
+                    ChatUi.dp(context, 8),
+                )
             },
             LinearLayout.LayoutParams(
-                ChatUi.dp(context, 22),
-                ChatUi.dp(context, 22),
+                ChatUi.dp(context, 36),
+                ChatUi.dp(context, 36),
             ),
         )
     }
@@ -77,17 +91,8 @@ class ComposerChip(
         }
     }
 
-    private fun roundedBackground(
-        context: Context,
-        fill: Int,
-        radiusDp: Int,
-    ): RippleDrawable {
-        val radius = ChatUi.dp(context, radiusDp).toFloat()
-        val content = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radius
-            setColor(fill)
-        }
+    private fun touchRipple(context: Context): RippleDrawable {
+        val radius = ChatUi.dp(context, 22).toFloat()
         val mask = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius
@@ -95,7 +100,7 @@ class ComposerChip(
         }
         return RippleDrawable(
             ColorStateList.valueOf(ChatUi.withAlpha(ChatUi.primary(context), 0x33)),
-            content,
+            null,
             mask,
         )
     }
