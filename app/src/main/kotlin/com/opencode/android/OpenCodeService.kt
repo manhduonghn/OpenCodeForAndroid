@@ -338,6 +338,23 @@ class OpenCodeService : Service() {
         }
     }
 
+    /**
+     * Install the global instruction that keeps answers and reasoning in the user's language.
+     *
+     * The file is global because sessions can open any folder, and the block is managed so the
+     * app never discards instructions the user added to the same file. A running server reloads it
+     * through its file watcher; a server that is about to start reads it as part of its context.
+     */
+    private fun ensureLanguageInstructions() {
+        try {
+            if (LanguageInstructions.ensure()) {
+                Log.i(TAG, "Updated the global language instructions.")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not write the global language instructions", e)
+        }
+    }
+
     /** The actual start procedure, it runs on [WORKER] and never on the main thread. */
     private fun startServerBlocking() {
         synchronized(SERVER_LOCK) {
@@ -352,6 +369,7 @@ class OpenCodeService : Service() {
                 Log.i(TAG, "Ignoring a start request: the runtime was stopped by the user.")
                 return
             }
+            ensureLanguageInstructions()
             restartIfNewBinary()
             if (adopted && isPortOpen(port)) {
                 // The adopted process already has an identity in this app process. Re-marking it
