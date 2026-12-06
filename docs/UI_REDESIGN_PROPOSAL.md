@@ -8,6 +8,11 @@ Phần GitHub/editor nối tiếp tài liệu này nằm ở
 [`GITHUB_FILES_EDITOR_PROPOSAL.md`](GITHUB_FILES_EDITOR_PROPOSAL.md). Editor native là trình sửa
 duy nhất; phương án WebView/CodeMirror đã bị loại bỏ.
 
+> **Cập nhật:** phần chat không còn dùng WebView/local web. `ChatScreen` là giao diện native hoàn
+> chỉnh (top bar riêng, drawer phiên, transcript, composer và các overlay Files/Terminal). Các đoạn
+> bên dưới nhắc tới "Web UI", top bar của app shell hay WebView trong ngữ cảnh chat là mô tả lịch
+> sử; mục 6.2 mô tả trạng thái hiện tại.
+
 ## 1. Phạm vi
 
 Giao diện native gồm:
@@ -193,16 +198,26 @@ overlay toàn màn hình, không thay thế WebView, để không mất phiên �
 - Lỗi: icon error, tiêu đề rõ, mô tả ngắn, action "Thử lại", "Sao chép lỗi", "Mở cài đặt".
 - Tablet: card max 480dp, căn giữa; nền surface, không full-bleed.
 
-### 6.2. Shell / Web UI
+### 6.2. Shell / chat native
 
-- Top bar medium 64dp, title 22sp, subtitle 12–14sp một dòng, ellipsize.
-- Chấm trạng thái 8dp cạnh subtitle: xanh = server chạy, vàng = đang khởi động, đỏ = lỗi.
-- Refresh là icon button 48dp; settings là icon button 48dp; overflow chứa hành động ít dùng.
-- Mất kết nối: banner Material (không che toàn bộ) với "Đang kết nối lại…" + "Thử lại"; chỉ dùng
-  overlay reconnect khi web app không còn dữ liệu. Giữ cơ chế hiện tại nhưng đổi presentation.
+- Khi chat native hiển thị, `MaterialToolbar` của app shell được ẩn cùng divider; chat tự vẽ top bar
+  gọn: nút menu/back, tiêu đề phiên + subtitle (thư mục · model · agent), nút tạo phiên mới, nút
+  công cụ và overflow. Toolbar app shell chỉ còn ở trạng thái khởi động/kết nối lại.
+- Dưới top bar là progress 2dp chỉ hiện khi phiên đang chạy, không chặn transcript.
+- Transcript: `RecyclerView` native, row mới fade-in, assistant đang trả lời dùng `TypingDotsView`,
+  có nút "xuống tin nhắn mới nhất" khi người dùng cuộn lên.
+- Composer: card bo tròn, chip Model/Agent cuộn ngang trong hàng riêng, ô nhập nhiều dòng, hàng
+  action gồm micro, đính kèm, Dừng và Gửi. Trạng thái ghi âm có strip waveform + "Đang nghe…" +
+  nút Xong.
+- Drawer phiên: scrim + panel trượt từ trái, tìm kiếm phiên, marker đang chạy/chưa đọc, hành động
+  tạo phiên mới, và entry Tệp & dự án / Terminal / Cài đặt. Workspace bottom sheet mở cùng các
+  entry này từ top bar.
+- Files/Terminal/Settings vẫn là overlay toàn màn hình trong `activity_main.xml`; chat chỉ mở
+  chúng qua listener, không thêm toolbar thứ hai.
 - Edge-to-edge: `WindowCompat.setDecorFitsSystemWindows(false)`, insets cho top bar và đáy danh
   sách; status/navigation bar trong suốt, icon sáng/tối theo theme.
-- Back: ưu tiên lịch sử WebView, sau đó mới thoát; khi overlay mở thì đóng overlay trước.
+- Back: đóng overlay/terminal/files/settings trước, rồi drawer, rồi phiên con, cuối cùng mới thoát
+  activity.
 
 ### 6.3. Cài đặt
 

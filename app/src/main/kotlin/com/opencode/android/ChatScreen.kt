@@ -2,14 +2,17 @@ package com.opencode.android
 
 import android.app.Activity
 import android.Manifest
+import android.animation.ObjectAnimator
 import android.content.ClipData
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -41,8 +44,10 @@ import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -70,15 +75,23 @@ class ChatScreen(
         fun onSessionChanged(id: String, directory: String)
         fun onOpenPath(path: String)
         fun onShowSnack(message: String)
+        /** Open the native file browser above the chat. */
+        fun onOpenFiles()
+        /** Open the native terminal above the chat. */
+        fun onOpenTerminal()
+        /** Open the settings destination. */
+        fun onOpenSettings()
     }
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
 
-    private val root = LinearLayout(activity)
+    private val root = FrameLayout(activity)
+    private val column = LinearLayout(activity)
     private val titleView = TextView(activity)
     private val subtitleView = TextView(activity)
     private val statusBanner = TextView(activity)
+    private val runProgress = LinearProgressIndicator(activity)
     private val transcript = RecyclerView(activity)
     private val emptyView = LinearLayout(activity)
     private val emptyTitle = TextView(activity)
@@ -91,7 +104,10 @@ class ChatScreen(
     private val stopButton = MaterialButton(activity)
     private val modelButton = MaterialButton(activity)
     private val agentButton = MaterialButton(activity)
-    private val sessionBackButton = AppCompatImageButton(activity)
+    private val navButton = AppCompatImageButton(activity)
+    private val newChatButton = AppCompatImageButton(activity)
+    private val workspaceButton = AppCompatImageButton(activity)
+    private val overflowButton = AppCompatImageButton(activity)
     /** Parents to return to when a child (subagent) transcript was opened in place. */
     private val sessionStack = ArrayDeque<String>()
     private val attachmentsScroll = HorizontalScrollView(activity)
@@ -106,9 +122,16 @@ class ChatScreen(
         ) { uris -> addAttachments(uris) }
     }
     private val micButton = AppCompatImageButton(activity)
+    private val dictationBar = LinearLayout(activity)
+    private val dictationWave = DictationWaveView(activity)
+    private val dictationLabel = TextView(activity)
+    private val dictationDone = MaterialButton(activity)
+    private var micPulse: ObjectAnimator? = null
     private var dictation: DictationSession? = null
     private var dictating = false
     private var dictationToken = 0
+    /** The inline recognizer was unavailable and the system voice-input activity took over. */
+    private var dictationFallback = false
     private val micPermissionLauncher =
         (activity as? androidx.activity.ComponentActivity)?.let { component ->
             component.activityResultRegistry.register(
@@ -123,6 +146,42 @@ class ChatScreen(
                 }
             }
         }
+    /** Fallback path when the inline recognizer is missing: the system voice-input activity. */
+    private val speechIntentLauncher =
+        (activity as? androidx.activity.ComponentActivity)?.let { component ->
+            component.activityResultRegistry.register(
+                "opencode-chat-speech",
+                component,
+                ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                if (result.resultCode != Activity.RESULT_OK) return@register
+                val spoken = result.data
+                    ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                if (spoken.isEmpty()) return@register
+                val merged = dictationText(composer.text?.toString().orEmpty(), spoken)
+                composer.setText(merged)
+                composer.setSelection(merged.length)
+                updateSendState()
+            }
+        }
+
+    private val drawerScrim = View(activity)
+    private val drawer = LinearLayout(activity)
+    private val drawerSearch = EditText(activity)
+    private val drawerStatus = TextView(activity)
+    private val drawerList = RecyclerView(activity)
+    private val drawerEmpty = TextView(activity)
+    private val sessionAdapter = SessionListAdapter(activity) { picked ->
+        closeDrawer()
+        openSession(picked.id)
+    }
+    private var drawerOpen = false
+    private var drawerQuery = ""
+    private var drawerLoading = false
+
     private val adapter = ChatAdapter(activity, object : ChatAdapter.Listener {
         override fun onPermission(request: PermissionRequest, decision: String) =
             replyPermission(request, decision)
@@ -218,7 +277,13 @@ class ChatScreen(
         val active = client ?: return@Runnable
         background {
             val list = runCatching { active.sessions() }.getOrDefault(emptyList())
-            post { sessions = list }
+            post {
+                if (released) return@post
+                sessions = list
+                // Keep the open drawer's running/unread markers current; a closed drawer only
+                // holds the cached list until openDrawer() refreshes it.
+                if (drawerOpen) updateDrawerSessions()
+            }
         }
     }
 
@@ -264,6 +329,7 @@ class ChatScreen(
     }
 
     fun hide() {
+        closeDrawer()
         root.visibility = View.GONE
         cancelDictation()
         updateScreenAwake(false)
@@ -359,6 +425,25 @@ class ChatScreen(
 
     fun currentSessionId(): String? = session?.id
 
+    /**
+     * Handles the chat's own back stack before the activity leaves the app.
+     *
+     * The drawer and a child-subagent transcript are both screens layered over the chat, so back
+     * has to dismiss them in that order instead of closing the activity behind an open panel.
+     */
+    fun onBackPressed(): Boolean {
+        if (root.visibility != View.VISIBLE) return false
+        if (drawerOpen) {
+            closeDrawer()
+            return true
+        }
+        if (sessionStack.isNotEmpty()) {
+            goBackSession()
+            return true
+        }
+        return false
+    }
+
     /** Starts a fresh session on request from a launcher shortcut. */
     fun newSession() {
         if (client == null) return
@@ -383,6 +468,7 @@ class ChatScreen(
         stopStream()
         attachmentLauncher?.unregister()
         micPermissionLauncher?.unregister()
+        speechIntentLauncher?.unregister()
         executor.shutdownNow()
         if (root.parent === container) container.removeView(root)
     }
@@ -390,22 +476,36 @@ class ChatScreen(
     // ------------------------------------------------------------------ UI construction
 
     private fun buildUi() {
-        root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(
-            MaterialColors.getColor(
-                activity,
-                com.google.android.material.R.attr.colorSurface,
-                ContextCompat.getColor(activity, R.color.oc_surface),
-            ),
+        val surface = MaterialColors.getColor(
+            activity,
+            com.google.android.material.R.attr.colorSurface,
+            ContextCompat.getColor(activity, R.color.oc_surface),
         )
-        root.addView(buildHeader())
-        root.addView(buildControls())
+        root.setBackgroundColor(surface)
+        column.orientation = LinearLayout.VERTICAL
+        column.setBackgroundColor(surface)
+        column.addView(buildTopBar())
+
+        // The thin bar under the title is the "the server is producing tokens" signal. It is
+        // cheaper and calmer than a spinner over the transcript, and it stays visible while the
+        // user scrolls through older rows.
+        runProgress.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(2),
+        )
+        runProgress.isIndeterminate = true
+        runProgress.trackThickness = dp(2)
+        runProgress.setIndicatorColor(ChatUi.primary(activity))
+        runProgress.trackColor = Color.TRANSPARENT
+        runProgress.visibility = View.GONE
+        column.addView(runProgress)
+
         statusBanner.visibility = View.GONE
         statusBanner.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
         statusBanner.setTextColor(ContextCompat.getColor(activity, R.color.oc_warning))
         statusBanner.setBackgroundColor(ContextCompat.getColor(activity, R.color.oc_warning_container))
         statusBanner.setPadding(dp(16), dp(6), dp(16), dp(6))
-        root.addView(statusBanner)
+        column.addView(statusBanner)
 
         val transcriptFrame = FrameLayout(activity).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -414,7 +514,7 @@ class ChatScreen(
                 1f,
             )
         }
-        transcript.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        transcript.setBackgroundColor(Color.TRANSPARENT)
         transcript.layoutManager = LinearLayoutManager(activity).apply { stackFromEnd = false }
         transcript.adapter = adapter
         // New rows fade in. Change animations stay off: a streaming delta rebinds a row every few
@@ -425,7 +525,7 @@ class ChatScreen(
             removeDuration = 140L
             moveDuration = 220L
         }
-        transcript.setPadding(dp(10), dp(8), dp(10), dp(12))
+        transcript.setPadding(dp(12), dp(6), dp(12), dp(12))
         transcript.clipToPadding = false
         transcript.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         transcript.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -472,12 +572,20 @@ class ChatScreen(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.END,
             ).apply {
-                rightMargin = dp(12)
-                bottomMargin = dp(12)
+                rightMargin = dp(16)
+                bottomMargin = dp(16)
             },
         )
-        root.addView(transcriptFrame)
-        root.addView(buildComposer())
+        column.addView(transcriptFrame)
+        column.addView(buildComposer())
+        root.addView(
+            column,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        buildDrawer()
 
         composer.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -496,103 +604,125 @@ class ChatScreen(
         render()
     }
 
-    private fun buildHeader(): View {
-        val header = LinearLayout(activity).apply {
+    private fun buildTopBar(): View {
+        val bar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            setPadding(dp(6), dp(8), dp(6), dp(4))
         }
-        sessionBackButton.apply {
-            styleIconButton(this, R.drawable.ic_arrow_back, "Quay lại phiên trước")
-            visibility = View.GONE
-            setOnClickListener { goBackSession() }
+        navButton.apply {
+            styleIconButton(this, R.drawable.ic_menu, "Mở danh sách phiên")
+            setOnClickListener {
+                if (sessionStack.isEmpty()) openDrawer() else goBackSession()
+            }
         }
-        header.addView(sessionBackButton)
-        header.addView(
-            iconButton(R.drawable.ic_session, "Danh sách phiên") { showSessionsDialog() },
-        )
+        bar.addView(navButton)
+
         val titleBlock = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), 0, dp(8), 0)
+            setPadding(dp(10), dp(2), dp(8), dp(2))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { openDrawer() }
         }
-        titleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
-        titleView.setTextColor(ChatUi.onSurface(activity))
-        titleView.typeface = Typeface.DEFAULT_BOLD
-        titleView.maxLines = 1
-        titleView.ellipsize = TextUtils.TruncateAt.END
-        subtitleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
-        subtitleView.setTextColor(ChatUi.onSurfaceVariant(activity))
-        subtitleView.maxLines = 1
-        subtitleView.ellipsize = TextUtils.TruncateAt.END
+        titleView.apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(ChatUi.onSurface(activity))
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        subtitleView.apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(ChatUi.onSurfaceVariant(activity))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(1), 0, 0)
+        }
         titleBlock.addView(titleView)
         titleBlock.addView(subtitleView)
-        header.addView(titleBlock)
-        header.addView(
-            iconButton(R.drawable.ic_note_add, "Cuộc trò chuyện mới") { createNewSession() },
-        )
-        header.addView(
-            iconButton(R.drawable.ic_more_vert, "Tuỳ chọn phiên") { showSessionMenu(it) },
-        )
-        return header
-    }
+        bar.addView(titleBlock)
 
-    private fun buildControls(): View {
-        val scroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            setPadding(dp(12), 0, dp(12), dp(2))
+        newChatButton.apply {
+            styleIconButton(this, R.drawable.ic_note_add, "Cuộc trò chuyện mới")
+            setOnClickListener { createNewSession() }
         }
-        val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        modelButton.apply {
-            text = "Model"
-            isAllCaps = false
-            minimumWidth = 0
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
-            setInsetTop(0)
-            setInsetBottom(0)
-            setOnClickListener { showModelDialog() }
+        workspaceButton.apply {
+            styleIconButton(this, R.drawable.ic_apps, "Công cụ và không gian làm việc")
+            setOnClickListener { showWorkspaceSheet() }
         }
-        agentButton.apply {
-            text = "Agent"
-            isAllCaps = false
-            minimumWidth = 0
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
-            setInsetTop(0)
-            setInsetBottom(0)
-            setOnClickListener { showAgentDialog() }
+        overflowButton.apply {
+            styleIconButton(this, R.drawable.ic_more_vert, "Tuỳ chọn phiên")
+            setOnClickListener { showSessionMenu(it) }
         }
-        row.addView(modelButton)
-        row.addView(agentButton)
-        scroll.addView(row)
-        return scroll
+        bar.addView(newChatButton)
+        bar.addView(workspaceButton)
+        bar.addView(overflowButton)
+        return bar
     }
 
     private fun buildEmptyView() {
         emptyView.orientation = LinearLayout.VERTICAL
         emptyView.gravity = Gravity.CENTER
-        emptyView.setPadding(dp(32), dp(24), dp(32), dp(24))
-        emptyTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
+        emptyView.setPadding(dp(28), dp(24), dp(28), dp(24))
+
+        val mark = android.widget.ImageView(activity).apply {
+            setImageResource(R.drawable.ic_opencode_mark)
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(ChatUi.primary(activity)))
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        }
+        emptyTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 22f)
         emptyTitle.setTextColor(ChatUi.onSurface(activity))
         emptyTitle.gravity = Gravity.CENTER
+        emptyTitle.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         emptyTitle.text = "OpenCode"
         emptyHint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
         emptyHint.setTextColor(ChatUi.onSurfaceVariant(activity))
         emptyHint.gravity = Gravity.CENTER
-        emptyHint.setPadding(0, dp(6), 0, 0)
+        emptyHint.setPadding(dp(8), dp(6), dp(8), 0)
+        emptyHint.text = "Hỏi, lập trình và chạy lệnh trong cùng một cuộc trò chuyện."
         emptyProgress.indeterminateDrawable?.setTint(ChatUi.primary(activity))
         emptyProgress.visibility = View.GONE
-        emptyView.addView(emptyTitle)
+
+        emptyView.addView(mark)
+        emptyView.addView(
+            emptyTitle,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(10) },
+        )
         emptyView.addView(emptyHint)
         emptyView.addView(
             emptyProgress,
             LinearLayout.LayoutParams(dp(28), dp(28)).apply { topMargin = dp(12) },
         )
+        listOf(
+            "Giải thích dự án này",
+            "Tìm lỗi trong mã hiện tại",
+            "Viết kiểm thử cho thay đổi gần nhất",
+        ).forEach { prompt ->
+            emptyView.addView(
+                ChatUi.button(activity, prompt).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(8) }
+                    setOnClickListener {
+                        composer.setText(prompt)
+                        composer.setSelection(prompt.length)
+                        composer.requestFocus()
+                    }
+                },
+            )
+        }
     }
 
     private fun buildComposer(): View {
         val wrap = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(2), dp(10), dp(10))
+            setPadding(dp(10), dp(4), dp(10), dp(10))
         }
         requestDock.orientation = LinearLayout.VERTICAL
         requestDock.visibility = View.GONE
@@ -601,18 +731,60 @@ class ChatScreen(
         suggestionsPanel.visibility = View.GONE
         wrap.addView(suggestionsPanel)
         val card = ChatUi.card(activity)
-        card.setCardBackgroundColor(ChatUi.surfaceContainerHighest(activity))
+        card.setRadius(dp(24).toFloat())
+        card.setCardBackgroundColor(ChatUi.surfaceContainerHigh(activity))
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
+
+        // Model and agent live with the input, like the reference composer's picker chips, so the
+        // chat title keeps the whole top bar for the conversation itself.
+        val pickers = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        modelButton.apply {
+            ChatUi.applyPill(activity, this)
+            text = "Model"
+            setOnClickListener { showModelDialog() }
+        }
+        agentButton.apply {
+            ChatUi.applyPill(activity, this)
+            text = "Agent"
+            setOnClickListener { showAgentDialog() }
+        }
+        pickers.addView(modelButton)
+        pickers.addView(
+            agentButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(8) },
+        )
+        // A provider/model id can be longer than a phone is wide. Scrolling only the picker row
+        // keeps the text field and the send button at their normal size.
+        val pickerScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+        }
+        pickerScroll.addView(
+            pickers,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        content.addView(pickerScroll)
+
         composer.apply {
             hint = "Nhắn OpenCode…"
             setTextColor(ChatUi.onSurface(activity))
-            setHintTextColor(ChatUi.outline(activity))
+            setHintTextColor(ChatUi.onSurfaceVariant(activity))
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
-            background = ContextCompat.getDrawable(activity, R.drawable.bg_input)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = null
+            setPadding(dp(2), dp(8), dp(2), dp(8))
             minLines = 1
             maxLines = 6
             inputType = InputType.TYPE_CLASS_TEXT or
@@ -634,21 +806,73 @@ class ChatScreen(
         )
         content.addView(attachmentsScroll)
         content.addView(composer)
+
+        dictationBar.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(2), 0, 0, dp(4))
+        }
+        dictationWave.layoutParams = LinearLayout.LayoutParams(dp(46), dp(24))
+        dictationLabel.apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(ChatUi.primary(activity))
+            text = "Đang nghe…"
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        dictationDone.apply {
+            text = "Xong"
+            ChatUi.applyPill(activity, this)
+            setOnClickListener {
+                if (!dictating) return@setOnClickListener
+                stopDictation()
+            }
+        }
+        dictationBar.addView(dictationWave)
+        dictationBar.addView(dictationLabel)
+        dictationBar.addView(dictationDone)
+        content.addView(dictationBar)
+
         val actions = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, dp(2), 0, 0)
         }
         stopButton.apply {
             text = "Dừng"
             isAllCaps = false
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            setIconResource(R.drawable.ic_stop)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = dp(6)
+            iconTint = ColorStateList.valueOf(ChatUi.onSecondaryContainer(activity))
+            backgroundTintList = ColorStateList.valueOf(ChatUi.secondaryContainer(activity))
+            setTextColor(ChatUi.onSecondaryContainer(activity))
+            cornerRadius = dp(20)
+            minWidth = 0
+            minimumWidth = 0
+            setInsetTop(0)
+            setInsetBottom(0)
+            setPadding(dp(12), 0, dp(14), 0)
             setOnClickListener { stopRunning() }
         }
         sendButton.apply {
             text = "Gửi"
             isAllCaps = false
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            setIconResource(R.drawable.ic_send)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconPadding = dp(4)
+            iconTint = ColorStateList.valueOf(ChatUi.onPrimary(activity))
+            backgroundTintList = ColorStateList.valueOf(ChatUi.primary(activity))
+            setTextColor(ChatUi.onPrimary(activity))
+            cornerRadius = dp(20)
+            minWidth = 0
+            minimumWidth = 0
+            setInsetTop(0)
+            setInsetBottom(0)
+            setPadding(dp(14), 0, dp(16), 0)
             setOnClickListener { if (isRunning()) chooseDelivery() else send() }
         }
         micButton.apply {
@@ -690,7 +914,423 @@ class ChatScreen(
         )
         button.contentDescription = description
         button.setPadding(dp(10), dp(10), dp(10), dp(10))
-        button.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+        button.layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+    }
+
+    // ------------------------------------------------------------------ navigation
+
+    /**
+     * The conversation drawer replaces the old session dialog.
+     *
+     * A dialog over a live transcript is a dead end: it hides the chat, cannot show running/unread
+     * state at a glance and has nowhere to put the app's tools. The drawer keeps the conversation
+     * visible behind a scrim, lists every session, and puts Files/Terminal/Settings one tap from
+     * the composer.
+     */
+    private fun buildDrawer() {
+        drawerScrim.apply {
+            setBackgroundColor(0x66000000)
+            visibility = View.GONE
+            alpha = 0f
+            setOnClickListener { closeDrawer() }
+        }
+        root.addView(
+            drawerScrim,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        drawer.apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ChatUi.surfaceContainerLow(activity))
+            elevation = dp(16).toFloat()
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(drawerWidth(), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START)
+        }
+
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(16), dp(8), dp(4))
+        }
+        val mark = android.widget.ImageView(activity).apply {
+            setImageResource(R.drawable.ic_opencode_mark)
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(ChatUi.primary(activity)))
+        }
+        header.addView(mark, LinearLayout.LayoutParams(dp(30), dp(30)))
+        val heading = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        heading.addView(
+            ChatUi.text(activity, "OpenCode", 18f, ChatUi.onSurface(activity)).apply {
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            },
+        )
+        heading.addView(
+            ChatUi.text(activity, "Phiên trò chuyện & công cụ", 11f, ChatUi.onSurfaceVariant(activity)),
+        )
+        header.addView(heading)
+        header.addView(iconButton(R.drawable.ic_close, "Đóng danh sách phiên") { closeDrawer() })
+        drawer.addView(header)
+
+        drawerStatus.apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(ChatUi.onSurfaceVariant(activity))
+            setPadding(dp(20), 0, dp(20), dp(8))
+            text = "Đang kết nối…"
+        }
+        drawer.addView(drawerStatus)
+
+        drawerSearch.apply {
+            hint = "Tìm cuộc trò chuyện"
+            setSingleLine()
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(ChatUi.onSurface(activity))
+            setHintTextColor(ChatUi.onSurfaceVariant(activity))
+            background = ContextCompat.getDrawable(activity, R.drawable.bg_input)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
+            setCompoundDrawablePadding(dp(8))
+            androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(
+                this,
+                ColorStateList.valueOf(ChatUi.onSurfaceVariant(activity)),
+            )
+        }
+        drawer.addView(
+            drawerSearch,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                leftMargin = dp(16)
+                rightMargin = dp(16)
+                bottomMargin = dp(6)
+            },
+        )
+        drawerSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                drawerQuery = s?.toString().orEmpty()
+                updateDrawerSessions()
+            }
+
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+
+        drawer.addView(
+            drawerActionRow(
+                R.drawable.ic_note_add,
+                "Cuộc trò chuyện mới",
+                "Bắt đầu trong thư mục đang mở",
+                highlighted = true,
+            ) {
+                closeDrawer()
+                createNewSession()
+            },
+        )
+
+        val listFrame = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
+        }
+        drawerList.apply {
+            layoutManager = LinearLayoutManager(activity)
+            adapter = sessionAdapter
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(8))
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        }
+        listFrame.addView(
+            drawerList,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        drawerEmpty.apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(ChatUi.onSurfaceVariant(activity))
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            text = "Chưa có cuộc trò chuyện"
+        }
+        listFrame.addView(
+            drawerEmpty,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ),
+        )
+        drawer.addView(listFrame)
+
+        drawer.addView(
+            View(activity).apply {
+                setBackgroundColor(ChatUi.outline(activity))
+                alpha = 0.4f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(1),
+                ).apply { topMargin = dp(4) }
+            },
+        )
+        drawer.addView(
+            drawerActionRow(R.drawable.ic_folder_open, "Tệp & dự án", "Duyệt toàn bộ máy") {
+                closeDrawer()
+                listener.onOpenFiles()
+            },
+        )
+        drawer.addView(
+            drawerActionRow(R.drawable.ic_terminal, "Terminal", "Shell đang chạy trong nền") {
+                closeDrawer()
+                listener.onOpenTerminal()
+            },
+        )
+        drawer.addView(
+            drawerActionRow(R.drawable.ic_settings, "Cài đặt", "Máy chủ, cập nhật, giao diện") {
+                closeDrawer()
+                listener.onOpenSettings()
+            },
+        )
+        root.addView(drawer)
+    }
+
+    private fun drawerWidth(): Int {
+        val screen = activity.resources.displayMetrics.widthPixels
+        return minOf(dp(340), (screen * 0.9f).toInt())
+    }
+
+    /**
+     * A drawer or a sheet opened while the composer has focus would otherwise sit behind the
+     * keyboard: the drawer's own search field takes focus only when tapped, and the sheet's lower
+     * rows must be reachable without a manual back press.
+     */
+    private fun hideKeyboard() {
+        val manager = activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
+            as? android.view.inputmethod.InputMethodManager
+            ?: return
+        manager.hideSoftInputFromWindow(root.windowToken, 0)
+    }
+
+    private fun openDrawer() {
+        if (drawerOpen) return
+        hideKeyboard()
+        drawerOpen = true
+        val width = drawerWidth()
+        drawer.layoutParams = FrameLayout.LayoutParams(
+            width,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.START,
+        )
+        drawer.translationX = -width.toFloat()
+        drawerScrim.visibility = View.VISIBLE
+        drawerScrim.alpha = 0f
+        drawer.visibility = View.VISIBLE
+        drawerScrim.animate().alpha(1f).setDuration(200L).start()
+        drawer.animate()
+            .translationX(0f)
+            .setDuration(240L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+        refreshDrawerSessions()
+    }
+
+    private fun closeDrawer() {
+        if (!drawerOpen) return
+        drawerOpen = false
+        drawer.animate().cancel()
+        drawer.animate()
+            .translationX(-drawerWidth().toFloat())
+            .setDuration(180L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                if (!drawerOpen) drawer.visibility = View.GONE
+            }
+            .start()
+        drawerScrim.animate().cancel()
+        drawerScrim.animate()
+            .alpha(0f)
+            .setDuration(160L)
+            .withEndAction {
+                if (!drawerOpen) drawerScrim.visibility = View.GONE
+            }
+            .start()
+    }
+
+    private fun refreshDrawerSessions() {
+        val active = client
+        if (active == null) {
+            drawerLoading = false
+            updateDrawerSessions()
+            return
+        }
+        drawerLoading = true
+        drawerStatus.text = "Đang tải cuộc trò chuyện…"
+        updateDrawerSessions()
+        background {
+            val list = runCatching { active.sessions() }.getOrDefault(emptyList())
+            post {
+                if (released) return@post
+                drawerLoading = false
+                sessions = list
+                updateDrawerSessions()
+            }
+        }
+    }
+
+    private fun updateDrawerSessions() {
+        val needle = drawerQuery.trim().lowercase(Locale.getDefault())
+        val filtered = if (needle.isEmpty()) {
+            sessions
+        } else {
+            sessions.filter { item ->
+                item.displayTitle.lowercase(Locale.getDefault()).contains(needle) ||
+                    item.directory.lowercase(Locale.getDefault()).contains(needle)
+            }
+        }
+        sessionAdapter.submit(filtered, session?.id)
+        drawerEmpty.visibility =
+            if (filtered.isEmpty() && !drawerLoading) View.VISIBLE else View.GONE
+        drawerEmpty.text = when {
+            drawerLoading -> "Đang tải cuộc trò chuyện…"
+            sessions.isEmpty() -> "Chưa có cuộc trò chuyện nào"
+            else -> "Không tìm thấy cuộc trò chuyện phù hợp"
+        }
+        val open = session
+        drawerStatus.text = when {
+            drawerLoading -> "Đang tải cuộc trò chuyện…"
+            open == null && sessions.isEmpty() -> "Chưa có cuộc trò chuyện"
+            open == null -> "${sessions.size} cuộc trò chuyện"
+            isRunning() -> "● Đang chạy · ${open.displayTitle}"
+            else -> "${sessions.size} cuộc trò chuyện · sẵn sàng"
+        }
+    }
+
+    /** A full-width row of the drawer and the workspace sheet. */
+    private fun drawerActionRow(
+        icon: Int,
+        title: String,
+        subtitle: String,
+        highlighted: Boolean = false,
+        onClick: () -> Unit,
+    ): View {
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(8), dp(14), dp(8))
+            minHeight = dp(56)
+            isClickable = true
+            isFocusable = true
+            background = selectableItemBackground()
+            setOnClickListener { onClick() }
+            if (highlighted) setBackgroundColor(ChatUi.primaryContainer(activity))
+        }
+        val badge = FrameLayout(activity).apply {
+            background = ContextCompat.getDrawable(activity, R.drawable.bg_file_icon)
+        }
+        badge.addView(
+            android.widget.ImageView(activity).apply {
+                setImageResource(icon)
+                ImageViewCompat.setImageTintList(
+                    this,
+                    ColorStateList.valueOf(
+                        if (highlighted) ChatUi.onPrimaryContainer(activity) else ChatUi.primary(activity),
+                    ),
+                )
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            },
+            FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER),
+        )
+        row.addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)))
+        val texts = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleView = ChatUi.text(
+            activity,
+            title,
+            14f,
+            if (highlighted) ChatUi.onPrimaryContainer(activity) else ChatUi.onSurface(activity),
+        ).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        val subtitleView = ChatUi.text(
+            activity,
+            subtitle,
+            11f,
+            if (highlighted) ChatUi.onPrimaryContainer(activity) else ChatUi.onSurfaceVariant(activity),
+        )
+        texts.addView(titleView)
+        texts.addView(subtitleView)
+        row.addView(texts)
+        return row
+    }
+
+    private fun selectableItemBackground(): android.graphics.drawable.Drawable? {
+        val out = android.util.TypedValue()
+        return if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)) {
+            ContextCompat.getDrawable(activity, out.resourceId)
+        } else {
+            null
+        }
+    }
+
+    private fun showWorkspaceSheet() {
+        hideKeyboard()
+        val dialog = BottomSheetDialog(activity)
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(18))
+        }
+        content.addView(
+            ChatUi.text(activity, "Công cụ", 20f, ChatUi.onSurface(activity)).apply {
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(12), dp(10), dp(12), dp(2))
+            },
+        )
+        val folder = session?.directory
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it).name.ifBlank { it } }
+        content.addView(
+            ChatUi.text(
+                activity,
+                if (folder == null) {
+                    "Mở ngay trên cuộc trò chuyện, không rời phiên đang chạy."
+                } else {
+                    "Mở ngay trên cuộc trò chuyện · $folder"
+                },
+                12f,
+                ChatUi.onSurfaceVariant(activity),
+            ).apply { setPadding(dp(12), 0, dp(12), dp(8)) },
+        )
+        content.addView(
+            drawerActionRow(R.drawable.ic_folder_open, "Tệp & dự án", "Xem, sửa và quản lý tệp") {
+                dialog.dismiss()
+                listener.onOpenFiles()
+            },
+        )
+        content.addView(
+            drawerActionRow(R.drawable.ic_terminal, "Terminal", "Chạy lệnh trong runtime của app") {
+                dialog.dismiss()
+                listener.onOpenTerminal()
+            },
+        )
+        content.addView(
+            drawerActionRow(R.drawable.ic_settings, "Cài đặt", "Máy chủ, cập nhật và giao diện") {
+                dialog.dismiss()
+                listener.onOpenSettings()
+            },
+        )
+        dialog.setContentView(content)
+        dialog.show()
     }
 
     // ------------------------------------------------------------------ rendering
@@ -723,7 +1363,14 @@ class ChatScreen(
 
         val running = isRunning()
         updateScreenAwake(running)
-        sessionBackButton.visibility = if (sessionStack.isEmpty()) View.GONE else View.VISIBLE
+        if (sessionStack.isEmpty()) {
+            navButton.setImageResource(R.drawable.ic_menu)
+            navButton.contentDescription = "Mở danh sách phiên"
+        } else {
+            navButton.setImageResource(R.drawable.ic_arrow_back)
+            navButton.contentDescription = "Quay lại phiên trước"
+        }
+        fadeView(runProgress, running)
         fadeView(stopButton, running, fromScale = 0.9f)
         updateSendState()
 
@@ -1055,7 +1702,7 @@ class ChatScreen(
 
     private fun toggleDictation() {
         if (dictating) {
-            dictation?.stop()
+            stopDictation()
             return
         }
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) !=
@@ -1075,7 +1722,13 @@ class ChatScreen(
     private fun startDictation() {
         if (released || dictating) return
         val token = ++dictationToken
+        dictationFallback = false
         val base = composer.text?.toString().orEmpty()
+        dictationLabel.text = "Đang kết nối micro…"
+        dictationDone.isEnabled = true
+        dictationWave.stop()
+        showDictationBar()
+        setMicRecording(true)
         val session = DictationSession(
             context = activity,
             onTranscript = { text ->
@@ -1088,7 +1741,11 @@ class ChatScreen(
             },
             onError = { message ->
                 handler.post {
-                    if (!released && token == dictationToken) listener.onShowSnack(message)
+                    // When the system voice activity takes over, the inline failure is only an
+                    // implementation detail; showing both messages would be noise.
+                    if (!released && token == dictationToken && !dictationFallback) {
+                        listener.onShowSnack(message)
+                    }
                 }
             },
             onFinished = {
@@ -1096,18 +1753,99 @@ class ChatScreen(
                     if (token == dictationToken) finishDictation()
                 }
             },
+            onReady = {
+                handler.post {
+                    if (!released && dictating && token == dictationToken) {
+                        dictationLabel.text = "Đang nghe…"
+                        dictationWave.start()
+                    }
+                }
+            },
+            onLevel = { rms ->
+                handler.post {
+                    if (!released && dictating && token == dictationToken) {
+                        dictationWave.start()
+                        dictationWave.setLevel(rms)
+                    }
+                }
+            },
+            onSpeechEnd = {
+                handler.post {
+                    if (!released && dictating && token == dictationToken) {
+                        dictationLabel.text = "Đang xử lý…"
+                        dictationWave.stop()
+                        // The engine heard the end of speech; results should follow. Drop a pass
+                        // that stalls here instead of pinning the composer in "processing".
+                        handler.postDelayed({
+                            if (token == dictationToken && dictating) cancelDictation()
+                        }, DICTATION_RESULT_TIMEOUT)
+                    }
+                }
+            },
         )
         dictation = session
         dictating = true
-        setMicRecording(true)
         val started = session.start(base)
-        if (started) listener.onShowSnack("Đang nghe… Chạm micro lần nữa để dừng.")
+        if (!started) {
+            dictationFallback = true
+            finishDictation()
+            launchSystemSpeech()
+        }
+    }
+
+    /**
+     * Fallback for devices whose inline recognizer is missing or refuses to start. The platform
+     * voice-input activity is slower (it owns its own dialog) but it is present on far more
+     * devices than a bundled recognition service and does not force offline recognition.
+     */
+    private fun launchSystemSpeech() {
+        val launcher = speechIntentLauncher
+        if (launcher == null) {
+            listener.onShowSnack("Thiết bị không có trình nhận dạng giọng nói.")
+            return
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+            )
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói nội dung cần nhập")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+        if (intent.resolveActivity(activity.packageManager) == null) {
+            listener.onShowSnack("Thiết bị không có trình nhận dạng giọng nói.")
+            return
+        }
+        runCatching { launcher.launch(intent) }
+            .onFailure { listener.onShowSnack("Không mở được trình nhận dạng giọng nói.") }
     }
 
     private fun finishDictation() {
         dictation = null
         dictating = false
+        hideDictationBar()
         setMicRecording(false)
+    }
+
+    /**
+     * Ask the recognizer to finalize and show "processing". Some engines never deliver a result
+     * after `stopListening()`; the watchdog drops the pass instead of leaving the composer stuck
+     * in a dictating state forever.
+     */
+    private fun stopDictation() {
+        val session = dictation ?: return
+        session.stop()
+        dictationDone.isEnabled = false
+        dictationLabel.text = "Đang xử lý…"
+        dictationWave.stop()
+        val token = dictationToken
+        handler.postDelayed({
+            if (token == dictationToken && dictating && dictation === session) {
+                cancelDictation()
+                listener.onShowSnack("Không nhận được kết quả giọng nói. Hãy thử lại.")
+            }
+        }, DICTATION_RESULT_TIMEOUT)
     }
 
     /** Stop the mic and discard the recognizer; used when the chat hides, pauses or is released. */
@@ -1116,8 +1854,32 @@ class ChatScreen(
         val session = dictation
         dictation = null
         dictating = false
+        hideDictationBar()
         setMicRecording(false)
         session?.cancel()
+    }
+
+    private fun showDictationBar() {
+        dictationBar.animate().cancel()
+        dictationBar.visibility = View.VISIBLE
+        dictationBar.alpha = 0f
+        dictationBar.animate().alpha(1f).setDuration(160L).start()
+    }
+
+    private fun hideDictationBar() {
+        dictationWave.stop()
+        dictationBar.animate().cancel()
+        if (dictationBar.visibility != View.VISIBLE) return
+        dictationBar.animate()
+            .alpha(0f)
+            .setDuration(140L)
+            .withEndAction {
+                if (!dictating) {
+                    dictationBar.visibility = View.GONE
+                    dictationBar.alpha = 1f
+                }
+            }
+            .start()
     }
 
     private fun setMicRecording(recording: Boolean) {
@@ -1129,6 +1891,17 @@ class ChatScreen(
                 if (recording) ChatUi.primary(activity) else ChatUi.onSurfaceVariant(activity),
             ),
         )
+        micPulse?.cancel()
+        micPulse = null
+        micButton.alpha = 1f
+        if (recording) {
+            micPulse = ObjectAnimator.ofFloat(micButton, View.ALPHA, 1f, 0.45f).apply {
+                duration = 680L
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                start()
+            }
+        }
     }
 
     private fun updateSendState() {
@@ -2019,146 +2792,6 @@ class ChatScreen(
     }
 
     // ------------------------------------------------------------------ sessions
-
-    private fun showSessionsDialog() {
-        val active = client ?: return
-        background {
-            val list = runCatching { active.sessions() }.getOrDefault(emptyList())
-            post {
-                if (released) return@post
-                sessions = list
-                if (list.isEmpty()) {
-                    MaterialAlertDialogBuilder(activity)
-                        .setTitle("Cuộc trò chuyện")
-                        .setMessage("Chưa có cuộc trò chuyện nào. Tạo một cuộc mới để bắt đầu.")
-                        .setPositiveButton("Cuộc trò chuyện mới") { _, _ -> createNewSession() }
-                        .setNegativeButton("Đóng", null)
-                        .show()
-                    return@post
-                }
-                showSessionChooser(list)
-            }
-        }
-    }
-
-    /**
-     * A searchable session list. The full title and the project directory are both matched, so a
-     * long list stays usable without leaving the chat or scrolling through every conversation.
-     */
-    private fun showSessionChooser(list: List<ChatSession>) {
-        val filtered = ArrayList<ChatSession>()
-        val labels = ArrayList<String>()
-        val listAdapter = android.widget.ArrayAdapter(
-            activity,
-            android.R.layout.simple_list_item_1,
-            labels,
-        )
-        fun label(item: ChatSession): String = buildString {
-            if (item.id == session?.id) append("● ")
-            append(item.displayTitle)
-            val age = OpenCodeApi.relativeAge(item.updated)
-            if (age.isNotEmpty()) append("  ·  ").append(age)
-            if (item.running) append("  ·  đang chạy")
-            if (sessionUnread(
-                    item.updated,
-                    OpenCodeSettings.chatReadAt(activity, item.id),
-                    item.id == session?.id,
-                )
-            ) {
-                append("  ·  chưa đọc")
-            }
-            if (item.directory.isNotBlank()) append("\n").append(item.directory)
-        }
-        fun rebuild(query: String) {
-            val needle = query.trim().lowercase()
-            filtered.clear()
-            labels.clear()
-            list.filter { item ->
-                needle.isEmpty() ||
-                    item.displayTitle.lowercase().contains(needle) ||
-                    item.directory.lowercase().contains(needle)
-            }.forEach { item ->
-                filtered += item
-                labels += label(item)
-            }
-            listAdapter.notifyDataSetChanged()
-        }
-
-        val search = EditText(activity).apply {
-            hint = "Tìm theo tên hoặc thư mục"
-            setSingleLine()
-            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
-            setCompoundDrawablePadding(dp(8))
-        }
-        val listView = android.widget.ListView(activity).apply {
-            dividerHeight = dp(1)
-            this.adapter = listAdapter
-        }
-        val column = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(4), dp(20), 0)
-            addView(
-                search,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                listView,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(360),
-                ),
-            )
-        }
-
-        val unread = list.count { item ->
-            sessionUnread(
-                item.updated,
-                OpenCodeSettings.chatReadAt(activity, item.id),
-                item.id == session?.id,
-            )
-        }
-        val dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle(
-                if (unread > 0) "Cuộc trò chuyện · $unread chưa đọc" else "Cuộc trò chuyện",
-            )
-            .setView(column)
-            .setPositiveButton("Cuộc trò chuyện mới") { _, _ -> createNewSession() }
-            .setNeutralButton("Tải lại") { _, _ -> showSessionsDialog() }
-            .setNegativeButton("Đóng", null)
-            .create()
-
-        listView.setOnItemClickListener { _, _, position, _ ->
-            val picked = filtered.getOrNull(position) ?: return@setOnItemClickListener
-            dialog.dismiss()
-            openSession(picked.id)
-        }
-        dialog.setOnShowListener {
-            // The platform fades the dialog window in; the list itself also settles from a short
-            // offset so switching conversations feels like a panel, not a hard cut.
-            column.alpha = 0f
-            column.translationY = dp(10).toFloat()
-            column.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(220L)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-        }
-        search.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) =
-                Unit
-
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
-                rebuild(s?.toString().orEmpty())
-
-            override fun afterTextChanged(s: android.text.Editable?) = Unit
-        })
-        rebuild("")
-        dialog.show()
-    }
 
     private fun createNewSession() {
         val active = client ?: return
@@ -3057,5 +3690,6 @@ class ChatScreen(
         const val MAX_ATTACHMENTS = 6
         const val MAX_ATTACHMENT_BYTES = 4L * 1024 * 1024
         const val MAX_TOTAL_ATTACHMENT_BYTES = 8L * 1024 * 1024
+        const val DICTATION_RESULT_TIMEOUT = 6_000L
     }
 }

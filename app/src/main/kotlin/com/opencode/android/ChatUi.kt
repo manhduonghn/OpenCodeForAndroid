@@ -59,6 +59,15 @@ object ChatUi {
     fun primary(context: Context): Int =
         color(context, androidx.appcompat.R.attr.colorPrimary)
 
+    fun primaryContainer(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorPrimaryContainer)
+
+    fun onPrimaryContainer(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorOnPrimaryContainer)
+
+    fun onPrimary(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorOnPrimary)
+
     fun error(context: Context): Int =
         color(context, androidx.appcompat.R.attr.colorError)
 
@@ -67,6 +76,15 @@ object ChatUi {
 
     fun surfaceContainerHighest(context: Context): Int =
         color(context, com.google.android.material.R.attr.colorSurfaceContainerHighest)
+
+    fun surfaceContainerHigh(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorSurfaceContainerHigh)
+
+    fun secondaryContainer(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorSecondaryContainer)
+
+    fun onSecondaryContainer(context: Context): Int =
+        color(context, com.google.android.material.R.attr.colorOnSecondaryContainer)
 
     fun success(context: Context): Int =
         ContextCompat.getColor(context, R.color.oc_success)
@@ -127,6 +145,35 @@ object ChatUi {
         setInsetTop(0)
         setInsetBottom(0)
         setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6))
+    }
+
+    /**
+     * Style a [MaterialButton] as a compact context chip. Outlined and fully rounded so it reads
+     * as context, not as a primary action; the height stays under the 48dp touch target only
+     * because the surrounding composer row gives the chip its own inset.
+     */
+    fun applyPill(context: Context, button: MaterialButton) {
+        button.apply {
+            isAllCaps = false
+            minimumWidth = 0
+            minWidth = 0
+            minHeight = dp(context, 34)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setInsetTop(0)
+            setInsetBottom(0)
+            setInsetLeft(0)
+            setInsetRight(0)
+            setPadding(dp(context, 12), 0, dp(context, 12), 0)
+            cornerRadius = dp(context, 17)
+            strokeWidth = dp(context, 1)
+            strokeColor = android.content.res.ColorStateList.valueOf(outline(context))
+            backgroundTintList =
+                android.content.res.ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
+            setTextColor(onSurfaceVariant(context))
+            setOnLongClickListener { false }
+        }
     }
 
     fun row(context: Context, horizontal: Boolean = true): LinearLayout =

@@ -217,9 +217,10 @@ class ChatAdapter(
     private fun bindAssistant(root: LinearLayout, row: ChatRow.Assistant) {
         root.setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 4))
         if (row.inProgress) {
-            val live = ChatUi.label(context, "● Đang trả lời", ChatUi.primary(context))
-            pulse(live)
-            live.setPadding(0, 0, 0, dp(context, 2))
+            val live = TypingDotsView(context).apply {
+                bind(if (row.text.isBlank()) "Đang trả lời" else "Đang viết")
+                setPadding(0, 0, 0, dp(context, 2))
+            }
             root.addView(live)
         }
         if (row.text.isNotBlank()) {

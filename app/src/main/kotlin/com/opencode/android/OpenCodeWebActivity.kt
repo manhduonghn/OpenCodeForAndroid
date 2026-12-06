@@ -87,6 +87,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     private lateinit var root: View
     private lateinit var toolbar: MaterialToolbar
+    private lateinit var toolbarDivider: View
 
     private lateinit var chatContainer: FrameLayout
     private lateinit var chatScreen: ChatScreen
@@ -326,6 +327,20 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 override fun onShowSnack(message: String) {
                     showSnack(message)
                 }
+
+                // The chat drawer owns navigation now, so Files/Terminal/Settings are reached
+                // from the conversation instead of a second app toolbar.
+                override fun onOpenFiles() {
+                    showFiles()
+                }
+
+                override fun onOpenTerminal() {
+                    showTerminal()
+                }
+
+                override fun onOpenSettings() {
+                    openSettings()
+                }
             },
         )
 
@@ -403,6 +418,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         root = findViewById(R.id.root)
         toolbar = findViewById(R.id.toolbar)
         toolbar.tintActionIcons()
+        toolbarDivider = findViewById(R.id.toolbar_divider)
         chatContainer = findViewById(R.id.chat_container)
         statusPanel = findViewById(R.id.status_panel)
         bootCard = findViewById(R.id.boot_card)
@@ -667,6 +683,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                         githubScreen.isVisible -> githubScreen.goBack()
                         filesScreen.isVisible -> filesScreen.goBack()
                         settingsPanel.visibility == View.VISIBLE -> closeSettings()
+                        ::chatScreen.isInitialized && chatScreen.onBackPressed() -> Unit
                         else -> {
                             isEnabled = false
                             onBackPressedDispatcher.onBackPressed()
@@ -1669,11 +1686,21 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /** Cross-fade from the boot panel to the native chat. */
     private fun showChatPane() {
         OverlayMotion.swap(statusPanel, chatContainer)
+        // The chat paints its own top bar. The app toolbar would be a second, redundant header
+        // with a second set of actions, so it only belongs to the boot/reconnect state.
+        setToolbarChromeVisible(false)
     }
 
     /** Cross-fade from the chat back to the boot / reconnect panel. */
     private fun showStatusPane() {
         OverlayMotion.swap(chatContainer, statusPanel)
+        setToolbarChromeVisible(true)
+    }
+
+    private fun setToolbarChromeVisible(visible: Boolean) {
+        val state = if (visible) View.VISIBLE else View.GONE
+        toolbar.visibility = state
+        toolbarDivider.visibility = state
     }
 
     /**
@@ -1684,6 +1711,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
      */
     private fun showBootPanel(title: String, detail: String, log: String? = null) {
         OverlayMotion.reveal(statusPanel)
+        setToolbarChromeVisible(true)
         statusProgress.visibility = View.VISIBLE
         statusProgress.isIndeterminate = true
         statusTitle.text = title

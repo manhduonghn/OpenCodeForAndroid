@@ -37,6 +37,11 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <!-- Fallback for devices whose inline recognizer is missing: the platform voice-input
+             activity. Without this query, resolveActivity() is filtered on Android 11+. -->
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
     </queries>
 
     <application
