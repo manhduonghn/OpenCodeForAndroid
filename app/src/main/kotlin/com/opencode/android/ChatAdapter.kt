@@ -345,7 +345,7 @@ class ChatAdapter(
             ),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        header.addView(copyAction(segment.code, "Sao chép mã", "Đã sao chép mã.", sizeDp = 40))
+        header.addView(copyAction(segment.code, "Sao chép mã", "Đã sao chép mã.", sizeDp = 30))
         column.addView(header)
 
         val scroll = HorizontalScrollView(context).apply {
@@ -386,14 +386,15 @@ class ChatAdapter(
     }
 
     /**
-     * A 48dp icon target with a borderless ripple. The glyph stays 24dp so the footer reads as
-     * quiet metadata actions, while TalkBack gets a Vietnamese description and a tooltip.
+     * A quiet 36dp icon target with a borderless ripple. The glyph is only 18dp so the footer
+     * reads as metadata rather than a second row of buttons; TalkBack still gets a Vietnamese
+     * description and a tooltip.
      */
     private fun iconAction(
         icon: Int,
         description: String,
         color: Int,
-        sizeDp: Int = 48,
+        sizeDp: Int = 36,
         onClick: (ImageView) -> Unit,
     ): ImageView = ImageView(context).apply {
         setImageResource(icon)
@@ -401,7 +402,7 @@ class ChatAdapter(
         scaleType = ImageView.ScaleType.CENTER_INSIDE
         contentDescription = description
         tooltipText = description
-        val inset = ((sizeDp - 24) / 2).coerceAtLeast(4)
+        val inset = ((sizeDp - 18) / 2).coerceAtLeast(4)
         setPadding(dp(context, inset), dp(context, inset), dp(context, inset), dp(context, inset))
         background = borderlessBackground()
         isClickable = true
@@ -414,7 +415,7 @@ class ChatAdapter(
         text: String,
         description: String,
         copiedMessage: String,
-        sizeDp: Int = 48,
+        sizeDp: Int = 36,
     ): ImageView =
         iconAction(R.drawable.ic_copy, description, ChatUi.primary(context), sizeDp) { view ->
             ChatUi.copy(context, "OpenCode", text)
