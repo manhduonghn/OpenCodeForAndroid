@@ -295,7 +295,8 @@ object MarkdownRenderer {
         val out = StringBuilder()
         var index = 0
         while (index < text.length) {
-            when (val ch = text[index]) {
+            val ch = text[index]
+            when (ch) {
                 '`' -> {
                     val end = text.indexOf('`', startIndex = index + 1)
                     if (end > index) {
@@ -448,7 +449,7 @@ object MarkdownPreviewDialog {
                 when (segment) {
                     is MarkdownRenderer.Segment.Text -> {
                         body.addView(
-                            ChatUi.markdown(context, segment.markdown, sizeSp = 15f, color = foreground).apply {
+                            ChatUi.markdown(activity, segment.markdown, sizeSp = 15f, color = foreground).apply {
                                 layoutParams = LinearLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.WRAP_CONTENT,
