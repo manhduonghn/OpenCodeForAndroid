@@ -115,17 +115,44 @@ object ChatUi {
 
     fun card(context: Context): MaterialCardView = MaterialCardView(context).apply {
         setCardElevation(0f)
-        setRadius(dp(context, 14).toFloat())
+        radius = dp(context, 16).toFloat()
         setCardBackgroundColor(surfaceContainerLow(context))
-        setStrokeWidth(0)
+        strokeWidth = dp(context, 1)
+        strokeColor = withAlpha(outline(context), 0x26)
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply {
             topMargin = dp(context, 6)
             bottomMargin = dp(context, 6)
+            marginStart = dp(context, 2)
+            marginEnd = dp(context, 2)
         }
     }
+
+    fun iconBadge(context: Context, iconRes: Int, tint: Int, bg: Int): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER
+            val size = dp(context, 28)
+            layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                marginEnd = dp(context, 10)
+            }
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = dp(context, 9).toFloat()
+                setColor(bg)
+            }
+            addView(android.widget.ImageView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(context, 16), dp(context, 16))
+                setImageResource(iconRes)
+                setColorFilter(tint)
+                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+            })
+        }
+
+    fun withAlpha(color: Int, alpha: Int): Int =
+        android.graphics.Color.argb(alpha, android.graphics.Color.red(color), android.graphics.Color.green(color), android.graphics.Color.blue(color))
 
     fun button(
         context: Context,
@@ -200,9 +227,12 @@ object ChatUi {
         val body = if (streaming) StreamingTextView(context) else TextView(context)
         body.text = ChatMarkdown.toSpanned(value)
         body.setTextColor(color)
+        body.setLinkTextColor(primary(context))
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
         body.movementMethod = LinkMovementMethod.getInstance()
         body.setLineSpacing(dp(context, 3).toFloat(), 1f)
+        body.highlightColor = withAlpha(primary(context), 0x33)
+        android.text.util.Linkify.addLinks(body, android.text.util.Linkify.WEB_URLS)
         if (body is StreamingTextView) body.setStreaming(true)
         return body
     }
@@ -215,6 +245,9 @@ object ChatUi {
         mono = true,
     ).apply {
         setTextIsSelectable(true)
+        autoLinkMask = android.text.util.Linkify.WEB_URLS
+        linksClickable = true
+        setLinkTextColor(primary(context))
         setBackgroundColor(surfaceContainerHighest(context))
         setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8))
     }

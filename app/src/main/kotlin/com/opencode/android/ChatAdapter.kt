@@ -475,20 +475,41 @@ class ChatAdapter(
         )
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 10))
+            setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10))
         }
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val headline = ChatUi.label(
+        val tint = if (row.inProgress) ChatUi.primary(context) else ChatUi.onSurfaceVariant(context)
+        header.addView(
+            ChatUi.iconBadge(
+                context,
+                R.drawable.ic_chat_thinking,
+                tint,
+                ChatUi.withAlpha(tint, if (row.inProgress) 0x2A else 0x18),
+            ),
+        )
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val headline = ChatUi.text(
             context,
             if (row.inProgress) "Đang suy luận" else "Suy luận",
-            if (row.inProgress) ChatUi.primary(context) else ChatUi.onSurfaceVariant(context),
-        )
+            14f,
+            tint,
+        ).apply { setTypeface(typeface, Typeface.BOLD) }
         if (row.inProgress) pulse(headline)
-        header.addView(headline)
-        header.addView(ChatUi.weightSpacer(context))
+        titleCol.addView(headline)
+        titleCol.addView(
+            ChatUi.label(
+                context,
+                if (row.inProgress) "Đang phân tích bước tiếp theo" else "Nhấn để xem chi tiết",
+                ChatUi.onSurfaceVariant(context),
+            ).apply { setPadding(0, dp(context, 2), 0, 0) },
+        )
+        header.addView(titleCol)
         header.addView(
             ChatUi.label(context, if (open) "▾" else "▸", ChatUi.outline(context)).apply {
                 if (animatingToggle) {
@@ -504,7 +525,7 @@ class ChatAdapter(
             content.addView(
                 ChatUi.markdown(context, row.text, 13f, ChatUi.onSurfaceVariant(context)).apply {
                     setTextIsSelectable(true)
-                    setPadding(0, dp(context, 6), 0, 0)
+                    setPadding(0, dp(context, 8), 0, 0)
                 },
             )
         } else {
@@ -513,7 +534,7 @@ class ChatAdapter(
                 ChatUi.text(context, preview, 12f, ChatUi.outline(context)).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
-                    setPadding(0, dp(context, 4), 0, 0)
+                    setPadding(0, dp(context, 6), 0, 0)
                 },
             )
         }
@@ -529,8 +550,12 @@ class ChatAdapter(
         val open = expanded.contains(row.key) || call.running || call.failed
         val card = ChatUi.card(context)
         if (call.failed) {
-            card.setStrokeWidth(dp(context, 1))
-            card.setStrokeColor(ChatUi.error(context))
+            card.strokeWidth = dp(context, 1)
+            card.strokeColor = ChatUi.withAlpha(ChatUi.error(context), 0x88)
+            card.setCardBackgroundColor(ChatUi.withAlpha(ChatUi.error(context), 0x10))
+        } else if (call.running) {
+            card.strokeWidth = dp(context, 1)
+            card.strokeColor = ChatUi.withAlpha(ChatUi.primary(context), 0x55)
         }
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -540,22 +565,30 @@ class ChatAdapter(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val dot = ChatUi.text(context, "●", 10f, statusColor(call)).apply {
-            setPadding(0, 0, dp(context, 8), 0)
+        val icon = toolIcon(call)
+        val tint = statusColor(call)
+        val badge = ChatUi.iconBadge(context, icon, tint, ChatUi.withAlpha(tint, if (call.running) 0x2A else 0x16))
+        if (call.running) pulse(badge)
+        header.addView(badge)
+
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        if (call.running) pulse(dot)
-        header.addView(dot)
-        header.addView(ChatUi.text(context, call.displayName, 14f, ChatUi.onSurface(context)))
-        if (call.subject != null && call.subject.isNotBlank()) {
-            header.addView(ChatUi.weightSpacer(context))
-            header.addView(
-                ChatUi.label(context, call.subject, ChatUi.outline(context)).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setPadding(dp(context, 8), 0, 0, 0)
-                },
-            )
-        }
+        titleCol.addView(
+            ChatUi.text(context, call.displayName, 14f, ChatUi.onSurface(context)).apply {
+                setTypeface(typeface, Typeface.BOLD)
+            },
+        )
+        val subtitle = toolSubtitle(call)
+        titleCol.addView(
+            ChatUi.text(context, subtitle, 12f, ChatUi.onSurfaceVariant(context)).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(context, 2), 0, 0)
+            },
+        )
+        header.addView(titleCol)
         header.addView(
             ChatUi.label(context, if (open) "▾" else "▸", ChatUi.outline(context)).apply {
                 setPadding(dp(context, 8), 0, 0, 0)
@@ -639,6 +672,13 @@ class ChatAdapter(
         }
 
         if (open) {
+            val hasBody = call.output.isNotBlank() || call.error?.isNotBlank() == true ||
+                call.patches.isNotEmpty() || call.todos.isNotEmpty() || call.inputJson.isNotBlank() || call.isQuestion
+            if (call.running && !hasBody) {
+                content.addView(typingIndicator(toolRunningLabel(call)).apply {
+                    setPadding(0, dp(context, 8), 0, dp(context, 2))
+                })
+            }
             if (call.patches.isNotEmpty()) {
                 call.patches.forEach { patch ->
                     val stats = ChatUi.diffStats(patch.patch)
@@ -718,20 +758,69 @@ class ChatAdapter(
         else -> ChatUi.warning(context)
     }
 
+    private fun toolIcon(call: ToolCallData): Int {
+        val name = call.name.lowercase(Locale.ROOT)
+        return when {
+            call.isQuestion -> R.drawable.ic_chat_question
+            name.contains("bash") || name.contains("shell") || name.contains("terminal") -> R.drawable.ic_terminal
+            name.contains("read") || name.contains("glob") || name.contains("grep") || name.contains("search") -> R.drawable.ic_search
+            name.contains("edit") || name.contains("patch") || name.contains("write") || name.contains("apply") -> R.drawable.ic_edit
+            name.contains("websearch") || name.contains("web_search") -> R.drawable.ic_public
+            name.contains("web") || name.contains("fetch") || name.contains("http") || name.contains("link") -> R.drawable.ic_chat_link
+            name.contains("task") || name.contains("subagent") || name.contains("agent") -> R.drawable.ic_chat_bolt
+            name.contains("todo") -> R.drawable.ic_check_circle
+            else -> R.drawable.ic_chat_bolt
+        }
+    }
+
+    private fun toolSubtitle(call: ToolCallData): String {
+        val subject = call.subject?.trim().orEmpty()
+        return when {
+            call.running && subject.isNotEmpty() -> subject
+            call.running -> toolRunningLabel(call)
+            call.failed && subject.isNotEmpty() -> subject
+            call.failed -> "Có lỗi xảy ra"
+            subject.isNotEmpty() -> subject
+            else -> "Hoàn tất"
+        }
+    }
+
+    private fun toolRunningLabel(call: ToolCallData): String = when {
+        call.name.contains("bash") || call.name.contains("shell") -> "Đang chạy lệnh…"
+        call.name.contains("edit") || call.name.contains("patch") || call.name.contains("write") -> "Đang áp dụng thay đổi…"
+        call.name.contains("read") || call.name.contains("grep") || call.name.contains("glob") -> "Đang đọc và tìm kiếm…"
+        call.name.contains("websearch") || call.name.contains("web_search") -> "Đang tìm kiếm web…"
+        call.name.contains("web") || call.name.contains("fetch") -> "Đang lấy dữ liệu web…"
+        call.name.contains("task") || call.name.contains("subagent") -> "Đang chạy tác vụ con…"
+        call.isQuestion -> "Đang chờ câu trả lời…"
+        else -> "Đang xử lý…"
+    }
+
     // ------------------------------------------------------------------ notes
 
     private fun bindNote(root: LinearLayout, row: ChatRow.Note) {
         root.setPadding(dp(context, 4), dp(context, 4), dp(context, 4), dp(context, 4))
         if (row.title == null) {
-            val body = ChatUi.text(context, row.text, 12f, ChatUi.outline(context)).apply {
+            val body = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
                 setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
             }
-            if (row.key == "running") pulse(body)
+            val dot = ChatUi.text(context, "●", 10f, ChatUi.primary(context)).apply {
+                setPadding(0, 0, dp(context, 8), 0)
+            }
+            if (row.key == "running") pulse(dot)
+            body.addView(dot)
+            body.addView(ChatUi.text(context, row.text, 12f, ChatUi.onSurfaceVariant(context)))
             root.addView(body)
             return
         }
         val card = ChatUi.card(context)
+        val tint = if (row.isError) {
+            MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnErrorContainer, ChatUi.error(context))
+        } else {
+            ChatUi.primary(context)
+        }
         if (row.isError) {
             card.setCardBackgroundColor(
                 MaterialColors.getColor(
@@ -740,57 +829,47 @@ class ChatAdapter(
                     ChatUi.surfaceContainerLow(context),
                 ),
             )
+            card.strokeColor = ChatUi.withAlpha(tint, 0x55)
         }
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10))
         }
-        content.addView(
-            ChatUi.label(
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            ChatUi.iconBadge(
                 context,
-                row.title.orEmpty(),
-                if (row.isError) {
-                    MaterialColors.getColor(
-                        context,
-                        com.google.android.material.R.attr.colorOnErrorContainer,
-                        ChatUi.error(context),
-                    )
-                } else {
-                    ChatUi.primary(context)
-                },
+                if (row.isError) R.drawable.ic_info else R.drawable.ic_chat_bolt,
+                tint,
+                ChatUi.withAlpha(tint, 0x18),
             ),
         )
-        content.addView(
-            ChatUi.text(
-                context,
-                row.text,
-                13f,
-                if (row.isError) {
-                    MaterialColors.getColor(
-                        context,
-                        com.google.android.material.R.attr.colorOnErrorContainer,
-                        ChatUi.error(context),
-                    )
-                } else {
-                    ChatUi.onSurface(context)
-                },
-            ).apply {
-                setTextIsSelectable(true)
-                setPadding(0, dp(context, 4), 0, 0)
-            },
-        )
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(ChatUi.text(context, row.title.orEmpty(), 14f, tint).apply { setTypeface(typeface, Typeface.BOLD) })
+        titleCol.addView(ChatUi.text(context, row.text, 13f, if (row.isError) tint else ChatUi.onSurface(context)).apply {
+            setTextIsSelectable(true)
+            setPadding(0, dp(context, 4), 0, 0)
+        })
+        header.addView(titleCol)
+        content.addView(header)
         if (row.isError) {
             val actions = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.END
-                setPadding(0, dp(context, 4), 0, 0)
+                setPadding(0, dp(context, 6), 0, 0)
             }
             actions.addView(copyAction(row.text, "Sao chép lỗi", "Đã sao chép lỗi."))
             actions.addView(
                 iconAction(
                     R.drawable.ic_refresh,
                     "Gửi lại tin nhắn trước",
-                    ChatUi.error(context),
+                    tint,
                 ) { listener.onRetry() },
             )
             content.addView(actions)
@@ -804,18 +883,36 @@ class ChatAdapter(
     private fun bindPermission(root: LinearLayout, row: ChatRow.Permission) {
         root.setPadding(dp(context, 4), dp(context, 6), dp(context, 4), dp(context, 6))
         val card = ChatUi.card(context)
-        card.setStrokeWidth(dp(context, 1))
-        card.setStrokeColor(ChatUi.warning(context))
+        card.strokeWidth = dp(context, 1)
+        card.strokeColor = ChatUi.withAlpha(ChatUi.warning(context), 0x88)
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10))
         }
-        content.addView(ChatUi.label(context, "Cần quyền truy cập", ChatUi.warning(context)))
-        content.addView(
-            ChatUi.text(context, row.request.summary, 14f, ChatUi.onSurface(context)).apply {
-                setPadding(0, dp(context, 4), 0, dp(context, 8))
-            },
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            ChatUi.iconBadge(
+                context,
+                R.drawable.ic_lock,
+                ChatUi.warning(context),
+                ChatUi.withAlpha(ChatUi.warning(context), 0x20),
+            ),
         )
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(ChatUi.text(context, "Cần quyền truy cập", 14f, ChatUi.warning(context)).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        titleCol.addView(ChatUi.text(context, row.request.summary, 13f, ChatUi.onSurface(context)).apply {
+            setPadding(0, dp(context, 4), 0, 0)
+        })
+        header.addView(titleCol)
+        content.addView(header)
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -844,24 +941,43 @@ class ChatAdapter(
         val request = row.request
         root.setPadding(dp(context, 4), dp(context, 6), dp(context, 4), dp(context, 6))
         val card = ChatUi.card(context)
-        card.setStrokeWidth(dp(context, 1))
-        card.setStrokeColor(ChatUi.primary(context))
+        card.strokeWidth = dp(context, 1)
+        card.strokeColor = ChatUi.withAlpha(ChatUi.primary(context), 0x88)
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10))
         }
-        content.addView(
-            ChatUi.label(
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            ChatUi.iconBadge(
                 context,
-                if (request.isQuestion) "Câu hỏi từ OpenCode" else "Biểu mẫu từ OpenCode",
+                if (request.isQuestion) R.drawable.ic_chat_question else R.drawable.ic_edit,
                 ChatUi.primary(context),
+                ChatUi.withAlpha(ChatUi.primary(context), 0x18),
             ),
         )
-        content.addView(
-            ChatUi.text(context, request.title, 15f, ChatUi.onSurface(context)).apply {
-                setPadding(0, dp(context, 4), 0, dp(context, 6))
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(
+            ChatUi.text(
+                context,
+                if (request.isQuestion) "Câu hỏi từ OpenCode" else "Biểu mẫu từ OpenCode",
+                14f,
+                ChatUi.primary(context),
+            ).apply { setTypeface(typeface, Typeface.BOLD) },
+        )
+        titleCol.addView(
+            ChatUi.text(context, request.title, 13f, ChatUi.onSurface(context)).apply {
+                setPadding(0, dp(context, 4), 0, 0)
             },
         )
+        header.addView(titleCol)
+        content.addView(header)
         // The question tool sends one choice field. Painting its options straight into the card
         // means the user can answer with one tap instead of opening a dialog whose choices are
         // hidden behind a "Trả lời" button first.
