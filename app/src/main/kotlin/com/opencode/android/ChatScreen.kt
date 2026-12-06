@@ -810,8 +810,9 @@ class ChatScreen(
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
 
-        // Model and agent live with the input, like the reference composer's picker chips, so the
-        // chat title keeps the whole top bar for the conversation itself.
+        // Model and agent share the bottom row with the send button. The strip scrolls sideways
+        // instead of shrinking, so both chips stay readable on a phone while the send button keeps
+        // its fixed touch target.
         val pickers = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -834,8 +835,8 @@ class ChatScreen(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { marginStart = dp(8) },
         )
-        // A provider/model id can be longer than a phone is wide. Scrolling only the picker row
-        // keeps the text field and the send button at their normal size.
+        // A provider/model id can be longer than a phone is wide, so the strip inside the action
+        // row scrolls instead of forcing the row wider than the screen.
         val pickerScroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -848,7 +849,6 @@ class ChatScreen(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ),
         )
-        content.addView(pickerScroll)
 
         composer.apply {
             hint = "Nhắn OpenCode…"
@@ -877,7 +877,17 @@ class ChatScreen(
             ),
         )
         content.addView(attachmentsScroll)
-        content.addView(composer)
+        // Dictation and attach move beside the text field, which frees the bottom row for the
+        // model/agent chips without hiding any control behind a scroll.
+        val inputRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+        }
+        inputRow.addView(
+            composer,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        content.addView(inputRow)
 
         dictationBar.apply {
             orientation = LinearLayout.HORIZONTAL
@@ -961,8 +971,11 @@ class ChatScreen(
             styleIconButton(this, R.drawable.ic_mic, "Nhập bằng giọng nói")
             setOnClickListener { toggleDictation() }
         }
-        actions.addView(micButton)
-        actions.addView(
+        inputRow.addView(
+            micButton,
+            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(2) },
+        )
+        inputRow.addView(
             iconButton(R.drawable.ic_file, "Đính kèm tệp") {
                 val launcher = attachmentLauncher
                 if (launcher == null) {
@@ -972,8 +985,16 @@ class ChatScreen(
                 }
             },
         )
+        // The chips take the row's leftover width and scroll sideways; the action buttons stay
+        // pinned on the right so the send target never moves.
+        actions.addView(
+            pickerScroll,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginEnd = dp(6)
+            },
+        )
         actions.addView(stopButton)
-        actions.addView(View(activity).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         actions.addView(
             sendButton,
             LinearLayout.LayoutParams(dp(48), dp(48)).apply {
