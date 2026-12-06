@@ -845,7 +845,6 @@ class ChatScreen(
             setTextColor(ChatUi.onSurface(activity))
             setHintTextColor(ChatUi.onSurfaceVariant(activity))
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
-            includeFontPadding = false
             background = null
             // Upstream's expanded text starts 11 dp in; the card already pads 6, so the field adds
             // the remaining 5. The model/agent chips sit on the toolbar below, on the 6 dp edge.
@@ -1091,14 +1090,18 @@ class ChatScreen(
      */
     private fun composerFieldHeight(expanded: Boolean): Int {
         val metrics = composer.paint.fontMetricsInt
+        // StaticLayout keeps the font's top/bottom padding around the first and last lines, so a
+        // line box is descent..ascent plus that padding once (not once per line). Using
+        // descent..ascent alone would clip the tallest Vietnamese diacritics.
         val line = (metrics.descent - metrics.ascent).coerceAtLeast(1)
+        val fontPadding = (metrics.ascent - metrics.top) + (metrics.bottom - metrics.descent)
         val lines = if (!expanded) {
             1
         } else {
             val cap = (activity.resources.displayMetrics.heightPixels * COMPOSER_OPEN_HEIGHT_FRACTION).toInt()
             (line * COMPOSER_OPEN_LINES).coerceAtMost(cap).coerceAtLeast(line * 2)
         }
-        return composer.paddingTop + composer.paddingBottom + line * lines
+        return composer.paddingTop + composer.paddingBottom + line * lines + fontPadding
     }
 
     /**
