@@ -94,21 +94,24 @@ data class ToolCallData(
     val displayName: String
         get() {
             val bare = if (name.startsWith("opencode_") && name.length > 9) name.drop(9) else name
-            return when (bare) {
-                "shell", "bash" -> "Shell"
-                "webfetch" -> "Web fetch"
-                "websearch" -> "Web search"
-                "todowrite", "todo" -> "Việc cần làm"
-                "read" -> "Đọc tệp"
-                "edit", "patch", "apply_patch" -> "Sửa tệp"
-                "write" -> "Ghi tệp"
-                "grep" -> "Tìm trong tệp"
-                "glob" -> "Tìm tệp"
-                "task" -> "Tác vụ con"
+            return when (bare.lowercase()) {
+                "shell", "bash", "terminal", "exec", "execute", "run" -> "Chạy lệnh"
+                "webfetch", "web_fetch", "fetch", "http", "curl" -> "Lấy dữ liệu web"
+                "websearch", "web_search", "google_search", "search_web" -> "Tìm kiếm web"
+                "todowrite", "todo", "todoread" -> "Việc cần làm"
+                "read", "view", "cat", "read_file" -> "Đọc tệp"
+                "edit", "patch", "apply_patch", "multiedit", "replace", "edit_file" -> "Sửa tệp"
+                "write", "create", "create_file", "write_file" -> "Ghi tệp"
+                "grep", "ripgrep", "codesearch", "search", "search_code" -> "Tìm trong mã"
+                "glob", "find", "list", "ls", "dir", "list_files" -> "Tìm tệp"
+                "task", "subagent", "agent" -> "Tác vụ con"
                 "question" -> "Câu hỏi"
+                "skill" -> "Kỹ năng"
+                "diagnostics", "lsp_diagnostics", "lsp" -> "Chẩn đoán"
+                "webopen", "open_url" -> "Mở liên kết"
                 else -> {
-                    val words = bare.replace('_', ' ').replace('-', ' ')
-                    words.replaceFirstChar { it.uppercase() }
+                    val words = bare.replace('_', ' ').replace('-', ' ').trim()
+                    if (words.isEmpty()) "Công cụ" else words.replaceFirstChar { ch -> ch.uppercase() }
                 }
             }
         }

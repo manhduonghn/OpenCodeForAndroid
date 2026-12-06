@@ -576,14 +576,14 @@ class ChatAdapter(
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(
-            ChatUi.text(context, call.displayName, 14f, ChatUi.onSurface(context)).apply {
+            ChatUi.text(context, toolTitle(call), 14f, ChatUi.onSurface(context)).apply {
                 setTypeface(typeface, Typeface.BOLD)
             },
         )
         val subtitle = toolSubtitle(call)
         titleCol.addView(
             ChatUi.text(context, subtitle, 12f, ChatUi.onSurfaceVariant(context)).apply {
-                maxLines = 1
+                maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, dp(context, 2), 0, 0)
             },
@@ -605,13 +605,14 @@ class ChatAdapter(
         val statusBits = ArrayList<String>()
         when {
             call.running -> {
-                statusBits += "Đang chạy"
+                statusBits += toolRunningLabel(call).removeSuffix("…")
                 if (call.startedAt > 0L) {
                     OpenCodeApi.elapsed(call.startedAt).takeIf { it.isNotEmpty() }?.let(statusBits::add)
                 }
             }
             call.failed -> statusBits += "Thất bại"
             else -> {
+                statusBits += toolDoneLabel(call)
                 val duration = OpenCodeApi.duration(call.startedAt, call.completedAt)
                 if (duration.isNotEmpty()) statusBits += duration
                 OpenCodeApi.relativeAge(call.startedAt).takeIf { it.isNotEmpty() }?.let(statusBits::add)
@@ -621,6 +622,17 @@ class ChatAdapter(
             content.addView(
                 ChatUi.label(context, statusBits.joinToString(" · "), statusColor(call)).apply {
                     setPadding(0, dp(context, 2), 0, 0)
+                },
+            )
+        }
+
+        val detail = toolDetail(call)
+        if (detail.isNotEmpty() && detail != toolSubtitle(call)) {
+            content.addView(
+                ChatUi.text(context, detail, 12f, ChatUi.onSurfaceVariant(context)).apply {
+                    setPadding(0, dp(context, 6), 0, 0)
+                    maxLines = 3
+                    ellipsize = TextUtils.TruncateAt.END
                 },
             )
         }
@@ -759,41 +771,256 @@ class ChatAdapter(
     }
 
     private fun toolIcon(call: ToolCallData): Int {
-        val name = call.name.lowercase(Locale.ROOT)
+        val name = toolName(call)
+        val cmd = commandText(call)
         return when {
             call.isQuestion -> R.drawable.ic_chat_question
-            name.contains("bash") || name.contains("shell") || name.contains("terminal") -> R.drawable.ic_terminal
-            name.contains("read") || name.contains("glob") || name.contains("grep") || name.contains("search") -> R.drawable.ic_search
-            name.contains("edit") || name.contains("patch") || name.contains("write") || name.contains("apply") -> R.drawable.ic_edit
-            name.contains("websearch") || name.contains("web_search") -> R.drawable.ic_public
-            name.contains("web") || name.contains("fetch") || name.contains("http") || name.contains("link") -> R.drawable.ic_chat_link
-            name.contains("task") || name.contains("subagent") || name.contains("agent") -> R.drawable.ic_chat_bolt
+            isPackageInstall(call, cmd) -> R.drawable.ic_download
+            isShellLike(name) -> R.drawable.ic_terminal
+            isReadTool(name) -> R.drawable.ic_file
+            isGlobTool(name) -> R.drawable.ic_folder_open
+            isSearchTool(name) -> R.drawable.ic_search
+            isEditTool(name) -> R.drawable.ic_edit
+            isWriteTool(name) -> R.drawable.ic_save
+            isWebSearchTool(name) -> R.drawable.ic_public
+            isWebTool(name) -> R.drawable.ic_chat_link
             name.contains("todo") -> R.drawable.ic_check_circle
+            name.contains("task") || name.contains("subagent") || name.contains("agent") -> R.drawable.ic_chat_bolt
+            name.contains("skill") -> R.drawable.ic_person
+            name.contains("diagnostic") || name.contains("lsp") -> R.drawable.ic_info
             else -> R.drawable.ic_chat_bolt
         }
     }
 
     private fun toolSubtitle(call: ToolCallData): String {
-        val subject = call.subject?.trim().orEmpty()
+        val subject = toolSubject(call)
         return when {
-            call.running && subject.isNotEmpty() -> subject
-            call.running -> toolRunningLabel(call)
-            call.failed && subject.isNotEmpty() -> subject
-            call.failed -> "Có lỗi xảy ra"
+            call.running -> when {
+                subject.isNotEmpty() -> subject
+                else -> toolRunningLabel(call)
+            }
+            call.failed -> when {
+                subject.isNotEmpty() -> "Lỗi · $subject"
+                else -> "Có lỗi xảy ra"
+            }
             subject.isNotEmpty() -> subject
+            else -> toolDoneLabel(call)
+        }
+    }
+
+    private fun toolTitle(call: ToolCallData): String {
+        val name = toolName(call)
+        val cmd = commandText(call)
+        return when {
+            isPackageInstall(call, cmd) -> "Cài đặt package"
+            isReadTool(name) -> "Đọc file"
+            isSearchTool(name) -> "Tìm trong mã"
+            isGlobTool(name) -> "Tìm file / thư mục"
+            isEditTool(name) -> "Sửa file"
+            isWriteTool(name) -> "Ghi file"
+            isWebSearchTool(name) -> "Tìm kiếm web"
+            isWebTool(name) -> "Lấy dữ liệu web"
+            isShellLike(name) -> "Chạy lệnh"
+            name.contains("todo") -> "Việc cần làm"
+            name.contains("task") || name.contains("subagent") || name.contains("agent") -> "Tác vụ con"
+            name.contains("skill") -> "Kỹ năng"
+            call.isQuestion -> "Câu hỏi"
+            else -> call.displayName
+        }
+    }
+
+    private fun toolRunningLabel(call: ToolCallData): String {
+        val name = toolName(call)
+        val cmd = commandText(call)
+        return when {
+            isPackageInstall(call, cmd) -> "Đang cài đặt package…"
+            isShellLike(name) -> "Đang chạy lệnh…"
+            isReadTool(name) -> "Đang đọc file…"
+            isSearchTool(name) -> "Đang tìm kiếm trong mã…"
+            isGlobTool(name) -> "Đang tìm file…"
+            isEditTool(name) -> "Đang sửa file…"
+            isWriteTool(name) -> "Đang ghi file…"
+            isWebSearchTool(name) -> "Đang tìm kiếm web…"
+            isWebTool(name) -> "Đang lấy dữ liệu web…"
+            name.contains("todo") -> "Đang cập nhật việc cần làm…"
+            name.contains("task") || name.contains("subagent") || name.contains("agent") -> "Đang chạy tác vụ con…"
+            call.isQuestion -> "Đang chờ câu trả lời…"
+            else -> "Đang xử lý…"
+        }
+    }
+
+    private fun toolDoneLabel(call: ToolCallData): String {
+        val name = toolName(call)
+        val cmd = commandText(call)
+        return when {
+            isPackageInstall(call, cmd) -> "Đã cài đặt xong"
+            isShellLike(name) -> "Đã chạy xong"
+            isReadTool(name) -> "Đã đọc xong"
+            isSearchTool(name) -> "Đã tìm xong"
+            isGlobTool(name) -> "Đã tìm file xong"
+            isEditTool(name) -> "Đã sửa xong"
+            isWriteTool(name) -> "Đã ghi xong"
+            isWebSearchTool(name) -> "Đã tìm kiếm web xong"
+            isWebTool(name) -> "Đã lấy dữ liệu xong"
+            name.contains("todo") -> "Đã cập nhật"
+            name.contains("task") || name.contains("subagent") || name.contains("agent") -> "Tác vụ con hoàn tất"
             else -> "Hoàn tất"
         }
     }
 
-    private fun toolRunningLabel(call: ToolCallData): String = when {
-        call.name.contains("bash") || call.name.contains("shell") -> "Đang chạy lệnh…"
-        call.name.contains("edit") || call.name.contains("patch") || call.name.contains("write") -> "Đang áp dụng thay đổi…"
-        call.name.contains("read") || call.name.contains("grep") || call.name.contains("glob") -> "Đang đọc và tìm kiếm…"
-        call.name.contains("websearch") || call.name.contains("web_search") -> "Đang tìm kiếm web…"
-        call.name.contains("web") || call.name.contains("fetch") -> "Đang lấy dữ liệu web…"
-        call.name.contains("task") || call.name.contains("subagent") -> "Đang chạy tác vụ con…"
-        call.isQuestion -> "Đang chờ câu trả lời…"
-        else -> "Đang xử lý…"
+    private fun toolName(call: ToolCallData): String = call.name.lowercase(Locale.ROOT)
+    private fun isShellLike(name: String): Boolean = name.contains("bash") || name.contains("shell") || name.contains("terminal") || name == "exec" || name == "execute" || name == "run"
+    private fun isReadTool(name: String): Boolean = name == "read" || name.contains("read_file") || name == "view" || name == "cat"
+    private fun isSearchTool(name: String): Boolean =
+        (name.contains("grep") || name.contains("ripgrep") || name.contains("codesearch") || name == "search" || name.contains("search_code")) &&
+            !isWebSearchTool(name)
+    private fun isGlobTool(name: String): Boolean = name.contains("glob") || name == "find" || name == "ls" || name == "dir" || name == "list" || name.contains("list_files")
+    private fun isEditTool(name: String): Boolean = name.contains("edit") || name.contains("patch") || name == "replace" || name.contains("multiedit")
+    private fun isWriteTool(name: String): Boolean = name == "write" || name.contains("write_file") || name == "create" || name.contains("create_file")
+    private fun isWebSearchTool(name: String): Boolean = name.contains("websearch") || name.contains("web_search") || name.contains("google_search") || name.contains("search_web")
+    private fun isWebTool(name: String): Boolean = name.contains("webfetch") || name.contains("web_fetch") || name == "fetch" || name.contains("http") || name.contains("curl") || name.contains("url") || name.contains("link")
+
+    private fun commandText(call: ToolCallData): String {
+        val fromSubtitle = call.subtitle.trim()
+        if (isShellLike(toolName(call)) && fromSubtitle.isNotEmpty()) return fromSubtitle
+        // try to extract command from input json quickly
+        val m = Regex("\"command\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"").find(call.inputJson)
+        return m?.groupValues?.getOrNull(1)?.replace("\\n", " ")?.replace("\\\"", "\"")?.trim().orEmpty()
+    }
+
+    private fun isPackageInstall(call: ToolCallData, cmd: String = commandText(call)): Boolean {
+        val hay = (toolName(call) + " " + cmd + " " + call.subtitle).lowercase(Locale.ROOT)
+        val managers = listOf(
+            "npm ", "pnpm ", "yarn ", "bun ",
+            "pip ", "pip3 ", "python -m pip", "python3 -m pip", "uv pip ", "uv add ",
+            "apt ", "apt-get ", "pkg ", "brew ",
+            "cargo add", "cargo install", "go get", "go install",
+            "gem install", "composer require", "composer install", "dotnet add",
+        )
+        val actions = listOf("install", "add", "upgrade", "update", "uninstall", "remove", "require", "i ")
+        val hasManager = managers.any { hay.contains(it) }
+        val hasAction = actions.any { hay.contains(it) }
+        return (hasManager && hasAction) ||
+            hay.contains("npm i ") || hay.contains("pip install") || hay.contains("uv add") || hay.contains("uv pip install")
+    }
+
+    private fun toolSubject(call: ToolCallData): String {
+        val subject = call.subject?.trim().orEmpty()
+        val cmd = commandText(call)
+        if (isPackageInstall(call, cmd)) {
+            val pkg = extractPackageName(cmd)
+            if (pkg.isNotEmpty()) return pkg
+        }
+        if (subject.isNotEmpty()) return subject
+        if (cmd.isNotEmpty()) return cmd.lineSequence().firstOrNull().orEmpty().take(140)
+        return ""
+    }
+
+    private fun toolDetail(call: ToolCallData): String {
+        val name = toolName(call)
+        val cmd = commandText(call)
+        val subject = call.subject?.trim().orEmpty()
+        val path = firstJsonString(call.inputJson, "path", "filePath", "file_path", "file")
+        val url = firstJsonString(call.inputJson, "url", "link")
+        return when {
+            isPackageInstall(call, cmd) -> {
+                val pkg = extractPackageName(cmd)
+                val manager = detectPackageManager(cmd)
+                val target = when {
+                    pkg.isNotEmpty() && manager.isNotEmpty() -> "$manager · $pkg"
+                    pkg.isNotEmpty() -> pkg
+                    else -> ""
+                }
+                listOf(target, cmd.takeIf { it.isNotBlank() && it != target }).filterNotNull().filter { it.isNotBlank() }.joinToString("\n")
+            }
+            isShellLike(name) -> cmd.ifEmpty { subject }
+            isReadTool(name) -> path ?: subject
+            isSearchTool(name) -> {
+                val pattern = firstJsonString(call.inputJson, "pattern", "query", "q")
+                val where = firstJsonString(call.inputJson, "path", "directory", "file")
+                listOfNotNull(
+                    pattern?.let { "Mẫu: $it" },
+                    where?.let { "Trong: $it" },
+                ).joinToString(" · ").ifEmpty { path ?: subject }
+            }
+            isGlobTool(name) -> {
+                val pattern = firstJsonString(call.inputJson, "pattern", "glob")
+                val where = firstJsonString(call.inputJson, "path", "directory")
+                listOfNotNull(
+                    pattern?.let { "Mẫu: $it" },
+                    where?.let { "Trong: $it" },
+                ).joinToString(" · ").ifEmpty { path ?: subject }
+            }
+            isEditTool(name) || isWriteTool(name) -> path ?: subject
+            isWebSearchTool(name) -> firstJsonString(call.inputJson, "query", "q", "pattern")?.let { "Truy vấn: $it" } ?: subject
+            isWebTool(name) -> url ?: subject
+            name.contains("task") || name.contains("subagent") || name.contains("agent") -> subject
+            name.contains("skill") -> subject
+            else -> subject
+        }.trim()
+    }
+
+    private fun firstJsonString(json: String, vararg keys: String): String? {
+        if (json.isBlank()) return null
+        for (key in keys) {
+            val m = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"").find(json) ?: continue
+            val value = m.groupValues.getOrNull(1)
+                ?.replace("\\n", " ")
+                ?.replace("\\\"", "\"")
+                ?.trim()
+            if (!value.isNullOrEmpty()) return value
+        }
+        return null
+    }
+
+    private fun detectPackageManager(cmd: String): String {
+        val low = cmd.lowercase(Locale.ROOT)
+        return when {
+            low.contains("pnpm ") -> "pnpm"
+            low.contains("yarn ") -> "yarn"
+            low.contains("bun ") -> "bun"
+            low.contains("npm ") -> "npm"
+            low.contains("pip3 ") || low.contains("pip ") || low.contains("python -m pip") || low.contains("uv pip") -> "pip"
+            low.contains("uv add") -> "uv"
+            low.contains("apt-get ") -> "apt-get"
+            low.contains("apt ") -> "apt"
+            low.contains("pkg ") -> "pkg"
+            low.contains("brew ") -> "brew"
+            low.contains("cargo ") -> "cargo"
+            low.contains("go get") -> "go"
+            low.contains("gem ") -> "gem"
+            low.contains("composer ") -> "composer"
+            else -> ""
+        }
+    }
+
+    private fun extractPackageName(cmd: String): String {
+        if (cmd.isBlank()) return ""
+        val cleaned = cmd.replace("\\", " ").trim()
+        val tokens = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return ""
+        val skip = setOf("npm", "pnpm", "yarn", "bun", "pip", "pip3", "python", "python3", "-m", "uv", "apt", "apt-get", "pkg", "brew", "cargo", "go", "gem", "composer", "run", "exec", "sudo", "env")
+        val action = setOf("install", "add", "i", "upgrade", "update", "remove", "uninstall", "get")
+        val flagsWithValue = setOf("-g", "--global", "--save-dev", "-D", "--dev", "--save", "-S", "--registry", "-t", "--target", "--python")
+        val pkgs = ArrayList<String>()
+        var i = 0
+        var seenAction = false
+        while (i < tokens.size) {
+            val t = tokens[i]
+            val low = t.lowercase(Locale.ROOT)
+            if (low in skip) { i++; continue }
+            if (low in action) { seenAction = true; i++; continue }
+            if (!seenAction) { i++; continue }
+            if (t.startsWith("-")) {
+                if (low in flagsWithValue && i + 1 < tokens.size && !tokens[i + 1].startsWith("-")) i += 2 else i += 1
+                continue
+            }
+            if (t.contains("://") || t.contains("=") || t.endsWith(".txt") || t.endsWith(".lock")) { i++; continue }
+            pkgs += t
+            if (pkgs.size >= 3) break
+            i++
+        }
+        return pkgs.joinToString(", ")
     }
 
     // ------------------------------------------------------------------ notes
