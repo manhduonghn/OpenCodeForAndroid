@@ -84,6 +84,10 @@ data class ToolCallData(
     val questionAnswers: List<List<String>> = emptyList(),
     /** The child session a `task`/`subagent` call spawned, from `metadata.sessionID`. */
     val sessionID: String? = null,
+    /** The server shell a running `shell` call is writing to, from `metadata.shellID`. */
+    val shellID: String? = null,
+    /** The shell's own status (`running`, `completed`, `killed`, …), separate from the tool status. */
+    val shellStatus: String? = null,
 ) {
     val running: Boolean get() = status == "running" || status == "streaming"
     val failed: Boolean get() = status == "error"
@@ -762,7 +766,31 @@ object ChatParser {
             questions = questions,
             questionAnswers = questionAnswers,
             sessionID = metadata?.optString("sessionID", "")?.takeIf { it.isNotBlank() },
+            shellID = metadata?.optString("shellID", "")?.takeIf { it.isNotBlank() },
+            shellStatus = metadata?.optString("status", "")?.takeIf { it.isNotBlank() },
         )
+    }
+
+    /**
+     * A tool call assembled from the state carried by a live `session.tool.*` event. The event and
+     * the REST transcript describe the same tool, so both paths share [parseTool] and therefore the
+     * same subtitle, patches, todos and metadata rules.
+     */
+    fun parseLiveTool(toolID: String, name: String, state: JSONObject): ToolCallData {
+        val part = JSONObject()
+            .put("id", toolID)
+            .put("name", name)
+            .put("state", state)
+        return parseTool(part)
+    }
+
+    /**
+     * Keeps the newest part of a live shell capture. A running command can write far more than a
+     * card should hold; the end is what the user is watching.
+     */
+    fun tailToolOutput(text: String): String {
+        if (text.length <= TOOL_OUTPUT_LIMIT) return text
+        return "…\n" + text.takeLast(TOOL_OUTPUT_LIMIT - 2)
     }
 
     private fun parseShell(message: JSONObject, id: String): ChatRow.Tool {

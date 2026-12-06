@@ -151,6 +151,45 @@ class ChatClient(
         return ChatParser.parseMessages(get(path))
     }
 
+    /** One page of a shell's combined output. [cursor] and [size] are absolute byte offsets. */
+    data class ShellOutputPage(val output: String, val cursor: Int, val size: Int)
+
+    data class ShellInfo(val id: String, val status: String, val exit: Int?)
+
+    /**
+     * Tails the capture the server keeps for a running shell. Passing [Int.MAX_VALUE] as the
+     * cursor probes the capture's size without reading it, which is how a late follower starts
+     * at the newest bytes instead of the whole file.
+     */
+    fun shellOutput(shellID: String, directory: String, cursor: Int, limit: Int): ShellOutputPage {
+        val query = StringBuilder()
+        if (directory.isNotBlank()) {
+            query.append("location%5Bdirectory%5D=").append(encode(directory))
+        }
+        if (query.isNotEmpty()) query.append('&')
+        query.append("cursor=").append(cursor).append("&limit=").append(limit)
+        val root = get("/api/shell/${encode(shellID)}/output?$query", timeoutMs = 20_000)
+        val data = root.optJSONObject("data")
+            ?: throw ChatApiException("Không đọc được đầu ra của shell")
+        return ShellOutputPage(
+            output = data.optString("output", ""),
+            cursor = data.optInt("cursor", cursor),
+            size = data.optInt("size", 0),
+        )
+    }
+
+    /** The shell's own status, used to stop following a capture once the command exits. */
+    fun shellInfo(shellID: String, directory: String): ShellInfo {
+        val root = get("/api/shell/${encode(shellID)}${location(directory)}")
+        val data = root.optJSONObject("data")
+            ?: throw ChatApiException("Không đọc được trạng thái shell")
+        return ShellInfo(
+            id = data.optString("id", shellID),
+            status = data.optString("status", ""),
+            exit = if (data.has("exit") && !data.isNull("exit")) data.optInt("exit", 0) else null,
+        )
+    }
+
     /**
      * How the newest settled turn of [sessionID] ended. The background notifier calls this after
      * `/api/session/active` reports that the run left the active set; it reads the real message

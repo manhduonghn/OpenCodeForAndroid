@@ -272,6 +272,24 @@ class ChatScreen(
         refreshPending = false
         refreshInternal()
     }
+
+    /**
+     * Tool rows projected from the live event stream, keyed by their transcript key. REST remains
+     * the durable transcript; this overlay only wins while its event is ahead of the last read.
+     */
+    private val liveTools = LinkedHashMap<String, ToolCallData>()
+
+    /** One capture follower per running shell tool, so output keeps arriving between events. */
+    private val shellFollowers = HashMap<String, ShellFollower>()
+
+    /** Shells whose capture already ended, so a stale `running` metadata can't restart them. */
+    private val finishedShells = HashSet<String>()
+    private var liveRenderPending = false
+    private val liveRenderRunnable = Runnable {
+        liveRenderPending = false
+        render()
+    }
+
     private val sessionListRunnable = Runnable {
         // An event for another session only needs the drawer's cached list to stay warm; it must
         // never switch the transcript away from the session the user is reading.
@@ -312,6 +330,7 @@ class ChatScreen(
             // A replaced server has a new port/password: the old subscription would keep talking
             // to the previous process, so drop it before the new client subscribes.
             stopStream()
+            clearLiveTools()
             port = serverPort
             secret = validSecret
             client = ChatClient(serverPort, validSecret)
@@ -337,6 +356,7 @@ class ChatScreen(
         cancelDictation()
         updateScreenAwake(false)
         stopStream()
+        stopShellFollowers()
     }
 
     fun pause() {
@@ -345,6 +365,7 @@ class ChatScreen(
         cancelDictation()
         updateScreenAwake(false)
         stopStream()
+        stopShellFollowers()
     }
 
     fun resume() {
@@ -379,6 +400,7 @@ class ChatScreen(
         cancelDictation()
         requestToken++
         val token = requestToken
+        clearLiveTools()
         familyIds = setOf(clean)
         loading = true
         render()
@@ -393,6 +415,8 @@ class ChatScreen(
             val family = sessionFamily(active, clean, permissions, forms)
             post {
                 if (released || token != requestToken) return@post
+                // Events for the session being left may have arrived while this page loaded.
+                clearLiveTools()
                 session = info.copy(active = runningNow)
                 reportChatVisible()
                 OpenCodeSettings.markChatRead(activity, info.id, info.updated)
@@ -408,6 +432,7 @@ class ChatScreen(
                 connected = true
                 everConnected = true
                 optimisticRunning = runningNow
+                syncShellFollowers()
                 listener.onSessionChanged(info.id, info.directory)
                 render(scroll = true)
                 // A slow poll is the fallback when the SSE stream misses frames: keep the
@@ -488,6 +513,7 @@ class ChatScreen(
         updateScreenAwake(false)
         handler.removeCallbacksAndMessages(null)
         stopStream()
+        clearLiveTools()
         attachmentLauncher?.unregister()
         micPermissionLauncher?.unregister()
         speechIntentLauncher?.unregister()
@@ -1435,10 +1461,12 @@ class ChatScreen(
     }
 
     private fun composeRows(): List<ChatRow> {
-        val rows = ArrayList<ChatRow>(olderRows.size + latestRows.size + 4)
-        if (olderCursor != null) rows += ChatRow.Earlier("earlier")
-        rows += olderRows
-        rows += latestRows
+        val base = ArrayList<ChatRow>(olderRows.size + latestRows.size + 4)
+        if (olderCursor != null) base += ChatRow.Earlier("earlier")
+        base += olderRows
+        base += latestRows
+        val rows = ArrayList<ChatRow>(base.size + pendingForms.size + pendingPermissions.size + 1)
+        rows += ChatLiveTools.merge(base, liveTools)
         val id = session?.id
         if (id != null) {
             pendingForms
@@ -1458,9 +1486,12 @@ class ChatScreen(
         return rows
     }
 
-    private fun hasLiveRow(): Boolean = latestRows.any { row ->
-        (row is ChatRow.Assistant && row.inProgress) ||
-            (row is ChatRow.Tool && row.call.running)
+    private fun hasLiveRow(): Boolean {
+        if (liveTools.values.any { it.running }) return true
+        return latestRows.any { row ->
+            (row is ChatRow.Assistant && row.inProgress) ||
+                (row is ChatRow.Tool && row.call.running)
+        }
     }
 
     /**
@@ -2098,9 +2129,11 @@ class ChatScreen(
                 if (released || token != requestToken || session?.id != id) return@post
                 session = info.copy(active = runningNow)
                 OpenCodeSettings.markChatRead(activity, info.id, info.updated)
+                pruneLiveTools(page.rows)
                 latestRows = page.rows
                 if (olderRows.isEmpty()) olderCursor = page.nextCursor
                 familyIds = family
+                syncShellFollowers()
                 val nextPermissions = permissions.filter { it.sessionID in family }
                 val nextForms = forms.filter { it.sessionID in family || it.sessionID == "global" }
                 // A question/permission that just arrived is the one thing the user has to act on;
@@ -2150,6 +2183,7 @@ class ChatScreen(
                     openSession(chosen)
                 } else {
                     saveDraft()
+                    clearLiveTools()
                     session = null
                     latestRows = emptyList()
                     olderRows = emptyList()
@@ -2184,6 +2218,18 @@ class ChatScreen(
                         val eventSession = data?.optString("sessionID", "")
                             .orEmpty()
                             .takeIf { it.isNotEmpty() }
+                        // Tool lifecycle events describe exactly the row the transcript already
+                        // has, so fold them in place instead of spending a full replay on every
+                        // streamed argument.
+                        val liveTool = if (type.startsWith("session.tool.")) {
+                            ChatLiveTools.parse(type, data)
+                        } else {
+                            null
+                        }
+                        if (liveTool != null && eventSession == session?.id) {
+                            applyLiveTool(liveTool)
+                            return@post
+                        }
                         // A permission or form event can belong to a subagent session, whose id is
                         // not the open one. The pending list is location-scoped, so a read here
                         // still surfaces the prompt instead of only refreshing the drawer.
@@ -2222,6 +2268,268 @@ class ChatScreen(
     private fun stopStream() {
         stream?.stop()
         stream = null
+    }
+
+    // ------------------------------------------------------------------ live tools
+
+    private fun applyLiveTool(event: LiveToolEvent) {
+        if (event.sessionID != session?.id) return
+        val key = event.key
+        val existing = liveTools[key] ?: findToolCall(key)
+        val next = ChatLiveTools.reduce(existing, event, System.currentTimeMillis())
+        if (next == null) {
+            // The row is newer than the last read and the event did not name the tool. A replay
+            // creates it; the following events update it in place.
+            scheduleRefresh(220)
+            return
+        }
+        liveTools[key] = next
+        if (event.kind == LiveToolEvent.Kind.CALLED ||
+            event.kind == LiveToolEvent.Kind.SUCCESS ||
+            event.kind == LiveToolEvent.Kind.FAILED
+        ) {
+            // Durable boundaries also reconcile timing and any fields only REST knows.
+            scheduleRefresh(600)
+        }
+        syncShellFollowers()
+        scheduleLiveRender()
+    }
+
+    private fun findToolCall(key: String): ToolCallData? {
+        latestRows.asSequence().filterIsInstance<ChatRow.Tool>().firstOrNull { it.key == key }
+            ?.let { return it.call }
+        return olderRows.asSequence().filterIsInstance<ChatRow.Tool>().firstOrNull { it.key == key }?.call
+    }
+
+    private fun scheduleLiveRender() {
+        if (released || liveRenderPending) return
+        liveRenderPending = true
+        handler.postDelayed(liveRenderRunnable, 100L)
+    }
+
+    /** Drops live state once REST has settled the same call; REST is then authoritative. */
+    private fun pruneLiveTools(fresh: List<ChatRow>) {
+        if (liveTools.isEmpty()) return
+        val durable = fresh.asSequence()
+            .filterIsInstance<ChatRow.Tool>()
+            .associate { it.key to it.call }
+        val idle = session?.active != true
+        val iterator = liveTools.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val server = durable[entry.key]
+            if (server != null) {
+                // A background shell settles its tool but keeps writing, so it stays followed.
+                if (!server.running && server.shellStatus != "running") iterator.remove()
+            } else if (idle && entry.value.running) {
+                // The run settled and the transcript has no such call: no later event will finish
+                // this overlay, so keeping it would leave a spinner running forever. A settled
+                // overlay stays until the transcript catches up, which avoids dropping a card
+                // that a slow page has not read yet.
+                iterator.remove()
+            }
+        }
+    }
+
+    private fun appendShellOutput(
+        sessionID: String,
+        key: String,
+        shellID: String,
+        text: String,
+        replace: Boolean,
+    ) {
+        if (session?.id != sessionID) return
+        val current = liveTools[key] ?: return
+        if (current.shellID != shellID) return
+        val combined = if (replace) text else current.output + text
+        val output = ChatParser.tailToolOutput(combined)
+        if (output == current.output) return
+        liveTools[key] = current.copy(output = output)
+        scheduleLiveRender()
+    }
+
+    private fun finishShell(sessionID: String, key: String, shellID: String) {
+        finishedShells += shellID
+        if (session?.id != sessionID) return
+        val current = liveTools[key] ?: return
+        if (current.shellID != shellID || current.shellStatus != "running") return
+        liveTools[key] = current.copy(shellStatus = "exited")
+        scheduleLiveRender()
+    }
+
+    /** Starts a follower for every running shell tool, including one restored by a replay. */
+    private fun syncShellFollowers() {
+        if (latestRows.isEmpty() && olderRows.isEmpty() && liveTools.isEmpty()) return
+        val wanted = LinkedHashMap<String, String>()
+        val base = ArrayList<ChatRow>(olderRows.size + latestRows.size)
+        base += olderRows
+        base += latestRows
+        for (row in base) {
+            if (row !is ChatRow.Tool) continue
+            val live = liveTools[row.key]
+            val source = live ?: row.call
+            val shellID = source.shellID ?: continue
+            if (shellID in finishedShells) continue
+            if (source.running || source.shellStatus == "running") {
+                if (live == null) liveTools[row.key] = row.call
+                wanted[row.key] = shellID
+            }
+        }
+        for ((key, call) in liveTools) {
+            val shellID = call.shellID ?: continue
+            if (shellID in finishedShells) continue
+            if (call.running || call.shellStatus == "running") wanted[key] = shellID
+        }
+        val iterator = shellFollowers.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (wanted[entry.key] != entry.value.shellID) {
+                entry.value.stop()
+                iterator.remove()
+            }
+        }
+        if (wanted.isEmpty()) return
+        val api = client ?: return
+        val id = session?.id ?: return
+        val directory = session?.directory.orEmpty()
+        for ((key, shellID) in wanted) {
+            if (shellFollowers[key]?.shellID == shellID) continue
+            shellFollowers.remove(key)?.stop()
+            val follower = ShellFollower(key, shellID, id, directory, api)
+            shellFollowers[key] = follower
+            follower.start()
+        }
+    }
+
+    private fun stopShellFollowers() {
+        shellFollowers.values.forEach { it.stop() }
+        shellFollowers.clear()
+    }
+
+    private fun clearLiveTools() {
+        stopShellFollowers()
+        liveTools.clear()
+        finishedShells.clear()
+        liveRenderPending = false
+        handler.removeCallbacks(liveRenderRunnable)
+    }
+
+    /**
+     * Tails one shell's capture off the main thread. A follower reads pages until it catches the
+     * capture's current size, polls the shell's status, and starts again until the command exits.
+     */
+    private inner class ShellFollower(
+        private val key: String,
+        val shellID: String,
+        private val sessionID: String,
+        private val directory: String,
+        private val api: ChatClient,
+    ) {
+        @Volatile
+        private var stopped = false
+
+        private val thread = Thread({ run() }, "opencode-shell-$shellID").apply { isDaemon = true }
+
+        fun start() {
+            thread.start()
+        }
+
+        fun stop() {
+            stopped = true
+            thread.interrupt()
+        }
+
+        private fun run() {
+            var cursor: Int? = null
+            var startedMidCapture = false
+            // Whether the next page replaces the card: true until the first page arrives, and not
+            // reset by a retry or the later reads would replace the output already shown.
+            var initial = true
+            var failures = 0
+            try {
+                while (!stopped) {
+                    try {
+                        if (cursor == null) {
+                            // Probe the size first: a capture that already holds gigabytes must not
+                            // be read from its beginning just to show the newest lines.
+                            val probe = api.shellOutput(shellID, directory, Int.MAX_VALUE, 1)
+                            cursor = maxOf(0, probe.size - INITIAL_SHELL_TAIL)
+                            startedMidCapture = cursor > 0
+                        }
+                        // The first page replaces whatever the tool event already put on the card,
+                        // because the capture is authoritative and may overlap that text.
+                        while (!stopped) {
+                            val current = cursor ?: 0
+                            val page = api.shellOutput(shellID, directory, current, SHELL_PAGE_BYTES)
+                            if (page.cursor <= current) break
+                            if (page.output.isNotEmpty()) {
+                                val text = if (initial && startedMidCapture) {
+                                    "…\n${page.output}"
+                                } else {
+                                    page.output
+                                }
+                                val replace = initial
+                                initial = false
+                                post { appendShellOutput(sessionID, key, shellID, text, replace) }
+                            }
+                            cursor = page.cursor
+                            if (page.cursor >= page.size) break
+                        }
+                        val running = api.shellInfo(shellID, directory).status == "running"
+                        failures = 0
+                        if (!running) {
+                            // The status and the last page can race; drain what was written after
+                            // the page before closing the capture.
+                            while (!stopped) {
+                                val current = cursor ?: 0
+                                val page = api.shellOutput(shellID, directory, current, SHELL_PAGE_BYTES)
+                                if (page.cursor <= current) break
+                                if (page.output.isNotEmpty()) {
+                                    val text = if (initial && startedMidCapture) {
+                                        "…\n${page.output}"
+                                    } else {
+                                        page.output
+                                    }
+                                    val replace = initial
+                                    initial = false
+                                    post { appendShellOutput(sessionID, key, shellID, text, replace) }
+                                }
+                                cursor = page.cursor
+                                if (page.cursor >= page.size) break
+                            }
+                            post { finishShell(sessionID, key, shellID) }
+                            return
+                        }
+                        Thread.sleep(SHELL_POLL_MS)
+                    } catch (_: InterruptedException) {
+                        return
+                    } catch (error: ChatClient.ChatApiException) {
+                        if (error.statusCode == 404) {
+                            post { finishShell(sessionID, key, shellID) }
+                            return
+                        }
+                        if (!retry(++failures)) return
+                    } catch (_: Exception) {
+                        if (!retry(++failures)) return
+                    }
+                }
+            } finally {
+                post {
+                    if (shellFollowers[key] === this) shellFollowers.remove(key)
+                }
+            }
+        }
+
+        private fun retry(failures: Int): Boolean {
+            val doublings = (failures - 1).coerceIn(0, 4)
+            val delay = minOf(30_000L, 1_500L * (1 shl doublings))
+            return try {
+                Thread.sleep(delay)
+                !stopped
+            } catch (_: InterruptedException) {
+                false
+            }
+        }
     }
 
     // ------------------------------------------------------------------ composer
@@ -3743,5 +4051,10 @@ class ChatScreen(
         const val MAX_ATTACHMENT_BYTES = 4L * 1024 * 1024
         const val MAX_TOTAL_ATTACHMENT_BYTES = 8L * 1024 * 1024
         const val DICTATION_RESULT_TIMEOUT = 6_000L
+
+        /** Shell capture pages, and how much of an existing capture the first read shows. */
+        const val SHELL_PAGE_BYTES = 64 * 1024
+        const val INITIAL_SHELL_TAIL = 32 * 1024
+        const val SHELL_POLL_MS = 800L
     }
 }
