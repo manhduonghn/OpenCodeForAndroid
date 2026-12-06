@@ -209,9 +209,10 @@ overlay toàn màn hình, không thay thế WebView, để không mất phiên �
 - Phản hồi assistant: Markdown native; khối code có card riêng, nhãn ngôn ngữ, nút sao chép và
   cuộn ngang; khi đang stream, con trỏ nhấp nháy nằm ở cuối dòng thật (`StreamingTextView`) thay
   cho ký tự "▍" tĩnh. Chạm giữ vào thân phản hồi để sao chép toàn bộ Markdown.
-- Footer phản hồi gồm model · agent · thời lượng · token · chi phí · tuổi, kèm action "Sao chép",
-  "Chia sẻ" và "Gửi lại" (chỉ ở phản hồi cuối, khi phiên không chạy). Card lỗi có "Sao chép lỗi"
-  và "Gửi lại".
+- Footer phản hồi gồm model · agent · thời lượng · token · chi phí · tuổi, kèm ba icon 48dp
+  "Sao chép", "Chia sẻ" và "Gửi lại" (chỉ ở phản hồi cuối, khi phiên không chạy); icon có
+  `contentDescription` và tooltip tiếng Việt, đổi sang dấu check trong 1,6 giây sau khi chép.
+  Card lỗi dùng icon sao chép lỗi và gửi lại.
 - Tool card đã có trạng thái chạy/xong/lỗi, thời lượng, patch file bấm được, todo list, output
   monospace và nút mở phiên con cho `task`/`subagent`.
 - Composer: card bo tròn, chip Model/Agent cuộn ngang trong hàng riêng, ô nhập nhiều dòng, hàng

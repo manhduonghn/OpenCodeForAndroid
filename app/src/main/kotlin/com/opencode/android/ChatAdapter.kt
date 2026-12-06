@@ -16,6 +16,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
@@ -279,9 +280,13 @@ class ChatAdapter(
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         if (row.text.isNotBlank() && !row.inProgress) {
-            footer.addView(copyAction(row.text, "Sao chép", "Đã sao chép câu trả lời."))
+            footer.addView(copyAction(row.text, "Sao chép câu trả lời", "Đã sao chép câu trả lời."))
             footer.addView(
-                action("Chia sẻ", ChatUi.onSurfaceVariant(context)) {
+                iconAction(
+                    R.drawable.ic_share,
+                    "Chia sẻ câu trả lời",
+                    ChatUi.onSurfaceVariant(context),
+                ) {
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, row.text)
@@ -296,7 +301,11 @@ class ChatAdapter(
         }
         if (retryable(row)) {
             footer.addView(
-                action("Gửi lại", ChatUi.primary(context)) { listener.onRetry() },
+                iconAction(
+                    R.drawable.ic_refresh,
+                    "Gửi lại tin nhắn trước",
+                    ChatUi.primary(context),
+                ) { listener.onRetry() },
             )
         }
         root.addView(footer)
@@ -336,7 +345,7 @@ class ChatAdapter(
             ),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        header.addView(copyAction(segment.code, "Sao chép", "Đã sao chép mã."))
+        header.addView(copyAction(segment.code, "Sao chép mã", "Đã sao chép mã.", sizeDp = 40))
         column.addView(header)
 
         val scroll = HorizontalScrollView(context).apply {
@@ -376,25 +385,48 @@ class ChatAdapter(
         setPadding(0, dp(context, 2), 0, dp(context, 2))
     }
 
-    private fun action(label: String, color: Int, onClick: (TextView) -> Unit): TextView =
-        ChatUi.text(context, label, 11f, color).apply {
-            setPadding(dp(context, 7), dp(context, 4), dp(context, 7), dp(context, 4))
-            background = borderlessBackground()
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick(this) }
-        }
+    /**
+     * A 48dp icon target with a borderless ripple. The glyph stays 24dp so the footer reads as
+     * quiet metadata actions, while TalkBack gets a Vietnamese description and a tooltip.
+     */
+    private fun iconAction(
+        icon: Int,
+        description: String,
+        color: Int,
+        sizeDp: Int = 48,
+        onClick: (ImageView) -> Unit,
+    ): ImageView = ImageView(context).apply {
+        setImageResource(icon)
+        setColorFilter(color)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        contentDescription = description
+        tooltipText = description
+        val inset = ((sizeDp - 24) / 2).coerceAtLeast(4)
+        setPadding(dp(context, inset), dp(context, inset), dp(context, inset), dp(context, inset))
+        background = borderlessBackground()
+        isClickable = true
+        isFocusable = true
+        layoutParams = LinearLayout.LayoutParams(dp(context, sizeDp), dp(context, sizeDp))
+        setOnClickListener { onClick(this) }
+    }
 
-    private fun copyAction(text: String, label: String, copiedMessage: String): TextView =
-        action(label, ChatUi.primary(context)) { view ->
+    private fun copyAction(
+        text: String,
+        description: String,
+        copiedMessage: String,
+        sizeDp: Int = 48,
+    ): ImageView =
+        iconAction(R.drawable.ic_copy, description, ChatUi.primary(context), sizeDp) { view ->
             ChatUi.copy(context, "OpenCode", text)
             listener.onCopied(copiedMessage)
-            view.text = "Đã sao chép"
-            view.setTextColor(ChatUi.success(context))
+            view.setImageResource(R.drawable.ic_check_circle)
+            view.setColorFilter(ChatUi.success(context))
+            view.contentDescription = "Đã sao chép"
             view.postDelayed({
                 if (view.isAttachedToWindow) {
-                    view.text = label
-                    view.setTextColor(ChatUi.primary(context))
+                    view.setImageResource(R.drawable.ic_copy)
+                    view.setColorFilter(ChatUi.primary(context))
+                    view.contentDescription = description
                 }
             }, 1_600L)
         }
@@ -753,7 +785,13 @@ class ChatAdapter(
                 setPadding(0, dp(context, 4), 0, 0)
             }
             actions.addView(copyAction(row.text, "Sao chép lỗi", "Đã sao chép lỗi."))
-            actions.addView(action("Gửi lại", ChatUi.error(context)) { listener.onRetry() })
+            actions.addView(
+                iconAction(
+                    R.drawable.ic_refresh,
+                    "Gửi lại tin nhắn trước",
+                    ChatUi.error(context),
+                ) { listener.onRetry() },
+            )
             content.addView(actions)
         }
         card.addView(content)
