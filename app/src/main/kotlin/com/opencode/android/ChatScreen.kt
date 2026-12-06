@@ -3765,7 +3765,7 @@ class ChatScreen(
         rows.forEach { list.addView(it) }
         val scroll = MaxHeightScrollView(
             activity,
-            (resources.displayMetrics.heightPixels * 0.58f).toInt(),
+            (activity.resources.displayMetrics.heightPixels * 0.58f).toInt(),
         ).apply {
             isFillViewport = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
