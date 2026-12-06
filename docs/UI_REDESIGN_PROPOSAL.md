@@ -220,8 +220,8 @@ overlay toàn màn hình, không thay thế WebView, để không mất phiên �
   dòng tự giãn theo nội dung trong giới hạn 6 dòng, không phóng to khi chạm. Trạng thái ghi âm có
   strip waveform + "Đang nghe…" + nút Xong.
 - Drawer phiên: scrim + panel trượt từ trái, tìm kiếm phiên, marker đang chạy/chưa đọc, hành động
-  tạo phiên mới, và entry Tệp & dự án / Terminal / Cài đặt. Workspace bottom sheet mở cùng các
-  entry này từ top bar.
+  tạo phiên mới, và entry Tệp & dự án / Terminal / Cài đặt. Top bar chỉ còn tạo phiên mới và menu
+  tuỳ chọn phiên; các công cụ nằm trong drawer để không trùng lặp.
 - Files/Terminal/Settings vẫn là overlay toàn màn hình trong `activity_main.xml`; chat chỉ mở
   chúng qua listener, không thêm toolbar thứ hai.
 - Edge-to-edge: `WindowCompat.setDecorFitsSystemWindows(false)`, insets cho top bar và đáy danh

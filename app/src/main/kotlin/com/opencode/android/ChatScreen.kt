@@ -47,7 +47,6 @@ import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
@@ -120,7 +119,6 @@ class ChatScreen(
     )
     private val navButton = AppCompatImageButton(activity)
     private val newChatButton = AppCompatImageButton(activity)
-    private val workspaceButton = AppCompatImageButton(activity)
     private val overflowButton = AppCompatImageButton(activity)
     /** Parents to return to when a child (subagent) transcript was opened in place. */
     private val sessionStack = ArrayDeque<String>()
@@ -718,16 +716,11 @@ class ChatScreen(
             styleIconButton(this, R.drawable.ic_note_add, "Cuộc trò chuyện mới")
             setOnClickListener { createNewSession() }
         }
-        workspaceButton.apply {
-            styleIconButton(this, R.drawable.ic_apps, "Công cụ và không gian làm việc")
-            setOnClickListener { showWorkspaceSheet() }
-        }
         overflowButton.apply {
             styleIconButton(this, R.drawable.ic_more_vert, "Tuỳ chọn phiên")
             setOnClickListener { showSessionMenu(it) }
         }
         bar.addView(newChatButton)
-        bar.addView(workspaceButton)
         bar.addView(overflowButton)
         return bar
     }
@@ -1335,7 +1328,7 @@ class ChatScreen(
         }
     }
 
-    /** A full-width row of the drawer and the workspace sheet. */
+    /** A full-width row of the drawer. */
     private fun drawerActionRow(
         icon: Int,
         title: String,
@@ -1403,56 +1396,6 @@ class ChatScreen(
         } else {
             null
         }
-    }
-
-    private fun showWorkspaceSheet() {
-        hideKeyboard()
-        val dialog = BottomSheetDialog(activity)
-        val content = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(4), dp(8), dp(18))
-        }
-        content.addView(
-            ChatUi.text(activity, "Công cụ", 20f, ChatUi.onSurface(activity)).apply {
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(12), dp(10), dp(12), dp(2))
-            },
-        )
-        val folder = session?.directory
-            ?.takeIf { it.isNotBlank() }
-            ?.let { File(it).name.ifBlank { it } }
-        content.addView(
-            ChatUi.text(
-                activity,
-                if (folder == null) {
-                    "Mở ngay trên cuộc trò chuyện, không rời phiên đang chạy."
-                } else {
-                    "Mở ngay trên cuộc trò chuyện · $folder"
-                },
-                12f,
-                ChatUi.onSurfaceVariant(activity),
-            ).apply { setPadding(dp(12), 0, dp(12), dp(8)) },
-        )
-        content.addView(
-            drawerActionRow(R.drawable.ic_folder_open, "Tệp & dự án", "Xem, sửa và quản lý tệp") {
-                dialog.dismiss()
-                listener.onOpenFiles()
-            },
-        )
-        content.addView(
-            drawerActionRow(R.drawable.ic_terminal, "Terminal", "Chạy lệnh trong runtime của app") {
-                dialog.dismiss()
-                listener.onOpenTerminal()
-            },
-        )
-        content.addView(
-            drawerActionRow(R.drawable.ic_settings, "Cài đặt", "Máy chủ, cập nhật và giao diện") {
-                dialog.dismiss()
-                listener.onOpenSettings()
-            },
-        )
-        dialog.setContentView(content)
-        dialog.show()
     }
 
     // ------------------------------------------------------------------ rendering
