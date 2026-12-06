@@ -4,24 +4,19 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.TextUtils
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
 import androidx.core.widget.ImageViewCompat
 
 /**
- * The composer's context chip for the active agent or model.
+ * The composer's icon-only context button for the active agent or model.
  *
- * Unlike the old outlined [com.google.android.material.button.MaterialButton] with a `Model:` or
- * `Agent:` prefix, this lays the role and the current value on two lines and puts the role's icon
- * in its own tinted badge. That makes the two controls read as different kinds of choice at a
- * glance, while the chevron on the right says a picker opens.
+ * The text stayed out of the way: on a phone the bottom row already carries dictate, attach,
+ * stop and send, so the picker is opened from a compact tinted icon. The role and the current
+ * value still live in the content description, which TalkBack reads before opening the dialog.
  */
 class ComposerChip(
     context: Context,
@@ -31,104 +26,25 @@ class ComposerChip(
     private val accentContainer: Int,
 ) : LinearLayout(context) {
 
-    private val valueView = TextView(context)
     private var currentValue: CharSequence = ""
     private var currentDetail: String? = null
 
     init {
         orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+        gravity = Gravity.CENTER
         isClickable = true
         isFocusable = true
-        minimumHeight = ChatUi.dp(context, 48)
-        setPadding(
-            ChatUi.dp(context, 7),
-            ChatUi.dp(context, 5),
-            ChatUi.dp(context, 9),
-            ChatUi.dp(context, 5),
-        )
-        background = roundedBackground(
-            context,
-            fill = ChatUi.surfaceContainerHighest(context),
-            radiusDp = 16,
-            stroke = ChatUi.withAlpha(ChatUi.outline(context), 0x33),
-        )
-
-        // The badge is what makes "model" and "agent" different before the text is read.
-        val badge = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER
-            background = roundedBackground(context, accentContainer, radiusDp = 9)
-            addView(
-                ImageView(context).apply {
-                    setImageResource(iconRes)
-                    ImageViewCompat.setImageTintList(
-                        this,
-                        ColorStateList.valueOf(accent),
-                    )
-                    scaleType = ImageView.ScaleType.CENTER_INSIDE
-                    layoutParams = LinearLayout.LayoutParams(
-                        ChatUi.dp(context, 17),
-                        ChatUi.dp(context, 17),
-                    )
-                },
-            )
-        }
-        addView(
-            badge,
-            LinearLayout.LayoutParams(
-                ChatUi.dp(context, 30),
-                ChatUi.dp(context, 30),
-            ).apply { marginEnd = ChatUi.dp(context, 8) },
-        )
-
-        val column = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            // The chip is sized by its content inside a horizontally scrolling row, so the text
-            // column must wrap instead of using a weight (there is no leftover space to share).
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
-        }
-        column.addView(
-            TextView(context).apply {
-                text = role.uppercase(java.util.Locale.getDefault())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-                letterSpacing = 0.12f
-                setTextColor(ChatUi.onSurfaceVariant(context))
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                includeFontPadding = false
-            },
-        )
-        valueView.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setTextColor(ChatUi.onSurface(context))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            maxWidth = ChatUi.dp(context, 210)
-            includeFontPadding = false
-            setPadding(0, ChatUi.dp(context, 1), 0, 0)
-        }
-        column.addView(valueView)
-        addView(column)
-
+        background = roundedBackground(context, accentContainer, radiusDp = 14)
         addView(
             ImageView(context).apply {
-                setImageResource(R.drawable.ic_expand_more)
-                ImageViewCompat.setImageTintList(
-                    this,
-                    ColorStateList.valueOf(ChatUi.onSurfaceVariant(context)),
-                )
+                setImageResource(iconRes)
+                ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(accent))
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
             },
             LinearLayout.LayoutParams(
-                ChatUi.dp(context, 16),
-                ChatUi.dp(context, 16),
-            ).apply { marginStart = ChatUi.dp(context, 4) },
+                ChatUi.dp(context, 22),
+                ChatUi.dp(context, 22),
+            ),
         )
     }
 
@@ -136,7 +52,6 @@ class ComposerChip(
     fun setValue(value: CharSequence, detail: String? = null) {
         currentValue = value
         currentDetail = detail
-        valueView.text = value
         refreshDescription()
     }
 
@@ -166,16 +81,12 @@ class ComposerChip(
         context: Context,
         fill: Int,
         radiusDp: Int,
-        stroke: Int? = null,
     ): RippleDrawable {
         val radius = ChatUi.dp(context, radiusDp).toFloat()
         val content = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius
             setColor(fill)
-            if (stroke != null) {
-                setStroke(ChatUi.dp(context, 1), stroke)
-            }
         }
         val mask = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
