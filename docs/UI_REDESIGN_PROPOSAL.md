@@ -206,6 +206,14 @@ overlay toàn màn hình, không thay thế WebView, để không mất phiên �
 - Dưới top bar là progress 2dp chỉ hiện khi phiên đang chạy, không chặn transcript.
 - Transcript: `RecyclerView` native, row mới fade-in, assistant đang trả lời dùng `TypingDotsView`,
   có nút "xuống tin nhắn mới nhất" khi người dùng cuộn lên.
+- Phản hồi assistant: Markdown native; khối code có card riêng, nhãn ngôn ngữ, nút sao chép và
+  cuộn ngang; khi đang stream, con trỏ nhấp nháy nằm ở cuối dòng thật (`StreamingTextView`) thay
+  cho ký tự "▍" tĩnh. Chạm giữ vào thân phản hồi để sao chép toàn bộ Markdown.
+- Footer phản hồi gồm model · agent · thời lượng · token · chi phí · tuổi, kèm action "Sao chép",
+  "Chia sẻ" và "Gửi lại" (chỉ ở phản hồi cuối, khi phiên không chạy). Card lỗi có "Sao chép lỗi"
+  và "Gửi lại".
+- Tool card đã có trạng thái chạy/xong/lỗi, thời lượng, patch file bấm được, todo list, output
+  monospace và nút mở phiên con cho `task`/`subagent`.
 - Composer: card bo tròn, chip Model/Agent cuộn ngang trong hàng riêng, ô nhập nhiều dòng, hàng
   action gồm micro, đính kèm, Dừng và Gửi. Trạng thái ghi âm có strip waveform + "Đang nghe…" +
   nút Xong.

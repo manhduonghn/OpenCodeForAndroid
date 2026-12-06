@@ -35,6 +35,66 @@ object MarkdownRenderer {
         return renderBlocks(lines)
     }
 
+    /**
+     * One piece of a reply: either plain Markdown or a fenced code block.
+     *
+     * The chat paints fenced code as its own card so the language and a copy action sit next to
+     * the code. Rendering everything as one HTML string, as [render] does for previews, loses
+     * that boundary and the copy target.
+     */
+    sealed class Segment {
+        data class Text(val markdown: String) : Segment()
+        data class Code(val language: String, val code: String) : Segment()
+    }
+
+    private fun normalizedLines(markdown: String): List<String> =
+        markdown.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+
+    /** Split a reply into text and fenced-code segments, preserving the original order. */
+    fun segments(markdown: String): List<Segment> {
+        val lines = normalizedLines(markdown)
+        val out = ArrayList<Segment>()
+        var index = 0
+        var textStart = 0
+
+        fun flushText(endExclusive: Int) {
+            if (endExclusive <= textStart) return
+            val text = lines.subList(textStart, endExclusive)
+                .joinToString("\n")
+                .trim('\n')
+            if (text.isNotBlank()) out += Segment.Text(text)
+        }
+
+        while (index < lines.size) {
+            val fenceMatch = fence.find(lines[index])
+            if (fenceMatch == null) {
+                index++
+                continue
+            }
+            flushText(index)
+            val marker = fenceMatch.groupValues[1]
+            val language = fenceMatch.groupValues[2]
+            index++
+            val code = StringBuilder()
+            while (index < lines.size) {
+                val closing = lines[index].trim()
+                if (closing.startsWith(marker.take(1).repeat(marker.length)) &&
+                    closing.all { it == marker[0] }
+                ) {
+                    index++
+                    break
+                }
+                if (code.isNotEmpty()) code.append('\n')
+                code.append(lines[index])
+                index++
+            }
+            out += Segment.Code(language, code.toString())
+            textStart = index
+        }
+        flushText(lines.size)
+        return out
+    }
+
     /** A complete, offline preview document with the current Material You palette. */
     fun toHtml(markdown: String, theme: EditorTheme): String {
         val background = theme.colors["background"] ?: "#fffbfe"

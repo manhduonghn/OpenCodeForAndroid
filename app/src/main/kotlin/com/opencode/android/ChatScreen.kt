@@ -198,7 +198,9 @@ class ChatScreen(
         override fun onOpenPath(path: String) = openPath(path)
         override fun onOpenSession(id: String) = openChildSession(id)
 
-        override fun onCopied() = listener.onShowSnack("Đã sao chép câu trả lời.")
+        override fun onCopied(message: String) = listener.onShowSnack(message)
+
+        override fun onRetry() = resendLastPrompt()
     })
 
     private var client: ChatClient? = null
@@ -2595,6 +2597,36 @@ class ChatScreen(
                 post { sendFailed(e, text, attachments) }
             }
         }
+    }
+
+    /**
+     * Re-send the most recent prompt. The server API has no revert call, so a retry is a fresh
+     * turn with the same text; attachments cannot be reconstructed from the transcript and are
+     * left out on purpose.
+     */
+    private fun resendLastPrompt() {
+        if (session == null) {
+            listener.onShowSnack("Chưa có cuộc trò chuyện nào được chọn.")
+            return
+        }
+        if (isRunning()) {
+            listener.onShowSnack("Phiên đang chạy, hãy dừng lượt hiện tại trước khi gửi lại.")
+            return
+        }
+        if (composer.text?.toString()?.isNotBlank() == true || pendingAttachments.isNotEmpty()) {
+            listener.onShowSnack("Hãy gửi hoặc xoá nội dung đang nhập trước khi gửi lại.")
+            return
+        }
+        val last = latestRows.filterIsInstance<ChatRow.User>().lastOrNull()
+            ?: olderRows.filterIsInstance<ChatRow.User>().lastOrNull()
+        val text = last?.text?.trim().orEmpty()
+        if (text.isEmpty()) {
+            listener.onShowSnack("Không tìm thấy tin nhắn trước đó để gửi lại.")
+            return
+        }
+        composer.setText(text)
+        composer.setSelection(text.length)
+        send()
     }
 
     private fun userRow(

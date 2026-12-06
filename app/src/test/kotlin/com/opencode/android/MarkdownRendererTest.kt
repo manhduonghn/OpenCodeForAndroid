@@ -1,5 +1,6 @@
 package com.opencode.android
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,5 +61,45 @@ class MarkdownRendererTest {
         assertTrue(page.contains("Content-Security-Policy"))
         assertTrue(page.contains("default-src 'none'"))
         assertTrue(page.contains("color-scheme:light"))
+    }
+
+    @Test
+    fun segmentsSplitFencedCodeFromMarkdown() {
+        val parts = MarkdownRenderer.segments(
+            """
+            Mở đầu
+
+            ```kotlin
+            val x = 1
+            ```
+
+            Kết thúc
+            """.trimIndent(),
+        )
+        assertEquals(3, parts.size)
+        val before = parts[0] as MarkdownRenderer.Segment.Text
+        assertTrue(before.markdown.contains("Mở đầu"))
+        val code = parts[1] as MarkdownRenderer.Segment.Code
+        assertEquals("kotlin", code.language)
+        assertEquals("val x = 1", code.code)
+        val after = parts[2] as MarkdownRenderer.Segment.Text
+        assertTrue(after.markdown.contains("Kết thúc"))
+    }
+
+    @Test
+    fun segmentsKeepAnUnclosedFenceAsCode() {
+        val parts = MarkdownRenderer.segments("Đang chạy:\n```bash\necho hi")
+        assertEquals(2, parts.size)
+        assertTrue((parts[0] as MarkdownRenderer.Segment.Text).markdown.contains("Đang chạy:"))
+        val code = parts[1] as MarkdownRenderer.Segment.Code
+        assertEquals("bash", code.language)
+        assertEquals("echo hi", code.code)
+    }
+
+    @Test
+    fun segmentsReturnPlainTextWhenThereIsNoFence() {
+        val parts = MarkdownRenderer.segments("Chỉ là **chữ** thường.")
+        assertEquals(1, parts.size)
+        assertTrue(parts[0] is MarkdownRenderer.Segment.Text)
     }
 }

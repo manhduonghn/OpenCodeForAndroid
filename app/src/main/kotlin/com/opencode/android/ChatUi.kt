@@ -195,11 +195,17 @@ object ChatUi {
         value: String,
         sizeSp: Float = 15f,
         color: Int = onSurface(context),
-    ): TextView =
-        text(context, ChatMarkdown.toSpanned(value), sizeSp, color).apply {
-            movementMethod = LinkMovementMethod.getInstance()
-            setLineSpacing(dp(context, 3).toFloat(), 1f)
-        }
+        streaming: Boolean = false,
+    ): TextView {
+        val body = if (streaming) StreamingTextView(context) else TextView(context)
+        body.text = ChatMarkdown.toSpanned(value)
+        body.setTextColor(color)
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        body.movementMethod = LinkMovementMethod.getInstance()
+        body.setLineSpacing(dp(context, 3).toFloat(), 1f)
+        if (body is StreamingTextView) body.setStreaming(true)
+        return body
+    }
 
     fun code(context: Context, value: String): TextView = text(
         context,
