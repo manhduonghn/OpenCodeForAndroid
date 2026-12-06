@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Dialog
 import android.Manifest
 import android.animation.ObjectAnimator
-import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.DialogInterface
 import android.content.Intent
@@ -27,7 +26,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -292,13 +290,6 @@ class ChatScreen(
     private var renderedSessionId: String? = null
     private var sendReady = true
     private var screenAwake = false
-    /**
-     * The composer's field is open. Tapping the field grows it upward from one line to a small
-     * writing area; sending (or leaving it empty) folds it back to the compact row. The height is
-     * animated frame by frame so the transcript above gives way instead of jumping.
-     */
-    private var composerExpanded = false
-    private var composerHeightAnimator: ValueAnimator? = null
 
     private var refreshPending = false
     private val refreshRunnable = Runnable {
@@ -541,8 +532,6 @@ class ChatScreen(
         if (released) return
         saveDraft()
         cancelDictation()
-        composerHeightAnimator?.cancel()
-        composerHeightAnimator = null
         released = true
         reportChatVisible()
         updateScreenAwake(false)
@@ -846,37 +835,17 @@ class ChatScreen(
             setHintTextColor(ChatUi.onSurfaceVariant(activity))
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
             background = null
-            // Upstream's expanded text starts 11 dp in; the card already pads 6, so the field adds
-            // the remaining 5. The model/agent chips sit on the toolbar below, on the 6 dp edge.
-            setPadding(dp(5), dp(5), dp(5), dp(5))
-            gravity = Gravity.TOP or Gravity.START
+            // The field stays a normal multi-line input: it grows only as the text wraps, within
+            // the card, and never takes over the toolbar below.
+            setPadding(dp(2), dp(8), dp(2), dp(8))
             minLines = 1
             maxLines = 6
-            minHeight = 0
-            minimumHeight = 0
             isVerticalScrollBarEnabled = false
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE
             overScrollMode = View.OVER_SCROLL_NEVER
-            // A touch opens the field before the focus callback arrives, so the growth starts on
-            // the finger's frame rather than a beat later.
-            setOnTouchListener { _, event ->
-                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-                    setComposerExpanded(true)
-                }
-                false
-            }
-            setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus) {
-                    setComposerExpanded(true)
-                    scrollToBottom()
-                } else if (composer.text.isNullOrBlank()) {
-                    // Leaving an empty field folds the composer, like closing a message box. A
-                    // draft with content keeps its room so the user can return to it.
-                    setComposerExpanded(false)
-                }
-            }
+            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) scrollToBottom() }
         }
         attachmentsScroll.isHorizontalScrollBarEnabled = false
         attachmentsScroll.visibility = View.GONE
@@ -890,13 +859,7 @@ class ChatScreen(
             ),
         )
         content.addView(attachmentsScroll)
-        content.addView(
-            composer,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                composerFieldHeight(expanded = false),
-            ),
-        )
+        content.addView(composer)
 
         dictationBar.apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1055,13 +1018,6 @@ class ChatScreen(
         content.addView(actions)
         card.addView(content)
         wrap.addView(card)
-        // Font metrics and the final padding are settled only once the field has been measured;
-        // re-apply the folded height in case a font substitution changed the line box.
-        composer.post {
-            if (!composerExpanded) {
-                updateComposerHeight(composerFieldHeight(expanded = false))
-            }
-        }
         return wrap
     }
 
@@ -1082,94 +1038,6 @@ class ChatScreen(
         button.setPadding(dp(10), dp(10), dp(10), dp(10))
         button.layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
     }
-
-    /**
-     * The field's height in one pose: whole lines from the current font plus its own padding.
-     * Deriving it from the paint keeps the folded row and the open writing area in proportion at
-     * every font scale instead of freezing a dp value that clips large text.
-     */
-    private fun composerFieldHeight(expanded: Boolean): Int {
-        val metrics = composer.paint.fontMetricsInt
-        // StaticLayout keeps the font's top/bottom padding around the first and last lines, so a
-        // line box is descent..ascent plus that padding once (not once per line). Using
-        // descent..ascent alone would clip the tallest Vietnamese diacritics.
-        val line = (metrics.descent - metrics.ascent).coerceAtLeast(1)
-        val fontPadding = (metrics.ascent - metrics.top) + (metrics.bottom - metrics.descent)
-        val lines = if (!expanded) {
-            1
-        } else {
-            val cap = (activity.resources.displayMetrics.heightPixels * COMPOSER_OPEN_HEIGHT_FRACTION).toInt()
-            (line * COMPOSER_OPEN_LINES).coerceAtMost(cap).coerceAtLeast(line * 2)
-        }
-        return composer.paddingTop + composer.paddingBottom + line * lines + fontPadding
-    }
-
-    /**
-     * Grow the field upward from one line to [COMPOSER_OPEN_LINES], or fold it back for Send.
-     * The card sits at the bottom of the column, so the transcript above gives way frame by frame
-     * while the composer's bottom edge stays put. An overshoot on the way open and a flatter
-     * decelerate on the way shut read like the platform's own sheets.
-     */
-    private fun setComposerExpanded(expanded: Boolean, animate: Boolean = true) {
-        if (composerExpanded == expanded) return
-        composerExpanded = expanded
-        composerHeightAnimator?.cancel()
-        composerHeightAnimator = null
-        val target = composerFieldHeight(expanded)
-        val current = composer.layoutParams?.height?.takeIf { it > 0 } ?: composer.height
-        if (!animate || current <= 0 || !animationsEnabled()) {
-            updateComposerHeight(target)
-            if (expanded) scrollToBottom()
-            return
-        }
-        val animator = ValueAnimator.ofInt(current, target).apply {
-            duration = if (expanded) COMPOSER_OPEN_MS else COMPOSER_CLOSE_MS
-            interpolator = if (expanded) {
-                OvershootInterpolator(COMPOSER_OPEN_OVERSHOOT)
-            } else {
-                DecelerateInterpolator(1.6f)
-            }
-            addUpdateListener { animation ->
-                updateComposerHeight(animation.animatedValue as Int)
-            }
-        }
-        animator.addListener(object : android.animation.AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: android.animation.Animator) {
-                if (composerHeightAnimator === animation) composerHeightAnimator = null
-                if (composerExpanded) scrollToBottom()
-            }
-        })
-        composerHeightAnimator = animator
-        animator.start()
-    }
-
-    private fun updateComposerHeight(height: Int) {
-        val params = composer.layoutParams as? LinearLayout.LayoutParams ?: return
-        if (params.height == height) return
-        val previous = params.height
-        params.height = height
-        composer.layoutParams = params
-        // The composer sits at the bottom: growing it takes room from the transcript's viewport.
-        // Follow the newest row down so the conversation does not drift out from under the field.
-        if (stickToBottom && adapter.itemCount > 0 && previous > 0) {
-            transcript.scrollBy(0, height - previous)
-        }
-    }
-
-    /** Put the keyboard away and fold the field once a prompt has gone. */
-    private fun foldComposerAfterSend() {
-        hideKeyboard()
-        composer.clearFocus()
-        setComposerExpanded(false)
-    }
-
-    private fun animationsEnabled(): Boolean = runCatching {
-        android.provider.Settings.Global.getFloat(
-            activity.contentResolver,
-            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-            1f,
-        ) > 0f
-    }.getOrDefault(true)
 
     // ------------------------------------------------------------------ navigation
 
@@ -2030,8 +1898,6 @@ class ChatScreen(
         dictationLabel.text = "Đang kết nối micro…"
         dictationDone.isEnabled = true
         dictationWave.stop()
-        // Live words should land in an open field, not behind a single folded line.
-        setComposerExpanded(true)
         showDictationBar()
         setMicRecording(true)
         val session = DictationSession(
@@ -2161,9 +2027,6 @@ class ChatScreen(
         dictating = false
         hideDictationBar()
         setMicRecording(false)
-        if (composer.text.isNullOrBlank() && !composer.hasFocus()) {
-            setComposerExpanded(false)
-        }
         session?.cancel()
     }
 
@@ -2806,8 +2669,6 @@ class ChatScreen(
         val text = OpenCodeSettings.chatDraft(activity, id)
         composer.setText(text)
         composer.setSelection(text.length)
-        // A session opens with its field folded; the draft is still there for the first tap.
-        setComposerExpanded(false, animate = false)
         updateSendState()
     }
 
@@ -3073,7 +2934,6 @@ class ChatScreen(
         pendingAttachments.clear()
         renderAttachments()
         updateSendState()
-        foldComposerAfterSend()
         acknowledgeSend()
         optimisticRunning = true
         sentAt = System.currentTimeMillis()
@@ -3246,10 +3106,6 @@ class ChatScreen(
         render()
         if (composer.text.isNullOrBlank() && text.isNotBlank()) {
             composer.setText(text)
-            composer.setSelection(text.length)
-            // The prompt that bounced back keeps its room when it spans lines; a one-line retry
-            // still fits the folded field.
-            setComposerExpanded(text.contains('\n'), animate = false)
             updateSendState()
         }
         OpenCodeSettings.setChatDraft(activity, composerSessionId ?: session?.id, text)
@@ -4638,13 +4494,6 @@ class ChatScreen(
         const val MAX_ATTACHMENT_BYTES = 4L * 1024 * 1024
         const val MAX_TOTAL_ATTACHMENT_BYTES = 8L * 1024 * 1024
         const val DICTATION_RESULT_TIMEOUT = 6_000L
-
-        /** How many lines the field opens to; capped by a share of the window for short screens. */
-        const val COMPOSER_OPEN_LINES = 4
-        const val COMPOSER_OPEN_HEIGHT_FRACTION = 0.30f
-        const val COMPOSER_OPEN_MS = 280L
-        const val COMPOSER_CLOSE_MS = 210L
-        const val COMPOSER_OPEN_OVERSHOOT = 0.55f
 
         /** Shell capture pages, and how much of an existing capture the first read shows. */
         const val SHELL_PAGE_BYTES = 64 * 1024

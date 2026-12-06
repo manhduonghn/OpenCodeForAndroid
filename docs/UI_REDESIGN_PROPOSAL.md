@@ -216,9 +216,9 @@ overlay toàn màn hình, không thay thế WebView, để không mất phiên �
 - Tool card đã có trạng thái chạy/xong/lỗi, thời lượng, patch file bấm được, todo list, output
   monospace và nút mở phiên con cho `task`/`subagent`.
 - Composer: card bo góc 12dp theo dock upstream, hàng action duy nhất gồm đính kèm, Model và
-  Agent (icon-only, mở picker khi chạm) ở bên trái; micro, Dừng và Gửi ở bên phải. Ô nhập mở rộng
-  từ một dòng lên bốn dòng khi chạm (transcript nhường chỗ theo từng khung hình), gửi xong hoặc
-  rời ô trống thì thu lại. Trạng thái ghi âm có strip waveform + "Đang nghe…" + nút Xong.
+  Agent (icon-only, mở picker khi chạm) ở bên trái; micro, Dừng và Gửi ở bên phải. Ô nhập nhiều
+  dòng tự giãn theo nội dung trong giới hạn 6 dòng, không phóng to khi chạm. Trạng thái ghi âm có
+  strip waveform + "Đang nghe…" + nút Xong.
 - Drawer phiên: scrim + panel trượt từ trái, tìm kiếm phiên, marker đang chạy/chưa đọc, hành động
   tạo phiên mới, và entry Tệp & dự án / Terminal / Cài đặt. Workspace bottom sheet mở cùng các
   entry này từ top bar.
