@@ -295,7 +295,7 @@ object MarkdownRenderer {
         val out = StringBuilder()
         var index = 0
         while (index < text.length) {
-            when (val char = text[index]) {
+            when (val ch = text[index]) {
                 '`' -> {
                     val end = text.indexOf('`', startIndex = index + 1)
                     if (end > index) {
@@ -330,11 +330,11 @@ object MarkdownRenderer {
                         }
                     }
                 }
-                '*' , '_' -> {
-                    val marker = if (index + 1 < text.length && text[index + 1] == char) {
-                        "$char$char"
+                '*', '_' -> {
+                    val marker = if (index + 1 < text.length && text[index + 1] == ch) {
+                        "$ch$ch"
                     } else {
-                        char.toString()
+                        ch.toString()
                     }
                     val end = text.indexOf(marker, startIndex = index + marker.length)
                     if (end > index) {
@@ -363,7 +363,7 @@ object MarkdownRenderer {
                 }
                 else -> Unit
             }
-            out.append(escape(char.toString()))
+            out.append(escape(ch.toString()))
             index++
         }
         return out.toString()
@@ -384,23 +384,23 @@ object MarkdownRenderer {
             return if (value.matches(Regex("#[A-Za-z0-9_\\-:.]+"))) value else null
         }
         val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(value)?.groupValues?.get(1)
-            ?.lowercase(Locale.ROOT)
+            ?.lowercase()
         if (scheme != null) {
-            return if (scheme in EditorProtocol.SAFE_LINK_SCHEMES) value else null
+            return if (EditorProtocol.isSafeLink(value)) value else null
         }
         if (value.startsWith("//")) return null
         return value
     }
 
     private fun escape(text: String): String = buildString(text.length + 16) {
-        for (char in text) {
-            when (char) {
+        for (ch in text) {
+            when (ch) {
                 '&' -> append("&amp;")
                 '<' -> append("&lt;")
                 '>' -> append("&gt;")
                 '"' -> append("&quot;")
                 '\'' -> append("&#39;")
-                else -> append(char)
+                else -> append(ch)
             }
         }
     }
@@ -447,18 +447,14 @@ object MarkdownPreviewDialog {
             for (segment in segments) {
                 when (segment) {
                     is MarkdownRenderer.Segment.Text -> {
-                        body.addView(TextView(activity).apply {
-                            text = ChatUi.markdown(context, segment.markdown)
-                            setTextColor(foreground)
-                            textSize = 15f
-                            setLineSpacing(dp(4).toFloat(), 1f)
-                            movementMethod = LinkMovementMethod.getInstance()
-                            setTextIsSelectable(true)
-                            layoutParams = LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ).apply { bottomMargin = dp(8) }
-                        })
+                        body.addView(
+                            ChatUi.markdown(context, segment.markdown, sizeSp = 15f, color = foreground).apply {
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ).apply { bottomMargin = dp(8) }
+                            },
+                        )
                     }
                     is MarkdownRenderer.Segment.Code -> {
                         val label = segment.language.trim()
@@ -488,25 +484,34 @@ object MarkdownPreviewDialog {
                             setPadding(dp(12), dp(10), dp(12), dp(10))
                             setHorizontallyScrolling(true)
                         })
-                        body.addView(codeScroll, LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ).apply { bottomMargin = dp(10) })
+                        body.addView(
+                            codeScroll,
+                            LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply { bottomMargin = dp(10) },
+                        )
                     }
                 }
             }
         }
 
         scroll.addView(body)
-        container.addView(toolbar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            activity.resources.getDimensionPixelSize(R.dimen.toolbar_height),
-        ))
-        container.addView(scroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            0,
-            1f,
-        ))
+        container.addView(
+            toolbar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                activity.resources.getDimensionPixelSize(R.dimen.toolbar_height),
+            ),
+        )
+        container.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            ),
+        )
 
         val dialog = MaterialAlertDialogBuilder(activity)
             .setView(container)
@@ -519,7 +524,7 @@ object MarkdownPreviewDialog {
 
     private fun parseColor(value: String, fallback: Int): Int = try {
         Color.parseColor(value)
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         fallback
     }
 }
