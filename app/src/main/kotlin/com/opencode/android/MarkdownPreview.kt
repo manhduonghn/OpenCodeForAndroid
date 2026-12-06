@@ -218,179 +218,219 @@ object MarkdownRenderer {
                 continue
             }
 
-            val unorderedMatch = unordered.find(raw)
-            if (unorderedMatch != null) {
-                out.append("<ul>")
+            if (unordered.matches(raw) || ordered.matches(raw)) {
+                val orderedList = ordered.matches(raw) && !unordered.matches(raw)
+                out.append(if (orderedList) "<ol>" else "<ul>")
                 while (index < lines.size) {
-                    val item = unordered.find(lines[index]) ?: break
-                    out.append("<li>")
-                    out.append(renderListItem(item.groupValues[1]))
-                    index++
-                }
-                out.append("</ul>")
-                continue
-            }
-
-            val orderedMatch = ordered.find(raw)
-            if (orderedMatch != null) {
-                out.append("<ol>")
-                while (index < lines.size) {
-                    val item = ordered.find(lines[index]) ?: break
-                    out.append("<li>")
-                    out.append(renderListItem(item.groupValues[1]))
-                    index++
-                }
-                out.append("</ol>")
-                continue
-            }
-
-            out.append("<p>")
-            var first = true
-            while (index < lines.size && isParagraphLine(lines[index])) {
-                if (!first) {
-                    val previous = lines[index - 1]
-                    if (previous.endsWith("  ") || previous.endsWith('\\')) {
-                        out.append("<br>")
+                    val item = (if (orderedList) {
+                        ordered.find(lines[index])
                     } else {
-                        out.append(' ')
+                        unordered.find(lines[index])
+                    }) ?: break
+                    val content = item.groupValues[1]
+                    out.append("<li>")
+                    val task = Regex("""^\[([ xX])]\s+(.*)$""").find(content)
+                    if (task != null) {
+                        out.append("<span class=\"task\">")
+                        out.append(if (task.groupValues[1].isBlank()) "☐" else "☑")
+                        out.append("</span>")
+                        out.append(inline(task.groupValues[2]))
+                    } else {
+                        out.append(inline(content))
                     }
+                    out.append("</li>")
+                    index++
                 }
-                out.append(inline(paragraphLine(lines[index])))
-                first = false
+                out.append(if (orderedList) "</ol>" else "</ul>")
+                continue
+            }
+
+            val paragraph = StringBuilder()
+            while (index < lines.size) {
+                val line = lines[index]
+                if (line.trim().isEmpty() || startsBlock(line)) break
+                if (paragraph.isNotEmpty()) paragraph.append('\n')
+                val hard = line.endsWith("  ") || line.trimEnd().endsWith("\\")
+                paragraph.append(if (hard) line.trimEnd().trimEnd('\\') else line)
+                if (hard) paragraph.append(HARD_BREAK)
                 index++
             }
+            out.append("<p>")
+            out.append(inline(paragraph.toString()))
             out.append("</p>")
         }
         return out.toString()
     }
 
-    private fun isParagraphLine(line: String): Boolean {
+    private fun startsBlock(line: String): Boolean {
         val trimmed = line.trim()
-        if (trimmed.isEmpty()) return false
-        if (fence.containsMatchIn(line)) return false
-        if (heading.matches(trimmed)) return false
-        if (rule.matches(line)) return false
-        if (trimmed.startsWith(">")) return false
-        if (unordered.matches(line)) return false
-        if (ordered.matches(line)) return false
-        return true
-    }
-
-    private fun paragraphLine(line: String): String = line
-        .trimEnd()
-        .removeSuffix("  ")
-        .removeSuffix("\\")
-
-    private fun renderListItem(text: String): String {
-        val task = Regex("""^\[( |x|X)]\s+(.*)$""").find(text)
-        if (task != null) {
-            val checked = task.groupValues[1].equals("x", ignoreCase = true)
-            val marker = if (checked) "[x]" else "[ ]"
-            return "<span class=\"task\">$marker</span>" + inline(task.groupValues[2])
-        }
-        return inline(text)
+        return fence.find(line) != null ||
+            heading.find(trimmed) != null ||
+            rule.matches(line) ||
+            trimmed.startsWith(">") ||
+            unordered.matches(line) ||
+            ordered.matches(line)
     }
 
     private fun inline(text: String): String {
-        val out = StringBuilder()
+        val out = StringBuilder(text.length + 16)
         var index = 0
         while (index < text.length) {
-            val ch = text[index]
-            when (ch) {
-                '`' -> {
-                    val end = text.indexOf('`', startIndex = index + 1)
-                    if (end > index) {
+            val char = text[index]
+            when {
+                char == HARD_BREAK -> {
+                    out.append("<br>")
+                    index++
+                }
+                char == '`' -> {
+                    val end = text.indexOf('`', index + 1)
+                    if (end < 0) {
+                        out.append('`')
+                        index++
+                    } else {
                         out.append("<code>")
                         out.append(escape(text.substring(index + 1, end)))
                         out.append("</code>")
                         index = end + 1
-                        continue
                     }
                 }
-                '!' -> if (index + 1 < text.length && text[index + 1] == '[') {
-                    val labelEnd = text.indexOf(']', startIndex = index + 2)
-                    if (labelEnd > index && labelEnd + 1 < text.length && text[labelEnd + 1] == '(') {
-                        val urlEnd = text.indexOf(')', startIndex = labelEnd + 2)
-                        if (urlEnd > labelEnd) {
-                            out.append(escape(text.substring(index + 2, labelEnd)))
-                            index = urlEnd + 1
-                            continue
-                        }
-                    }
-                }
-                '[' -> {
-                    val labelEnd = text.indexOf(']', startIndex = index + 1)
-                    if (labelEnd > index && labelEnd + 1 < text.length && text[labelEnd + 1] == '(') {
-                        val urlEnd = text.indexOf(')', startIndex = labelEnd + 2)
-                        if (urlEnd > labelEnd) {
-                            val label = text.substring(index + 1, labelEnd)
-                            val destination = text.substring(labelEnd + 2, urlEnd).trim()
-                            out.append(renderLink(label, destination))
-                            index = urlEnd + 1
-                            continue
-                        }
-                    }
-                }
-                '*', '_' -> {
-                    val marker = if (index + 1 < text.length && text[index + 1] == ch) {
-                        "$ch$ch"
+                char == '!' && index + 1 < text.length && text[index + 1] == '[' -> {
+                    val parsed = parseLink(text, index + 1)
+                    if (parsed == null) {
+                        out.append('!')
+                        index++
                     } else {
-                        ch.toString()
-                    }
-                    val end = text.indexOf(marker, startIndex = index + marker.length)
-                    if (end > index) {
-                        val tag = if (marker.length == 2) "strong" else "em"
-                        out.append('<').append(tag).append('>')
-                        out.append(inline(text.substring(index + marker.length, end)))
-                        out.append("</").append(tag).append('>')
-                        index = end + marker.length
-                        continue
+                        // Images stay textual: the preview has no safe file loader and no network.
+                        out.append("<em>")
+                        out.append(escape(parsed.label.ifEmpty { "image" }))
+                        out.append("</em>")
+                        index = parsed.end
                     }
                 }
-                '~' -> if (index + 1 < text.length && text[index + 1] == '~') {
-                    val end = text.indexOf("~~", startIndex = index + 2)
-                    if (end > index) {
+                char == '[' -> {
+                    val parsed = parseLink(text, index)
+                    if (parsed == null) {
+                        out.append('[')
+                        index++
+                    } else {
+                        val label = inline(parsed.label)
+                        if (EditorProtocol.isSafeLink(parsed.url)) {
+                            out.append("<a href=\"")
+                            out.append(escapeAttribute(parsed.url))
+                            out.append("\" rel=\"noreferrer noopener nofollow\">")
+                            out.append(label)
+                            out.append("</a>")
+                        } else {
+                            out.append(label)
+                        }
+                        index = parsed.end
+                    }
+                }
+                char == '*' && index + 1 < text.length && text[index + 1] == '*' -> {
+                    val end = text.indexOf("**", index + 2)
+                    if (end < 0) {
+                        out.append("**")
+                        index += 2
+                    } else {
+                        out.append("<strong>")
+                        out.append(inline(text.substring(index + 2, end)))
+                        out.append("</strong>")
+                        index = end + 2
+                    }
+                }
+                char == '*' -> {
+                    val end = text.indexOf('*', index + 1)
+                    if (end < 0) {
+                        out.append('*')
+                        index++
+                    } else {
+                        out.append("<em>")
+                        out.append(inline(text.substring(index + 1, end)))
+                        out.append("</em>")
+                        index = end + 1
+                    }
+                }
+                char == '_' && isWordBoundary(text, index) -> {
+                    val end = text.indexOf('_', index + 1)
+                    if (end < 0) {
+                        out.append('_')
+                        index++
+                    } else {
+                        out.append("<em>")
+                        out.append(inline(text.substring(index + 1, end)))
+                        out.append("</em>")
+                        index = end + 1
+                    }
+                }
+                char == '~' && index + 1 < text.length && text[index + 1] == '~' -> {
+                    val end = text.indexOf("~~", index + 2)
+                    if (end < 0) {
+                        out.append("~~")
+                        index += 2
+                    } else {
                         out.append("<del>")
                         out.append(inline(text.substring(index + 2, end)))
                         out.append("</del>")
                         index = end + 2
-                        continue
                     }
                 }
-                HARD_BREAK -> {
-                    out.append("<br>")
-                    index++
-                    continue
+                char == '\\' && index + 1 < text.length -> {
+                    out.append(escape(text[index + 1].toString()))
+                    index += 2
                 }
-                else -> Unit
+                char == '&' || char == '<' || char == '>' || char == '"' -> {
+                    out.append(escape(char.toString()))
+                    index++
+                }
+                else -> {
+                    out.append(char)
+                    index++
+                }
             }
-            out.append(escape(ch.toString()))
-            index++
         }
         return out.toString()
     }
 
-    private fun renderLink(label: String, destination: String): String {
-        val safe = sanitizeLink(destination)
-        if (safe == null) {
-            return "<code>${escape(label)}</code>"
+    private data class ParsedLink(val label: String, val url: String, val end: Int)
+
+    private fun parseLink(text: String, start: Int): ParsedLink? {
+        if (start >= text.length || text[start] != '[') return null
+        var index = start + 1
+        var depth = 0
+        while (index < text.length) {
+            when (text[index]) {
+                '[' -> depth++
+                ']' -> {
+                    if (depth == 0) break
+                    depth--
+                }
+            }
+            index++
         }
-        return "<a href=\"${escapeAttribute(safe)}\" rel=\"noreferrer noopener nofollow\">${inline(label)}</a>"
+        if (index >= text.length || text[index] != ']') return null
+        val label = text.substring(start + 1, index)
+        if (index + 1 >= text.length || text[index + 1] != '(') return null
+        var end = index + 2
+        var parens = 1
+        while (end < text.length) {
+            when (text[end]) {
+                '(' -> parens++
+                ')' -> {
+                    parens--
+                    if (parens == 0) break
+                }
+            }
+            end++
+        }
+        if (end >= text.length) return null
+        val url = text.substring(index + 2, end).trim().substringBefore(' ')
+        return ParsedLink(label, url, end + 1)
     }
 
-    private fun sanitizeLink(destination: String): String? {
-        val value = destination.trim()
-        if (value.isEmpty()) return null
-        if (value.startsWith("#")) {
-            return if (value.matches(Regex("#[A-Za-z0-9_\\-:.]+"))) value else null
-        }
-        val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(value)?.groupValues?.get(1)
-            ?.lowercase()
-        if (scheme != null) {
-            return if (EditorProtocol.isSafeLink(value)) value else null
-        }
-        if (value.startsWith("//")) return null
-        return value
+    private fun isWordBoundary(text: String, index: Int): Boolean {
+        val before = if (index > 0) text[index - 1] else ' '
+        val after = if (index + 1 < text.length) text[index + 1] else ' '
+        return !before.isLetterOrDigit() && !after.isLetterOrDigit()
     }
 
     private fun escape(text: String): String = buildString(text.length + 16) {
