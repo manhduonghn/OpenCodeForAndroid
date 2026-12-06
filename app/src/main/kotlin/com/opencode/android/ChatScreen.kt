@@ -1,6 +1,7 @@
 package com.opencode.android
 
 import android.app.Activity
+import android.app.Dialog
 import android.Manifest
 import android.animation.ObjectAnimator
 import android.content.ClipData
@@ -10,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
@@ -28,6 +30,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
@@ -101,8 +104,20 @@ class ChatScreen(
     private val suggestionsPanel = LinearLayout(activity)
     private val sendButton = MaterialButton(activity)
     private val stopButton = MaterialButton(activity)
-    private val modelButton = MaterialButton(activity)
-    private val agentButton = MaterialButton(activity)
+    private val modelChip = ComposerChip(
+        activity,
+        R.drawable.ic_model,
+        "Mô hình",
+        ChatUi.primary(activity),
+        ChatUi.withAlpha(ChatUi.primary(activity), 0x1F),
+    )
+    private val agentChip = ComposerChip(
+        activity,
+        R.drawable.ic_agent,
+        "Tác nhân",
+        ChatUi.secondary(activity),
+        ChatUi.withAlpha(ChatUi.secondary(activity), 0x1F),
+    )
     private val navButton = AppCompatImageButton(activity)
     private val newChatButton = AppCompatImageButton(activity)
     private val workspaceButton = AppCompatImageButton(activity)
@@ -231,6 +246,15 @@ class ChatScreen(
     private var agentCatalog: List<ChatClient.AgentOption> = emptyList()
     private var skillCatalog: List<ChatClient.SkillOption> = emptyList()
     private var loadingMentionCatalog = false
+    /**
+     * Models and primary agents for the open session's directory. The composer chips use the
+     * catalog to show the server's proper names instead of the raw ids stored on the session.
+     */
+    private var composerCatalogDirectory: String? = null
+    private var composerCatalogLoading: String? = null
+    private var composerModels: List<ChatClient.ModelOption> = emptyList()
+    private var composerDefaultModel: ChatClient.ModelOption? = null
+    private var composerAgents: List<ChatClient.AgentOption> = emptyList()
     /** `@` file suggestions keyed by directory + query, so typing back over a prefix is instant. */
     private val fileSuggestionCache = HashMap<String, List<ChatClient.FileOption>>()
     private var suggestionRequest = 0
@@ -792,19 +816,19 @@ class ChatScreen(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        modelButton.apply {
-            ChatUi.applyPill(activity, this)
-            text = "Model"
+        modelChip.apply {
+            setValue("Mặc định")
+            setAvailable(false)
             setOnClickListener { showModelDialog() }
         }
-        agentButton.apply {
-            ChatUi.applyPill(activity, this)
-            text = "Agent"
+        agentChip.apply {
+            setValue("Mặc định")
+            setAvailable(false)
             setOnClickListener { showAgentDialog() }
         }
-        pickers.addView(modelButton)
+        pickers.addView(modelChip)
         pickers.addView(
-            agentButton,
+            agentChip,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -906,21 +930,31 @@ class ChatScreen(
             setOnClickListener { stopRunning() }
         }
         sendButton.apply {
-            text = "Gửi"
+            text = null
             isAllCaps = false
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
             setIconResource(R.drawable.ic_send)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            iconPadding = dp(4)
-            iconTint = ColorStateList.valueOf(ChatUi.onPrimary(activity))
+            iconPadding = 0
+            iconTint = ColorStateList(
+                arrayOf(
+                    intArrayOf(-android.R.attr.state_enabled),
+                    intArrayOf(),
+                ),
+                intArrayOf(
+                    ChatUi.withAlpha(ChatUi.onPrimary(activity), 0x66),
+                    ChatUi.onPrimary(activity),
+                ),
+            )
             backgroundTintList = ColorStateList.valueOf(ChatUi.primary(activity))
-            setTextColor(ChatUi.onPrimary(activity))
-            cornerRadius = dp(20)
+            contentDescription = "Gửi tin nhắn"
+            cornerRadius = dp(24)
             minWidth = 0
             minimumWidth = 0
             setInsetTop(0)
             setInsetBottom(0)
-            setPadding(dp(14), 0, dp(16), 0)
+            setInsetLeft(0)
+            setInsetRight(0)
+            setPadding(dp(12), 0, dp(12), 0)
             setOnClickListener { if (isRunning()) chooseDelivery() else send() }
         }
         micButton.apply {
@@ -940,7 +974,12 @@ class ChatScreen(
         )
         actions.addView(stopButton)
         actions.addView(View(activity).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
-        actions.addView(sendButton)
+        actions.addView(
+            sendButton,
+            LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                gravity = Gravity.CENTER_VERTICAL
+            },
+        )
         content.addView(actions)
         card.addView(content)
         wrap.addView(card)
@@ -1383,23 +1422,67 @@ class ChatScreen(
 
     // ------------------------------------------------------------------ rendering
 
-    private fun render(scroll: Boolean = false) {
+    /**
+     * Keep the header subtitle and the two composer chips on the same friendly names. The catalog
+     * loads in the background; until it arrives the labels fall back to readable ids.
+     */
+    private fun updateSessionLabels() {
         val active = session
-        titleView.text = active?.displayTitle ?: "OpenCode"
         subtitleView.text = if (active == null) {
             "Chưa có cuộc trò chuyện"
         } else {
             val folder = File(active.directory).name.ifEmpty { active.directory }
             listOf(
                 folder.takeIf { it.isNotBlank() },
-                active.modelLabel.takeIf { it.isNotBlank() },
-                active.agent.takeIf { it.isNotBlank() },
+                ComposerLabels.modelValue(active, composerModels, composerDefaultModel),
+                ComposerLabels.agentValue(active, composerAgents),
             ).filterNotNull().joinToString(" · ")
         }
-        modelButton.text = "Model: " + (active?.modelLabel?.takeIf { it.isNotBlank() } ?: "mặc định")
-        agentButton.text = "Agent: " + (active?.agent?.takeIf { it.isNotBlank() } ?: "mặc định")
-        modelButton.isEnabled = active != null
-        agentButton.isEnabled = active != null
+        modelChip.setValue(
+            ComposerLabels.modelValue(active, composerModels, composerDefaultModel),
+            ComposerLabels.modelProvider(active, composerModels, composerDefaultModel),
+        )
+        modelChip.setAvailable(active != null)
+        agentChip.setValue(
+            ComposerLabels.agentValue(active, composerAgents),
+            active?.let { ComposerLabels.agentDescription(it.agent, composerAgents) },
+        )
+        agentChip.setAvailable(active != null)
+        if (active != null) {
+            client?.let { loadComposerCatalogs(it, active.directory) }
+        }
+    }
+
+    /**
+     * Fetch the models and primary agents once per directory. The session payload only carries
+     * ids, so this is what lets the chips say "Big Pickle" and "Build" instead of
+     * "opencode/big-pickle" and "build".
+     */
+    private fun loadComposerCatalogs(active: ChatClient, directory: String) {
+        if (directory.isBlank()) return
+        if (composerCatalogDirectory == directory) return
+        if (composerCatalogLoading == directory) return
+        composerCatalogLoading = directory
+        background {
+            val models = runCatching { active.models(directory) }.getOrDefault(emptyList())
+            val default = runCatching { active.defaultModel(directory) }.getOrNull()
+            val agents = runCatching { active.agents(directory) }.getOrDefault(emptyList())
+            post {
+                if (composerCatalogLoading == directory) composerCatalogLoading = null
+                if (released || session?.directory != directory) return@post
+                composerCatalogDirectory = directory
+                composerModels = models
+                composerDefaultModel = default
+                composerAgents = agents
+                updateSessionLabels()
+            }
+        }
+    }
+
+    private fun render(scroll: Boolean = false) {
+        val active = session
+        titleView.text = active?.displayTitle ?: "OpenCode"
+        updateSessionLabels()
         // Cross-fade the header only when the conversation itself changes; a streaming refresh
         // updates the same title and must not restart the animation on every tick.
         val nextSessionId = active?.id
@@ -3403,16 +3486,67 @@ class ChatScreen(
         }
         background {
             val models = runCatching { active.models(current.directory) }.getOrDefault(emptyList())
+            val default = runCatching { active.defaultModel(current.directory) }.getOrNull()
             post {
                 if (released) return@post
+                if (session?.id != current.id) return@post
                 if (models.isEmpty()) {
-                    listener.onShowSnack("Máy chủ chưa cung cấp model nào.")
+                    listener.onShowSnack("Máy chủ chưa cung cấp mô hình nào.")
                     return@post
                 }
-                val labels = models.map { "${it.label}  ·  ${it.providerId}" }.toTypedArray()
-                MaterialAlertDialogBuilder(activity)
-                    .setTitle("Chọn model")
-                    .setItems(labels) { _, which -> chooseVariant(models[which]) }
+                // The picker may have fresher data than the chip catalog; adopt it.
+                composerCatalogDirectory = current.directory
+                composerCatalogLoading = null
+                composerModels = models
+                if (default != null) composerDefaultModel = default
+                updateSessionLabels()
+
+                val selected = models.firstOrNull { model ->
+                    if (current.modelId.isNotBlank()) {
+                        model.modelId == current.modelId &&
+                            (current.providerId.isBlank() || model.providerId == current.providerId)
+                    } else {
+                        default?.let {
+                            model.modelId == it.modelId && model.providerId == it.providerId
+                        } == true
+                    }
+                }
+                val rows = ArrayList<View>(models.size)
+                var dialog: Dialog? = null
+                models.forEach { model ->
+                    val isSelected = selected?.let {
+                        it.modelId == model.modelId && it.providerId == model.providerId
+                    } == true
+                    val detail = buildString {
+                        append(model.providerId)
+                        if (model.variants.isNotEmpty()) {
+                            append(" · ")
+                            append(model.variants.size)
+                            append(" biến thể")
+                        }
+                        if (isSelected) append(" · Đang dùng")
+                    }
+                    rows += pickerOption(
+                        icon = R.drawable.ic_model,
+                        accent = ChatUi.primary(activity),
+                        title = model.label,
+                        detail = detail,
+                        selected = isSelected,
+                    ) {
+                        dialog?.dismiss()
+                        chooseVariant(model)
+                    }
+                }
+                val body = pickerDialogContent(
+                    icon = R.drawable.ic_model,
+                    accent = ChatUi.primary(activity),
+                    title = "Chọn mô hình",
+                    subtitle = "Đang dùng: " +
+                        ComposerLabels.modelValue(current, models, default),
+                    rows = rows,
+                )
+                dialog = MaterialAlertDialogBuilder(activity)
+                    .setView(body)
                     .setNegativeButton("Đóng", null)
                     .show()
             }
@@ -3425,14 +3559,46 @@ class ChatScreen(
             applyModel(model, null)
             return
         }
-        val labels = ArrayList<String>()
-        labels += "Mặc định"
-        labels += model.variants
-        MaterialAlertDialogBuilder(activity)
-            .setTitle("Biến thể của ${model.label}")
-            .setItems(labels.toTypedArray()) { _, which ->
-                applyModel(model, if (which == 0) null else model.variants[which - 1])
+        val sameModel = current.modelId == model.modelId &&
+            (current.providerId.isBlank() || current.providerId == model.providerId)
+        val currentVariant = if (sameModel) {
+            current.variant?.takeIf { it.isNotBlank() && it != "default" }
+        } else {
+            null
+        }
+        val rows = ArrayList<View>(model.variants.size + 1)
+        var dialog: Dialog? = null
+        rows += pickerOption(
+            icon = R.drawable.ic_model,
+            accent = ChatUi.primary(activity),
+            title = "Mặc định",
+            detail = "Không chỉ định biến thể",
+            selected = currentVariant.isNullOrBlank(),
+        ) {
+            dialog?.dismiss()
+            applyModel(model, null)
+        }
+        model.variants.forEach { variant ->
+            rows += pickerOption(
+                icon = R.drawable.ic_model,
+                accent = ChatUi.primary(activity),
+                title = ComposerLabels.fromIdentifier(variant),
+                detail = "Biến thể: $variant",
+                selected = currentVariant == variant,
+            ) {
+                dialog?.dismiss()
+                applyModel(model, variant)
             }
+        }
+        val body = pickerDialogContent(
+            icon = R.drawable.ic_model,
+            accent = ChatUi.primary(activity),
+            title = "Biến thể",
+            subtitle = model.label,
+            rows = rows,
+        )
+        dialog = MaterialAlertDialogBuilder(activity)
+            .setView(body)
             .setNegativeButton("Huỷ", null)
             .show()
     }
@@ -3467,17 +3633,48 @@ class ChatScreen(
             val agents = runCatching { active.agents(current.directory) }.getOrDefault(emptyList())
             post {
                 if (released) return@post
+                if (session?.id != current.id) return@post
                 if (agents.isEmpty()) {
-                    listener.onShowSnack("Máy chủ chưa cung cấp agent nào.")
+                    listener.onShowSnack("Máy chủ chưa cung cấp tác nhân nào.")
                     return@post
                 }
-                val labels = agents.map { agent ->
-                    if (agent.description.isBlank()) agent.name
-                    else "${agent.name}  ·  ${agent.description}"
-                }.toTypedArray()
-                MaterialAlertDialogBuilder(activity)
-                    .setTitle("Chọn agent")
-                    .setItems(labels) { _, which -> applyAgent(agents[which]) }
+                composerCatalogDirectory = current.directory
+                composerCatalogLoading = null
+                composerAgents = agents
+                updateSessionLabels()
+
+                val currentId = current.agent.ifBlank { "build" }
+                val rows = ArrayList<View>(agents.size)
+                var dialog: Dialog? = null
+                agents.forEach { agent ->
+                    val isSelected = agent.id == currentId
+                    val detail = buildString {
+                        if (agent.description.isNotBlank()) append(agent.description)
+                        if (isSelected) {
+                            if (isNotEmpty()) append(" · ")
+                            append("Đang dùng")
+                        }
+                    }
+                    rows += pickerOption(
+                        icon = R.drawable.ic_agent,
+                        accent = ChatUi.secondary(activity),
+                        title = agent.name,
+                        detail = detail,
+                        selected = isSelected,
+                    ) {
+                        dialog?.dismiss()
+                        applyAgent(agent)
+                    }
+                }
+                val body = pickerDialogContent(
+                    icon = R.drawable.ic_agent,
+                    accent = ChatUi.secondary(activity),
+                    title = "Chọn tác nhân",
+                    subtitle = "Đang dùng: " + ComposerLabels.agentValue(current, agents),
+                    rows = rows,
+                )
+                dialog = MaterialAlertDialogBuilder(activity)
+                    .setView(body)
                     .setNegativeButton("Đóng", null)
                     .show()
             }
@@ -3494,10 +3691,221 @@ class ChatScreen(
                     session = session?.copy(agent = agent.id)
                     render()
                 }
-                listener.onShowSnack("Đã chuyển sang agent ${agent.name}.")
+                listener.onShowSnack("Đã chuyển sang tác nhân ${agent.name}.")
                 scheduleRefresh(300)
             }
         }
+    }
+
+    /**
+     * The shared shell of both pickers: an icon badge, the role title, the active value, then the
+     * option rows in a height-capped scroll so a long provider list cannot push the buttons away.
+     */
+    private fun pickerDialogContent(
+        icon: Int,
+        accent: Int,
+        title: String,
+        subtitle: String,
+        rows: List<View>,
+    ): View {
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(10))
+        }
+        header.addView(
+            pickerBadge(icon, accent, 40),
+            LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) },
+        )
+        val titles = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titles.addView(
+            TextView(activity).apply {
+                text = title
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(ChatUi.onSurface(activity))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+        )
+        titles.addView(
+            TextView(activity).apply {
+                text = subtitle
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(ChatUi.onSurfaceVariant(activity))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, 0)
+            },
+        )
+        header.addView(titles)
+        content.addView(header)
+        content.addView(
+            View(activity).apply {
+                setBackgroundColor(ChatUi.withAlpha(ChatUi.outline(activity), 0x22))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(1),
+                ).apply {
+                    marginStart = dp(16)
+                    marginEnd = dp(16)
+                }
+            },
+        )
+        val list = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        rows.forEach { list.addView(it) }
+        val scroll = MaxHeightScrollView(
+            activity,
+            (resources.displayMetrics.heightPixels * 0.58f).toInt(),
+        ).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(
+                list,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        content.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        return content
+    }
+
+    private fun pickerOption(
+        icon: Int,
+        accent: Int,
+        title: String,
+        detail: String,
+        selected: Boolean,
+        onClick: () -> Unit,
+    ): View = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isClickable = true
+        isFocusable = true
+        minimumHeight = dp(58)
+        setPadding(dp(10), dp(8), dp(10), dp(8))
+        background = roundedRect(
+            if (selected) ChatUi.withAlpha(accent, 0x14) else Color.TRANSPARENT,
+            14,
+        )
+        foreground = pickerRipple(14)
+        contentDescription = buildString {
+            append(title)
+            if (detail.isNotBlank()) {
+                append(". ")
+                append(detail)
+            }
+            if (selected) append(". Đang dùng")
+            append(". Nhấn để chọn.")
+        }
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(2) }
+
+        addView(
+            pickerBadge(icon, accent, 34),
+            LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(11) },
+        )
+        val text = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        text.addView(
+            TextView(activity).apply {
+                this.text = title
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(ChatUi.onSurface(activity))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+        )
+        if (detail.isNotBlank()) {
+            text.addView(
+                TextView(activity).apply {
+                    this.text = detail
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setTextColor(ChatUi.onSurfaceVariant(activity))
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(2), 0, 0)
+                },
+            )
+        }
+        addView(text)
+        if (selected) {
+            addView(
+                ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_check_circle)
+                    ImageViewCompat.setImageTintList(
+                        this,
+                        ColorStateList.valueOf(accent),
+                    )
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                },
+                LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(8) },
+            )
+        }
+    }
+
+    private fun pickerBadge(icon: Int, accent: Int, sizeDp: Int): View =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = roundedRect(ChatUi.withAlpha(accent, 0x1F), (sizeDp / 3).coerceAtLeast(8))
+            addView(
+                ImageView(activity).apply {
+                    setImageResource(icon)
+                    ImageViewCompat.setImageTintList(
+                        this,
+                        ColorStateList.valueOf(accent),
+                    )
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                },
+                LinearLayout.LayoutParams(
+                    dp((sizeDp * 0.5f).toInt()),
+                    dp((sizeDp * 0.5f).toInt()),
+                ),
+            )
+        }
+
+    private fun roundedRect(color: Int, radiusDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(color)
+        }
+
+    private fun pickerRipple(radiusDp: Int): android.graphics.drawable.RippleDrawable {
+        val mask = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(Color.WHITE)
+        }
+        return android.graphics.drawable.RippleDrawable(
+            ColorStateList.valueOf(ChatUi.withAlpha(ChatUi.primary(activity), 0x26)),
+            null,
+            mask,
+        )
     }
 
     // ------------------------------------------------------------------ attention

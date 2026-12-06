@@ -523,31 +523,45 @@ class ChatClient(
         val data = root.optJSONArray("data") ?: return emptyList()
         val result = ArrayList<ModelOption>(data.length())
         for (index in 0 until data.length()) {
-            val item = data.optJSONObject(index) ?: continue
-            val modelID = item.optString("modelID", item.optString("id", ""))
-            val provider = item.optString("providerID", "")
-            if (modelID.isEmpty() || provider.isEmpty()) continue
-            if (item.has("enabled") && !item.optBoolean("enabled", true)) continue
-            val status = item.optString("status", "active")
-            if (status.isNotEmpty() && status != "active") continue
-            val variants = ArrayList<String>()
-            item.optJSONArray("variants")?.let { array ->
-                for (variantIndex in 0 until array.length()) {
-                    val variant = array.optJSONObject(variantIndex) ?: continue
-                    variant.optString("id", "")
-                        .takeIf { it.isNotEmpty() && it != "default" }
-                        ?.let { variants += it }
-                }
+            data.optJSONObject(index)?.let { item ->
+                parseModel(item)?.let { result += it }
             }
-            result += ModelOption(
-                id = item.optString("id", modelID),
-                modelId = modelID,
-                providerId = provider,
-                name = item.optString("name", modelID),
-                variants = variants,
-            )
         }
         return result.sortedBy { it.label.lowercase(Locale.ROOT) }
+    }
+
+    /**
+     * The model a session without an explicit selection runs as (`GET /api/model/default`).
+     * It lets the composer name the model before the user has ever picked one.
+     */
+    fun defaultModel(directory: String): ModelOption? =
+        get("/api/model/default${location(directory)}")
+            .optJSONObject("data")
+            ?.let { parseModel(it) }
+
+    private fun parseModel(item: JSONObject): ModelOption? {
+        val modelID = item.optString("modelID", item.optString("id", ""))
+        val provider = item.optString("providerID", "")
+        if (modelID.isEmpty() || provider.isEmpty()) return null
+        if (item.has("enabled") && !item.optBoolean("enabled", true)) return null
+        val status = item.optString("status", "active")
+        if (status.isNotEmpty() && status != "active") return null
+        val variants = ArrayList<String>()
+        item.optJSONArray("variants")?.let { array ->
+            for (variantIndex in 0 until array.length()) {
+                val variant = array.optJSONObject(variantIndex) ?: continue
+                variant.optString("id", "")
+                    .takeIf { it.isNotEmpty() && it != "default" }
+                    ?.let { variants += it }
+            }
+        }
+        return ModelOption(
+            id = item.optString("id", modelID),
+            modelId = modelID,
+            providerId = provider,
+            name = item.optString("name", modelID),
+            variants = variants,
+        )
     }
 
     fun agents(directory: String): List<AgentOption> {
