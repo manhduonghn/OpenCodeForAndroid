@@ -177,6 +177,19 @@ object ChatToolRows {
     }
 
     /**
+     * A pending question form paints the prompt and its answer options in one card. The running
+     * `question` tool row would sit directly above it and repeat the same prompt in a second card,
+     * so it is dropped while the form waits. A running call with no form yet stays visible: the
+     * transcript read can lag behind the tool event by a poll.
+     */
+    fun hideAwaitingQuestion(rows: List<ChatRow>, awaitingAnswer: Boolean): List<ChatRow> {
+        if (!awaitingAnswer) return rows
+        return rows.filterNot { row ->
+            row is ChatRow.Tool && row.call.isQuestion && row.call.running
+        }
+    }
+
+    /**
      * Rewrites Code Mode `execute` rows as the calls they made, with `metadata.files` attached to
      * the edit that changed each file. Rows that are not a flattenable script pass through.
      */

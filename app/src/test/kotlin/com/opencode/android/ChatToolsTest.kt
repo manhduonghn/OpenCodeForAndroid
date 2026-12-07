@@ -112,6 +112,31 @@ class ChatToolsTest {
     }
 
     @Test
+    fun awaitingQuestionHidesOnlyTheRunningQuestionRow() {
+        val read = ToolCallData(
+            id = "r", name = "read", status = "completed", inputJson = "",
+            output = "", error = null, errorType = null, subtitle = "", subject = null,
+            patches = emptyList(), todos = emptyList(), startedAt = 0L, completedAt = 0L,
+            metadataJson = null,
+        )
+        val waiting = read.copy(
+            id = "q",
+            name = "question",
+            status = "running",
+            questions = listOf(ToolQuestion("Pick one", "")),
+        )
+        val settled = waiting.copy(id = "q2", status = "completed")
+        val rows = listOf(
+            ChatRow.Tool("1", read),
+            ChatRow.Tool("2", waiting),
+            ChatRow.Tool("3", settled),
+        )
+
+        assertEquals(listOf("1", "3"), ChatToolRows.hideAwaitingQuestion(rows, true).map { it.key })
+        assertEquals(rows, ChatToolRows.hideAwaitingQuestion(rows, false))
+    }
+
+    @Test
     fun groupSummaryNamesEachKind() {
         val read = ToolCallData(
             id = "r", name = "read", status = "completed", inputJson = "",

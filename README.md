@@ -341,9 +341,10 @@ Several running shells open as a list, each with its own stop action.
 
 When the model asks the user to choose (the `question` tool), the server exposes the
 request as a form. A one-field question is answered inline: its options are painted
-directly in the transcript card, and tapping one sends the answer. Multiselect and
-custom answers use checkboxes and a "Khác…" field; larger forms open the typed form
-dialog. The contract and the limitations are documented in
+directly in the transcript card, and tapping one sends the answer. While the question
+waits, the running `question` tool row is folded into that card so the same prompt is not
+painted twice. Multiselect and custom answers use checkboxes and a "Khác…" field; larger
+forms open the typed form dialog. The contract and the limitations are documented in
 [`docs/QUESTION_ANSWERING.md`](docs/QUESTION_ANSWERING.md). The composer autocompletes slash
 commands and `@` mentions from the server's own catalogs; see
 [`docs/COMPOSER_AUTOCOMPLETE.md`](docs/COMPOSER_AUTOCOMPLETE.md). Sending while a run is live

@@ -71,7 +71,8 @@ answer must not be blank.
    (`ChatClient.descendantSessionIds`, walked only when a foreign session id shows up) and
    `global` forms.
 5. Pending forms and permissions are appended after the transcript rows, and the list scrolls
-   to them when a new request arrives.
+   to them when a new request arrives. While a question form waits, its running `question`
+   tool row is hidden so the transcript paints one card with the prompt and its choices.
 
 A slow poll (every 1.5 s while a run is active, plus a fallback when SSE is unavailable) keeps
 the same state correct when a frame is missed.
@@ -84,13 +85,17 @@ it is waiting for an answer does not produce a separate "finished" notification.
 
 ## UI flow
 
-A pending form or permission is painted twice: as a card in the transcript (with the full answer
-UI) and as a compact dock above the composer. The dock shows the first pending form or
-permission. For a one-field single-choice question it paints up to three option buttons that
-submit on tap; for a permission it offers **Từ chối**, **Một lần** and **Luôn cho phép**.
-**Xem tất cả** (or **Trả lời** for a larger form, or the action buttons for a permission) posts
-the decision directly. Waiting prompts from the inbox are listed after the request card; see
-[QUEUED_PROMPTS.md](QUEUED_PROMPTS.md).
+A pending question is painted once: as a card in the transcript, with the full answer UI.
+While the form waits, the running `question` tool row is left out of the transcript, so the
+prompt and its choices are not repeated in a second card directly above. The card returns
+as the answered tool call once the form settles. A failed transcript read keeps the running
+tool row visible as the only cue.
+
+A permission, or a form that is not a question, is also summarized in the compact dock
+above the composer. The dock shows the first such request. **Trả lời** scrolls to the full
+form card; the permission actions post the decision directly. Waiting prompts from the
+inbox are listed after the request card; see [QUEUED_PROMPTS.md](QUEUED_PROMPTS.md).
+Question choices stay in the transcript card, where every option has a full-width target.
 
 `ChatAdapter.bindForm()` chooses between two presentations.
 
@@ -105,6 +110,9 @@ A question with **one field that has options** is painted directly in the transc
 - **Bỏ qua** (dismiss) and, for multiselect/custom, **Gửi** (send).
 
 Tapping a single-choice option submits the answer immediately. No dialog, no hidden choices.
+The options are full-width buttons with a 44 dp minimum height and 6 dp between rows, so a
+tap is not lost between two cards. The card is removed as soon as a reply or dismissal is in
+flight; a second tap cannot post the same answer twice, and a failure puts the card back.
 
 ### Complex form
 

@@ -1957,10 +1957,12 @@ class ChatAdapter(
             field.options.forEach { option ->
                 val button = ChatUi.button(context, option.label).apply {
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    minHeight = dp(context, 44)
+                    minimumHeight = dp(context, 44)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { topMargin = dp(context, 4) }
+                    ).apply { topMargin = dp(context, 6) }
                     setOnClickListener {
                         val answer = JSONObject().put(field.key, option.value)
                         listener.onFormAnswer(request, answer)
@@ -1970,7 +1972,9 @@ class ChatAdapter(
                 if (!option.description.isNullOrBlank()) {
                     choices.addView(
                         ChatUi.text(context, option.description.orEmpty(), 11f, ChatUi.onSurfaceVariant(context))
-                            .apply { setPadding(dp(context, 12), 0, dp(context, 12), dp(context, 2)) },
+                            .apply {
+                                setPadding(dp(context, 12), dp(context, 2), dp(context, 12), dp(context, 4))
+                            },
                     )
                 }
             }
@@ -1980,6 +1984,10 @@ class ChatAdapter(
             EditText(context).apply {
                 hint = "Khác…"
                 setSingleLine()
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(context, 6) }
             }.also { content.addView(it) }
         } else {
             null
@@ -1987,6 +1995,7 @@ class ChatAdapter(
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
+            setPadding(0, dp(context, 6), 0, 0)
         }
         actions.addView(
             ChatUi.button(context, "Bỏ qua").apply {

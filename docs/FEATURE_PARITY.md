@@ -80,7 +80,7 @@ marked `n/a` rather than "missing".
 | Draft persistence per session | Done | Each session keeps its unsent composer text in preferences; the last session is also remembered |
 | Queued prompts while running | Done | Send during a run asks steer vs queue; the inbox dock promotes, demotes or cancels waiting prompts; see [QUEUED_PROMPTS.md](QUEUED_PROMPTS.md) |
 | Voice dictation | Partial | Mic button runs the system `SpeechRecognizer` with live partial results into the composer; no background recording, lock or audio levels yet; see [VOICE_DICTATION.md](VOICE_DICTATION.md) |
-| Request dock in the composer | Done | The first pending form or permission docks above the composer: one-tap options for a single-choice question, reject/once/always for a permission, plus waiting prompts |
+| Request dock in the composer | Done | Permissions and non-question forms dock above the composer: reject/once/always for a permission, **Trả lời** for a form, plus waiting prompts. Questions are answered once in their transcript card |
 
 ### Questions, permissions and forms
 
@@ -88,7 +88,7 @@ marked `n/a` rather than "missing".
 |---|---|---|
 | Permission requests (reject / once / always) | Done | |
 | Form requests (`/api/form`) | Done | See [QUESTION_ANSWERING.md](QUESTION_ANSWERING.md) |
-| Single-choice question answered inline | **Done (this change)** | One-field questions paint their options directly in the transcript card |
+| Single-choice question answered inline | **Done (this change)** | One-field questions paint their options directly in the transcript card; the running `question` row is folded into it so the prompt is not painted twice |
 | Multiselect + custom answer inline | **Done (this change)** | Checkboxes and a "Khác…" field with a send button |
 | Complex multi-field forms | Done | Modal form dialog with typed inputs |
 | Conditional fields (`when`) | Done | Dialog hides a field until its guard matches the answers so far; hidden fields are not submitted |

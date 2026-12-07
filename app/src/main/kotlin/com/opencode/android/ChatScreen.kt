@@ -247,6 +247,8 @@ class ChatScreen(
     private var olderCursor: String? = null
     private var pendingPermissions: List<PermissionRequest> = emptyList()
     private var pendingForms: List<FormRequest> = emptyList()
+    /** Form ids whose reply/dismiss is in flight, so a second tap cannot post twice. */
+    private val respondingForms = HashSet<String>()
     /** Prompts the server admitted while the run was live, still waiting in the inbox. */
     private var pendingInputs: List<PendingInput> = emptyList()
     /** The open session plus its subagents; their requests belong in this transcript too. */
@@ -1655,11 +1657,19 @@ class ChatScreen(
         base += olderRows
         base += latestRows
         val rows = ArrayList<ChatRow>(base.size + pendingForms.size + pendingPermissions.size + 1)
+        val id = session?.id
+        // A question form paints its own card with the answer options. Until it settles, the
+        // running `question` tool row would repeat the same prompt in a card right above it.
+        val awaitingAnswer = id != null && pendingForms.any {
+            it.isQuestion && it.sessionID == id
+        }
         // Code Mode records one `execute` call and lists the tools it ran in metadata. Flatten it
         // here, after live overlays are merged, so the transcript shows the read/edit/glob calls
         // themselves instead of a single opaque script row.
-        rows += ChatToolRows.flatten(ChatLiveTools.merge(base, liveTools))
-        val id = session?.id
+        rows += ChatToolRows.hideAwaitingQuestion(
+            ChatToolRows.flatten(ChatLiveTools.merge(base, liveTools)),
+            awaitingAnswer,
+        )
         if (id != null) {
             pendingForms
                 .filter { it.sessionID == id || it.sessionID == "global" || it.sessionID in familyIds }
@@ -1746,9 +1756,10 @@ class ChatScreen(
     }
 
     /**
-     * A compact copy of the first pending request above the composer. For a one-field question
-     * the options are tappable right there, so the answer is visible without scrolling the
-     * transcript; larger forms offer a shortcut to the card.
+     * A compact copy of the pending request above the composer. A one-field question is answered
+     * in its transcript card instead: repeating its options here would paint a second card for
+     * the same decision. Larger forms offer a shortcut to the card, and permissions can be
+     * decided without scrolling.
      *
      * Prompts waiting in the server's inbox are listed here too: a queued message would otherwise
      * be invisible, and the row lets the user promote it to steering, demote it, or cancel it.
@@ -1760,7 +1771,8 @@ class ChatScreen(
             null
         } else {
             pendingForms.firstOrNull {
-                it.sessionID == id || it.sessionID == "global" || it.sessionID in familyIds
+                !it.isQuestion &&
+                    (it.sessionID == id || it.sessionID == "global" || it.sessionID in familyIds)
             }
         }
         val queued = pendingInputs.filter { !it.isCompaction }.take(3)
@@ -1811,39 +1823,21 @@ class ChatScreen(
                 setPadding(dp(12), dp(8), dp(12), dp(8))
             }
             content.addView(
-                ChatUi.label(
-                    activity,
-                    if (form.isQuestion) "Câu hỏi đang chờ" else "Biểu mẫu đang chờ",
-                    ChatUi.primary(activity),
-                ),
+                ChatUi.label(activity, "Biểu mẫu đang chờ", ChatUi.primary(activity)),
             )
             content.addView(
                 ChatUi.text(activity, form.title, 14f, ChatUi.onSurface(activity)).apply {
                     setPadding(0, dp(2), 0, dp(4))
                 },
             )
-            val field = form.fields.singleOrNull()
-                ?.takeIf { form.isQuestion && it.options.isNotEmpty() && it.type != "multiselect" }
-            if (field != null) {
-                field.options.take(3).forEach { option ->
-                    content.addView(
-                        ChatUi.button(activity, option.label).apply {
-                            layoutParams = LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ).apply { topMargin = dp(4) }
-                            setOnClickListener {
-                                submitForm(form, JSONObject().put(field.key, option.value))
-                            }
-                        },
-                    )
-                }
-            }
             content.addView(
-                ChatUi.button(activity, if (field == null) "Trả lời" else "Xem tất cả")
-                    .apply {
-                        setOnClickListener { scrollToBottom(smooth = true) }
-                    },
+                ChatUi.button(activity, "Trả lời").apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(4) }
+                    setOnClickListener { scrollToBottom(smooth = true) }
+                },
             )
             if (form.sessionID != id && form.sessionID.startsWith("ses_")) {
                 content.addView(
@@ -4654,26 +4648,36 @@ class ChatScreen(
 
     private fun submitForm(request: FormRequest, answer: JSONObject) {
         val active = client ?: return
+        if (!respondingForms.add(request.id)) return
         val directory = session?.directory ?: OpenCodeSettings.workspaceDir(activity)
+        // Hide the card as soon as the tap lands: the options are still on screen until the reply
+        // returns, and a second tap would otherwise answer the same question twice.
+        pendingForms = pendingForms.filterNot { it.id == request.id }
+        render()
         background {
             try {
                 active.replyForm(request.sessionID, request.id, answer, directory)
                 post {
-                    pendingForms = pendingForms.filterNot { it.id == request.id }
-                    render()
+                    respondingForms.remove(request.id)
                     scheduleRefresh(250)
                 }
             } catch (error: Exception) {
                 // The reply may have landed even though the response was lost. Re-read the
                 // pending forms: if this one is gone, the answer settled and there is nothing
-                // to show; otherwise keep it on screen with the failure reason.
-                val forms = runCatching { active.forms(directory) }.getOrDefault(emptyList())
+                // to show; otherwise put the card back with the failure reason.
+                val forms = runCatching { active.forms(directory) }.getOrNull()
                 post {
-                    val settled = forms.none { it.id == request.id }
-                    if (settled) {
-                        pendingForms = pendingForms.filterNot { it.id == request.id }
-                        render()
-                    } else {
+                    respondingForms.remove(request.id)
+                    if (forms != null) {
+                        pendingForms = forms.filter {
+                            it.sessionID in familyIds || it.sessionID == "global" ||
+                                it.sessionID == session?.id
+                        }
+                    } else if (pendingForms.none { it.id == request.id }) {
+                        pendingForms = pendingForms + request
+                    }
+                    render()
+                    if (forms == null || forms.any { it.id == request.id }) {
                         listener.onShowSnack(
                             error.message ?: "Không gửi được câu trả lời, hãy thử lại.",
                         )
@@ -4686,13 +4690,29 @@ class ChatScreen(
 
     private fun dismissForm(request: FormRequest) {
         val active = client ?: return
+        if (!respondingForms.add(request.id)) return
         val directory = session?.directory ?: OpenCodeSettings.workspaceDir(activity)
+        pendingForms = pendingForms.filterNot { it.id == request.id }
+        render()
         background {
-            active.cancelForm(request.sessionID, request.id, directory = directory)
-            post {
-                pendingForms = pendingForms.filterNot { it.id == request.id }
-                render()
-                scheduleRefresh(250)
+            try {
+                active.cancelForm(request.sessionID, request.id, directory = directory)
+                post {
+                    respondingForms.remove(request.id)
+                    scheduleRefresh(250)
+                }
+            } catch (error: Exception) {
+                post {
+                    respondingForms.remove(request.id)
+                    if (pendingForms.none { it.id == request.id }) {
+                        pendingForms = pendingForms + request
+                    }
+                    render()
+                    listener.onShowSnack(
+                        error.message ?: "Không bỏ qua được câu hỏi, hãy thử lại.",
+                    )
+                    scheduleRefresh(250)
+                }
             }
         }
     }
