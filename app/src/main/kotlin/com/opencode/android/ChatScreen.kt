@@ -4676,8 +4676,9 @@ class ChatScreen(
                     } else if (pendingForms.none { it.id == request.id }) {
                         pendingForms = pendingForms + request
                     }
-                    render()
-                    if (forms == null || forms.any { it.id == request.id }) {
+                    val stillWaiting = forms == null || forms.any { it.id == request.id }
+                    render(scroll = stillWaiting)
+                    if (stillWaiting) {
                         listener.onShowSnack(
                             error.message ?: "Không gửi được câu trả lời, hãy thử lại.",
                         )
@@ -4707,7 +4708,7 @@ class ChatScreen(
                     if (pendingForms.none { it.id == request.id }) {
                         pendingForms = pendingForms + request
                     }
-                    render()
+                    render(scroll = true)
                     listener.onShowSnack(
                         error.message ?: "Không bỏ qua được câu hỏi, hãy thử lại.",
                     )
