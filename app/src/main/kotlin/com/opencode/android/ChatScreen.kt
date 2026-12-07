@@ -282,6 +282,7 @@ class ChatScreen(
     private var sentAt = 0L
     private var requestToken = 0
     private var stickToBottom = true
+    private var programmaticScroll = false
     private var headerRendered = false
     private var renderedSessionId: String? = null
     private var sendReady = true
@@ -600,7 +601,15 @@ class ChatScreen(
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 val manager = recyclerView.layoutManager as? LinearLayoutManager ?: return
                 if (adapter.itemCount == 0) return
-                stickToBottom = manager.findLastVisibleItemPosition() >= adapter.itemCount - 2
+                val last = manager.findLastCompletelyVisibleItemPosition()
+                val nearBottom = last >= adapter.itemCount - 2 ||
+                    !recyclerView.canScrollVertically(1)
+                if (!programmaticScroll) {
+                    stickToBottom = nearBottom
+                } else if (nearBottom) {
+                    stickToBottom = true
+                    programmaticScroll = false
+                }
                 updateJumpButton()
                 // Endless history: while the finger moves up, fetch the next page before the top
                 // row is reached. The transcript fills itself in instead of showing a load button.
@@ -608,6 +617,22 @@ class ChatScreen(
                     manager.findFirstVisibleItemPosition() <= EARLIER_PREFETCH_ROWS
                 ) {
                     loadEarlier()
+                }
+            }
+
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                when (newState) {
+                    RecyclerView.SCROLL_STATE_DRAGGING -> {
+                        programmaticScroll = false
+                        updateJumpButton()
+                    }
+                    RecyclerView.SCROLL_STATE_IDLE -> {
+                        programmaticScroll = false
+                        if (!recyclerView.canScrollVertically(1)) {
+                            stickToBottom = true
+                        }
+                        updateJumpButton()
+                    }
                 }
             }
         })
@@ -628,27 +653,32 @@ class ChatScreen(
             ),
         )
         jumpButton.apply {
-            text = "↓"
+            icon = ContextCompat.getDrawable(activity, R.drawable.ic_arrow_down)
+            iconTint = ColorStateList.valueOf(ChatUi.onSecondaryContainer(activity))
+            backgroundTintList = ColorStateList.valueOf(ChatUi.secondaryContainer(activity))
+            text = ""
             isAllCaps = false
             minWidth = 0
             minimumWidth = 0
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18f)
-            setInsetTop(0)
-            setInsetBottom(0)
-            setPadding(dp(12), dp(4), dp(12), dp(4))
+            minimumHeight = 0
+            minHeight = 0
+            insetTop = 0
+            insetBottom = 0
+            iconPadding = 0
+            iconSize = dp(22)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            cornerRadius = dp(22)
+            elevation = dp(6).toFloat()
+            stateListAnimator = null
             visibility = View.GONE
             contentDescription = "Xuống tin nhắn mới nhất"
             setOnClickListener { scrollToBottom(smooth = true) }
         }
         transcriptFrame.addView(
             jumpButton,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.END,
-            ).apply {
+            FrameLayout.LayoutParams(dp(44), dp(44), Gravity.BOTTOM or Gravity.END).apply {
                 rightMargin = dp(16)
-                bottomMargin = dp(16)
+                bottomMargin = dp(14)
             },
         )
         column.addView(transcriptFrame)
@@ -1146,12 +1176,12 @@ class ChatScreen(
                 R.drawable.ic_note_add,
                 "Cuộc trò chuyện mới",
                 "Bắt đầu trong thư mục đang mở",
-                highlighted = true,
             ) {
                 closeDrawer()
                 createNewSession()
             },
         )
+        drawer.addView(drawerDivider())
 
         val listFrame = FrameLayout(activity).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -1191,16 +1221,7 @@ class ChatScreen(
         )
         drawer.addView(listFrame)
 
-        drawer.addView(
-            View(activity).apply {
-                setBackgroundColor(ChatUi.outline(activity))
-                alpha = 0.4f
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(1),
-                ).apply { topMargin = dp(4) }
-            },
-        )
+        drawer.addView(drawerDivider())
         drawer.addView(
             drawerActionRow(R.drawable.ic_folder_open, "Tệp & dự án", "Duyệt toàn bộ máy") {
                 closeDrawer()
@@ -1338,19 +1359,17 @@ class ChatScreen(
         icon: Int,
         title: String,
         subtitle: String,
-        highlighted: Boolean = false,
         onClick: () -> Unit,
     ): View {
         val row = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(8), dp(14), dp(8))
+            setPadding(dp(18), dp(10), dp(14), dp(10))
             minimumHeight = dp(56)
             isClickable = true
             isFocusable = true
             background = selectableItemBackground()
             setOnClickListener { onClick() }
-            if (highlighted) setBackgroundColor(ChatUi.primaryContainer(activity))
         }
         val badge = FrameLayout(activity).apply {
             background = ContextCompat.getDrawable(activity, R.drawable.bg_file_icon)
@@ -1358,12 +1377,7 @@ class ChatScreen(
         badge.addView(
             android.widget.ImageView(activity).apply {
                 setImageResource(icon)
-                ImageViewCompat.setImageTintList(
-                    this,
-                    ColorStateList.valueOf(
-                        if (highlighted) ChatUi.onPrimaryContainer(activity) else ChatUi.primary(activity),
-                    ),
-                )
+                ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(ChatUi.primary(activity)))
                 setPadding(dp(8), dp(8), dp(8), dp(8))
             },
             FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER),
@@ -1374,24 +1388,28 @@ class ChatScreen(
             setPadding(dp(12), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val titleView = ChatUi.text(
-            activity,
-            title,
-            14f,
-            if (highlighted) ChatUi.onPrimaryContainer(activity) else ChatUi.onSurface(activity),
-        ).apply {
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        }
-        val subtitleView = ChatUi.text(
-            activity,
-            subtitle,
-            11f,
-            if (highlighted) ChatUi.onPrimaryContainer(activity) else ChatUi.onSurfaceVariant(activity),
+        texts.addView(
+            ChatUi.text(activity, title, 14f, ChatUi.onSurface(activity)).apply {
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            },
         )
-        texts.addView(titleView)
-        texts.addView(subtitleView)
+        texts.addView(ChatUi.text(activity, subtitle, 11f, ChatUi.onSurfaceVariant(activity)))
         row.addView(texts)
         return row
+    }
+
+    private fun drawerDivider(): View = View(activity).apply {
+        setBackgroundColor(ChatUi.outline(activity))
+        alpha = 0.35f
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(1),
+        ).apply {
+            leftMargin = dp(18)
+            rightMargin = dp(18)
+            topMargin = dp(8)
+            bottomMargin = dp(8)
+        }
     }
 
     private fun selectableItemBackground(): android.graphics.drawable.Drawable? {
@@ -2061,18 +2079,110 @@ class ChatScreen(
     private fun scrollToBottom(smooth: Boolean = false) {
         if (adapter.itemCount == 0) return
         val target = adapter.itemCount - 1
+        stickToBottom = true
+        programmaticScroll = true
+        fadeView(jumpButton, false, fromScale = 0.85f)
+        transcript.stopScroll()
         transcript.post {
             if (released) return@post
-            if (smooth) transcript.smoothScrollToPosition(target)
-            else transcript.scrollToPosition(target)
+            val manager = transcript.layoutManager as? LinearLayoutManager ?: return@post
+            if (smooth) {
+                // Jump close, then smooth the remaining distance so long transcripts don't animate
+                // for seconds while still landing on the real bottom of the last message.
+                val distance = bottomDistance()
+                if (distance > transcript.height * 2) {
+                    manager.scrollToPositionWithOffset(target, 0)
+                    transcript.post {
+                        if (released) return@post
+                        alignBottom(target, animate = true)
+                    }
+                } else {
+                    alignBottom(target, animate = true)
+                }
+            } else {
+                // Align the last row's bottom with the viewport so the newest message is visible
+                // immediately; plain scrollToPosition() can leave a long bubble off screen.
+                manager.scrollToPositionWithOffset(target, 0)
+                transcript.post {
+                    if (released) return@post
+                    alignBottom(target, animate = false)
+                }
+            }
         }
-        stickToBottom = true
+    }
+
+    /**
+     * Scroll so the bottom edge of [target] row sits at the bottom of the viewport. This handles
+     * the common case where the last row (a long assistant reply) is taller than the screen.
+     */
+    private fun alignBottom(target: Int, animate: Boolean) {
+        if (released) return
+        val manager = transcript.layoutManager as? LinearLayoutManager ?: return
+        val last = manager.findViewByPosition(target)
+        val overshoot = if (last != null) {
+            last.bottom - transcript.height + transcript.paddingBottom
+        } else {
+            // Target not laid out yet; jump there first, then retry once.
+            manager.scrollToPositionWithOffset(target, 0)
+            transcript.post {
+                if (released) return@post
+                val retry = (transcript.layoutManager as? LinearLayoutManager)
+                    ?.findViewByPosition(target)
+                val delta = (retry?.bottom ?: 0) - transcript.height + transcript.paddingBottom
+                finishBottomScroll(delta, animate)
+            }
+            return
+        }
+        finishBottomScroll(overshoot, animate)
+    }
+
+    private fun finishBottomScroll(delta: Int, animate: Boolean) {
+        if (released) return
+        when {
+            delta == 0 -> finalizeBottomScroll()
+            animate -> {
+                transcript.smoothScrollBy(0, delta)
+                transcript.postDelayed({
+                    if (released) return@postDelayed
+                    finalizeBottomScroll()
+                }, 220L)
+            }
+            else -> {
+                transcript.scrollBy(0, delta)
+                finalizeBottomScroll()
+            }
+        }
+    }
+
+    private fun finalizeBottomScroll() {
+        if (released) return
+        programmaticScroll = false
+        stickToBottom = !transcript.canScrollVertically(1)
         updateJumpButton()
     }
 
     private fun updateJumpButton() {
-        val show = adapter.itemCount > 0 && !stickToBottom
-        fadeView(jumpButton, show, fromScale = 0.8f)
+        val distance = bottomDistance()
+        val show = adapter.itemCount > 0 && !stickToBottom &&
+            distance > dp(JUMP_BUTTON_THRESHOLD_DP) &&
+            !programmaticScroll &&
+            transcript.scrollState != RecyclerView.SCROLL_STATE_SETTLING
+        fadeView(jumpButton, show, fromScale = 0.85f)
+    }
+
+    /** Pixels the user can still scroll down; 0 means the newest row is already in view. */
+    private fun bottomDistance(): Int {
+        if (adapter.itemCount == 0) return 0
+        if (!transcript.canScrollVertically(1)) return 0
+        val manager = transcript.layoutManager as? LinearLayoutManager ?: return 0
+        val last = manager.findLastVisibleItemPosition()
+        if (last < 0) return 0
+        val view = manager.findViewByPosition(last) ?: return dp(JUMP_BUTTON_THRESHOLD_DP + 1)
+        val itemBottom = manager.getDecoratedBottom(view)
+        val viewportBottom = transcript.height - transcript.paddingBottom
+        val hiddenRows = (adapter.itemCount - 1 - last).coerceAtLeast(0)
+        // Approximate rows below the viewport so a partially visible last row doesn't hide the button.
+        return (itemBottom - viewportBottom).coerceAtLeast(0) + hiddenRows * view.height.coerceAtLeast(dp(48))
     }
 
     /**
@@ -4449,5 +4559,8 @@ class ChatScreen(
 
         /** Rows from the top that trigger the next page of history while scrolling up. */
         const val EARLIER_PREFETCH_ROWS = 3
+
+        /** Hide the jump button once the user is effectively at the bottom. */
+        const val JUMP_BUTTON_THRESHOLD_DP = 96
     }
 }
