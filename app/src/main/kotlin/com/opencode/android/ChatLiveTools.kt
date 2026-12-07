@@ -257,6 +257,7 @@ internal object ChatLiveTools {
             // A settled call without metadata must stop following its shell; a background shell
             // settles the tool but keeps reporting `running` in metadata and is followed further.
             shellStatus = parsed.shellStatus ?: if (settled) null else base.shellStatus,
+            innerCalls = parsed.innerCalls.ifEmpty { base.innerCalls },
         )
     }
 

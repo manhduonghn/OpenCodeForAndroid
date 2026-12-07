@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.transition.AutoTransition
 import android.transition.TransitionManager
@@ -28,9 +29,10 @@ import java.util.Locale
  * Paints the transcript rows of the native chat.
  *
  * Every row is built from plain Views inside a RecyclerView: user bubbles, assistant Markdown,
- * collapsible reasoning, rich tool cards (shell output, patches and todo lists), a live "assistant
- * is thinking" card, system notices, pending permission requests and server forms. Expansion state
- * stays in the adapter, so a streaming refresh does not close a card the user opened.
+ * collapsible reasoning, compact inline tool rows grouped under a "Đã dùng N công cụ" header (with
+ * the shell output, patch or todo list under the row), a live "assistant is thinking" card, system
+ * notices, pending permission requests and server forms. Expansion state stays in the adapter, so a
+ * streaming refresh does not close a row the user opened.
  */
 class ChatAdapter(
     private val context: Context,
@@ -53,6 +55,24 @@ class ChatAdapter(
 
     private var rows: List<ChatRow> = emptyList()
     private val expanded = HashSet<String>()
+
+    /** A run of consecutive ordinary tools, painted as one compact card. */
+    private data class ToolGroup(
+        val key: String,
+        val start: Int,
+        val size: Int,
+        /** Calls made, counting repeated identical calls in one row. */
+        val calls: Int,
+        val summary: String,
+        val failed: Int,
+        val running: Boolean,
+    )
+
+    /** Every tool row in a group points at the same [ToolGroup], keyed by the row key. */
+    private var toolGroups: Map<String, ToolGroup> = emptyMap()
+
+    /** Groups the reader collapsed, by the first tool's key. Groups start open. */
+    private val collapsedToolGroups = HashSet<String>()
 
     /** True only while a toggled row is being rebound, so streaming refreshes do not re-animate. */
     private var animatingToggle = false
@@ -81,6 +101,7 @@ class ChatAdapter(
                 rows[oldPosition] == newRows[newPosition]
         }, false)
         rows = newRows
+        toolGroups = buildToolGroups(newRows)
         diff.dispatchUpdatesTo(this)
     }
 
@@ -89,6 +110,55 @@ class ChatAdapter(
         if (!expanded.add(key)) expanded.remove(key)
         val index = rows.indexOfFirst { it.key == key }
         if (index >= 0) notifyItemChanged(index, PAYLOAD_TOGGLE) else notifyDataSetChanged()
+    }
+
+    /**
+     * Consecutive ordinary tools share one card with a "Đã dùng N công cụ" header. The header
+     * summarizes what ran before anything is opened, so a read, an edit and a glob are never
+     * mistaken for one shell command.
+     */
+    private fun buildToolGroups(rows: List<ChatRow>): Map<String, ToolGroup> {
+        if (rows.isEmpty()) return emptyMap()
+        val groups = HashMap<String, ToolGroup>()
+        var index = 0
+        while (index < rows.size) {
+            val row = rows[index]
+            if (row !is ChatRow.Tool || !ChatToolRows.groupable(row.call)) {
+                index++
+                continue
+            }
+            var end = index
+            while (end + 1 < rows.size) {
+                val next = rows[end + 1]
+                if (next !is ChatRow.Tool || !ChatToolRows.groupable(next.call)) break
+                end++
+            }
+            val members = rows.subList(index, end + 1).map { it as ChatRow.Tool }
+            val group = ToolGroup(
+                key = members.first().key,
+                start = index,
+                size = members.size,
+                calls = members.sumOf { it.call.repeatCount },
+                summary = ChatToolRows.summary(members),
+                failed = members.count { it.call.failed },
+                running = members.any { it.call.running },
+            )
+            for (member in members) groups[member.key] = group
+            index = end + 1
+        }
+        return groups
+    }
+
+    private fun toggleToolGroup(key: String) {
+        if (!collapsedToolGroups.add(key)) collapsedToolGroups.remove(key)
+        // Look the group up again: a streaming refresh may have moved or resized it since the
+        // header was bound.
+        val group = toolGroups[key]
+        if (group != null) {
+            notifyItemRangeChanged(group.start, group.size, PAYLOAD_TOGGLE)
+        } else {
+            notifyDataSetChanged()
+        }
     }
 
     /** Keys that are already expanded, so a new adapter can keep the state across recreation. */
@@ -129,7 +199,26 @@ class ChatAdapter(
         // A recycled holder may have been a right-aligned user bubble; every other row starts at
         // the leading edge unless it sets its own gravity (the user bubble).
         root.gravity = Gravity.START
-        when (val row = rows[position]) {
+        root.visibility = View.VISIBLE
+        root.background = null
+        (root.layoutParams as? RecyclerView.LayoutParams)?.let { params ->
+            params.topMargin = 0
+            params.bottomMargin = 0
+            params.marginStart = 0
+            params.marginEnd = 0
+        }
+        val row = rows[position]
+        val group = toolGroups[row.key]
+        if (group != null &&
+            row.key != group.key &&
+            group.key in collapsedToolGroups
+        ) {
+            // The group header already told the reader what ran; a collapsed member takes no room.
+            root.setPadding(0, 0, 0, 0)
+            root.visibility = View.GONE
+            return
+        }
+        when (row) {
             is ChatRow.User -> bindUser(root, row)
             is ChatRow.Assistant -> bindAssistant(root, row)
             is ChatRow.Reasoning -> bindReasoning(root, row)
@@ -717,6 +806,392 @@ class ChatAdapter(
     // ------------------------------------------------------------------ tool
 
     private fun bindTool(root: LinearLayout, row: ChatRow.Tool) {
+        // Questions and subagents keep their own rich card: both carry controls a compact row
+        // cannot hold. Every other call is a one-line tool row.
+        if (!ChatToolRows.groupable(row.call)) {
+            bindToolCard(root, row)
+        } else {
+            bindInlineTool(root, row)
+        }
+    }
+
+    /**
+     * One tool in a run of tools: a glyph, the Vietnamese verb, the target (path, pattern or
+     * command) and the call's status. The body opens under it with the diff or output.
+     */
+    private fun bindInlineTool(root: LinearLayout, row: ChatRow.Tool) {
+        val call = row.call
+        val group = toolGroups[row.key]
+        val first = group == null || row.key == group.key
+        val last = group == null || rows[group.start + group.size - 1].key == row.key
+        val collapsed = group != null && group.key in collapsedToolGroups
+
+        root.setPadding(0, 0, 0, 0)
+        root.background = groupBackground(
+            top = first,
+            bottom = last || collapsed,
+            fill = if (call.failed) {
+                ChatUi.withAlpha(ChatUi.error(context), 0x0C)
+            } else {
+                ChatUi.surfaceContainerLow(context)
+            },
+        )
+        (root.layoutParams as? RecyclerView.LayoutParams)?.let { params ->
+            params.topMargin = if (first) dp(context, 5) else 0
+            params.bottomMargin = if (last || collapsed) dp(context, 5) else 0
+            params.marginStart = dp(context, 4)
+            params.marginEnd = dp(context, 4)
+        }
+
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            if (last) setPadding(0, 0, 0, dp(context, 2))
+        }
+        val grouped = group?.takeIf { first && it.size > 1 }
+        if (grouped != null) {
+            content.addView(toolGroupHeader(grouped, collapsed))
+        }
+        // Collapsing the group leaves only its header: every tool row, including this first one,
+        // is told by the group summary rather than repeated underneath it.
+        if (grouped == null || !collapsed) {
+            if (grouped != null) content.addView(rowDivider())
+            content.addView(toolRowHeader(row, call))
+            if (expanded.contains(row.key) || call.running || call.failed) {
+                content.addView(toolRowBody(call))
+            }
+        }
+        root.addView(content)
+    }
+
+    /**
+     * The group's own line: "Đã dùng 5 công cụ" over what they were ("Đọc 3 · Sửa 2"), so the
+     * transcript says which tools ran even when the group is collapsed.
+     */
+    private fun toolGroupHeader(group: ToolGroup, collapsed: Boolean): View {
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(context, 12), dp(context, 10), dp(context, 8), dp(context, 8))
+            isClickable = true
+            isFocusable = true
+            background = borderlessBackground()
+            setOnClickListener { toggleToolGroup(group.key) }
+        }
+        val tint = when {
+            group.failed > 0 -> ChatUi.error(context)
+            group.running -> ChatUi.primary(context)
+            else -> ChatUi.onSurfaceVariant(context)
+        }
+        content.addView(
+            ChatUi.text(
+                context,
+                if (group.running) "Đang dùng ${group.calls} công cụ" else "Đã dùng ${group.calls} công cụ",
+                12.5f,
+                tint,
+            ).apply { setTypeface(typeface, Typeface.BOLD) },
+        )
+        content.addView(
+            ChatUi.text(context, group.summary, 12f, ChatUi.onSurfaceVariant(context)).apply {
+                setPadding(dp(context, 8), 0, 0, 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        if (group.failed > 0) {
+            content.addView(
+                ChatUi.text(context, "· ${group.failed} lỗi", 12f, ChatUi.error(context)).apply {
+                    setPadding(dp(context, 4), 0, 0, 0)
+                },
+            )
+        }
+        content.addView(
+            ChatUi.label(context, if (collapsed) "▸" else "▾", ChatUi.outline(context)).apply {
+                setPadding(dp(context, 8), 0, dp(context, 4), 0)
+            },
+        )
+        return content
+    }
+
+    private fun toolRowHeader(row: ChatRow.Tool, call: ToolCallData): View {
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(context, 12), dp(context, 8), dp(context, 10), dp(context, 8))
+        }
+        val tint = when {
+            call.failed -> ChatUi.error(context)
+            call.running -> ChatUi.primary(context)
+            else -> ChatUi.onSurfaceVariant(context)
+        }
+        header.addView(
+            ImageView(context).apply {
+                setImageResource(toolIcon(call))
+                setColorFilter(tint)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                layoutParams = LinearLayout.LayoutParams(dp(context, 16), dp(context, 16)).apply {
+                    marginEnd = dp(context, 10)
+                }
+            },
+        )
+
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleLine = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleColor = if (call.failed) ChatUi.error(context) else ChatUi.onSurface(context)
+        titleLine.addView(
+            ChatUi.text(context, toolTitle(call), 13.5f, titleColor).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+        )
+        if (call.repeatCount > 1) {
+            titleLine.addView(
+                ChatUi.text(context, "×${call.repeatCount}", 11f, ChatUi.outline(context)).apply {
+                    setPadding(dp(context, 5), 0, 0, 0)
+                },
+            )
+        }
+        when {
+            call.failed -> titleLine.addView(
+                ChatUi.text(context, "· lỗi", 11f, ChatUi.error(context)).apply {
+                    setPadding(dp(context, 5), 0, 0, 0)
+                },
+            )
+            call.running -> titleLine.addView(
+                ChatUi.text(context, "· đang chạy", 11f, ChatUi.primary(context)).apply {
+                    setPadding(dp(context, 5), 0, 0, 0)
+                },
+            )
+        }
+        column.addView(titleLine)
+
+        val detail = toolDetail(call)
+        if (detail.isNotEmpty()) {
+            column.addView(
+                ChatUi.text(
+                    context,
+                    detail,
+                    12f,
+                    if (call.failed) ChatUi.error(context) else ChatUi.onSurfaceVariant(context),
+                    mono = toolKind(call) == ToolKind.SHELL,
+                ).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    setPadding(0, dp(context, 1), 0, 0)
+                },
+            )
+        }
+        header.addView(column)
+
+        val hasBody = toolHasBody(call)
+        if (hasBody) {
+            header.addView(
+                ChatUi.label(
+                    context,
+                    if (expanded.contains(row.key)) "▾" else "▸",
+                    ChatUi.outline(context),
+                ).apply {
+                    setPadding(dp(context, 8), 0, 0, 0)
+                },
+            )
+            header.isClickable = true
+            header.isFocusable = true
+            header.background = borderlessBackground()
+            header.setOnClickListener { toggleExpanded(row.key) }
+        }
+        return header
+    }
+
+    /** A rule between the group header and its first tool, and between stacked tools. */
+    private fun rowDivider(): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(context, 1),
+        ).apply { marginStart = dp(context, 12); marginEnd = dp(context, 12) }
+        setBackgroundColor(ChatUi.withAlpha(ChatUi.outline(context), 0x1A))
+    }
+
+    private fun toolRowBody(call: ToolCallData): View {
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(context, 38), 0, dp(context, 12), dp(context, 10))
+        }
+        val status = toolStatusLine(call)
+        if (status.isNotEmpty()) {
+            body.addView(
+                ChatUi.label(
+                    context,
+                    status,
+                    if (call.failed) ChatUi.error(context) else ChatUi.onSurfaceVariant(context),
+                ).apply { setPadding(0, 0, 0, dp(context, 4)) },
+            )
+        }
+
+        if (call.patches.isNotEmpty()) {
+            call.patches.forEach { patch ->
+                val stats = ChatUi.diffStats(patch.patch)
+                val label = if (stats.isEmpty()) patch.file else "${patch.file}  $stats"
+                if (label.isNotBlank()) {
+                    body.addView(
+                        ChatUi.label(context, label, ChatUi.primary(context)).apply {
+                            setPadding(0, dp(context, 6), 0, dp(context, 2))
+                            setOnClickListener { listener.onOpenPath(patch.file) }
+                        },
+                    )
+                }
+                if (patch.patch.isNotBlank()) {
+                    body.addView(
+                        ChatUi.diff(context, patch.patch).apply {
+                            setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
+                        },
+                    )
+                }
+            }
+        }
+
+        if (call.todos.isNotEmpty()) {
+            call.todos.forEach { todo ->
+                val line = ChatUi.text(
+                    context,
+                    (if (todo.done) "☑ " else if (todo.active) "◐ " else "☐ ") + todo.content,
+                    13f,
+                    when {
+                        todo.done -> ChatUi.outline(context)
+                        todo.active -> ChatUi.primary(context)
+                        else -> ChatUi.onSurface(context)
+                    },
+                )
+                if (todo.done) {
+                    line.paintFlags = line.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+                }
+                line.setPadding(0, dp(context, 3), 0, 0)
+                body.addView(line)
+            }
+        }
+
+        if (call.error != null && call.error.isNotBlank()) {
+            val message = call.errorType?.takeIf { it.isNotBlank() }?.let { "$it: ${call.error}" }
+                ?: call.error
+            body.addView(
+                ChatUi.text(context, message, 13f, ChatUi.error(context)).apply {
+                    setTextIsSelectable(true)
+                    setPadding(0, dp(context, 6), 0, 0)
+                },
+            )
+        }
+
+        val code = ChatTools.codeOf(call)
+        if (code != null) {
+            body.addView(
+                ChatUi.code(context, code).apply {
+                    setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
+                },
+            )
+        }
+
+        val written = writeContent(call)
+        if (written != null) {
+            body.addView(
+                ChatUi.code(context, written).apply {
+                    setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
+                },
+            )
+        }
+
+        if (call.output.isNotBlank()) {
+            body.addView(
+                ChatUi.code(context, call.output).apply {
+                    setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
+                },
+            )
+        }
+
+        // Raw JSON is a last resort. A read's arguments are already the row's detail; painting
+        // them again as `{ "path": … }` is the noise this redesign removes.
+        val kind = toolKind(call)
+        if (call.output.isBlank() && call.patches.isEmpty() && call.todos.isEmpty() &&
+            code == null && written == null && call.inputJson.isNotBlank() &&
+            (kind == ToolKind.OTHER || kind == ToolKind.DIAGNOSTIC)
+        ) {
+            body.addView(
+                ChatUi.code(context, call.inputJson).apply {
+                    setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
+                },
+            )
+        }
+
+        if (call.running && !toolHasBody(call)) {
+            body.addView(typingIndicator(toolRunningLabel(call)).apply {
+                setPadding(0, dp(context, 4), 0, 0)
+            })
+        }
+        return body
+    }
+
+    private fun toolStatusLine(call: ToolCallData): String {
+        val bits = ArrayList<String>()
+        when {
+            call.running -> {
+                bits += toolRunningLabel(call).removeSuffix("…")
+                if (call.startedAt > 0L) {
+                    OpenCodeApi.elapsed(call.startedAt).takeIf { it.isNotEmpty() }?.let(bits::add)
+                }
+            }
+            call.failed -> bits += "Thất bại"
+            else -> {
+                bits += toolDoneLabel(call)
+                val duration = OpenCodeApi.duration(call.startedAt, call.completedAt)
+                if (duration.isNotEmpty()) bits += duration
+                OpenCodeApi.relativeAge(call.startedAt).takeIf { it.isNotEmpty() }?.let(bits::add)
+            }
+        }
+        return bits.joinToString(" · ")
+    }
+
+    private fun toolHasBody(call: ToolCallData): Boolean =
+        call.output.isNotBlank() ||
+            call.error?.isNotBlank() == true ||
+            call.patches.isNotEmpty() ||
+            call.todos.isNotEmpty() ||
+            ChatTools.codeOf(call) != null ||
+            writeContent(call) != null ||
+            (call.inputJson.isNotBlank() &&
+                (toolKind(call) == ToolKind.OTHER || toolKind(call) == ToolKind.DIAGNOSTIC))
+
+    private fun writeContent(call: ToolCallData): String? {
+        if (toolKind(call) != ToolKind.WRITE) return null
+        val text = call.inputJson.trim()
+        if (text.isEmpty()) return null
+        return runCatching { JSONObject(text).optString("content", "") }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun groupBackground(top: Boolean, bottom: Boolean, fill: Int): GradientDrawable {
+        val radius = dp(context, 16).toFloat()
+        val topRadius = if (top) radius else 0f
+        val bottomRadius = if (bottom) radius else 0f
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadii = floatArrayOf(
+                topRadius, topRadius,
+                topRadius, topRadius,
+                bottomRadius, bottomRadius,
+                bottomRadius, bottomRadius,
+            )
+            setColor(fill)
+            setStroke(dp(context, 1), ChatUi.withAlpha(ChatUi.outline(context), 0x1E))
+        }
+    }
+
+    private fun bindToolCard(root: LinearLayout, row: ChatRow.Tool) {
         root.setPadding(dp(context, 4), dp(context, 4), dp(context, 4), dp(context, 4))
         val call = row.call
         val open = expanded.contains(row.key) || call.running || call.failed
@@ -811,7 +1286,7 @@ class ChatAdapter(
         // A task/subagent call names the child session it spawned. The child transcript opens
         // in place, and the header back button returns to this parent.
         val childSession = call.sessionID?.takeIf {
-            call.name == "task" || call.name == "subagent"
+            ChatTools.kindOf(call.name) == ToolKind.TASK
         }
         if (childSession != null) {
             content.addView(
@@ -942,24 +1417,24 @@ class ChatAdapter(
     }
 
     private fun toolIcon(call: ToolCallData): Int {
-        val name = toolName(call)
-        val cmd = commandText(call)
-        return when {
-            call.isQuestion -> R.drawable.ic_chat_question
-            isPackageInstall(call, cmd) -> R.drawable.ic_download
-            isShellLike(name) -> R.drawable.ic_terminal
-            isReadTool(name) -> R.drawable.ic_file
-            isGlobTool(name) -> R.drawable.ic_folder_open
-            isSearchTool(name) -> R.drawable.ic_search
-            isEditTool(name) -> R.drawable.ic_edit
-            isWriteTool(name) -> R.drawable.ic_save
-            isWebSearchTool(name) -> R.drawable.ic_public
-            isWebTool(name) -> R.drawable.ic_chat_link
-            name.contains("todo") -> R.drawable.ic_check_circle
-            name.contains("task") || name.contains("subagent") || name.contains("agent") -> R.drawable.ic_chat_bolt
-            name.contains("skill") -> R.drawable.ic_person
-            name.contains("diagnostic") || name.contains("lsp") -> R.drawable.ic_info
-            else -> R.drawable.ic_chat_bolt
+        if (call.isQuestion) return R.drawable.ic_chat_question
+        if (isPackageInstall(call)) return R.drawable.ic_download
+        return when (toolKind(call)) {
+            ToolKind.SHELL -> R.drawable.ic_terminal
+            ToolKind.CODE -> R.drawable.ic_code
+            ToolKind.READ -> R.drawable.ic_file
+            ToolKind.GLOB -> R.drawable.ic_folder_open
+            ToolKind.SEARCH -> R.drawable.ic_search
+            ToolKind.EDIT -> R.drawable.ic_edit
+            ToolKind.WRITE -> R.drawable.ic_save
+            ToolKind.WEB_SEARCH -> R.drawable.ic_public
+            ToolKind.WEB -> R.drawable.ic_chat_link
+            ToolKind.TODO -> R.drawable.ic_check_circle
+            ToolKind.TASK -> R.drawable.ic_chat_bolt
+            ToolKind.QUESTION -> R.drawable.ic_chat_question
+            ToolKind.SKILL -> R.drawable.ic_person
+            ToolKind.DIAGNOSTIC -> R.drawable.ic_info
+            ToolKind.OTHER -> R.drawable.ic_chat_bolt
         }
     }
 
@@ -980,80 +1455,60 @@ class ChatAdapter(
     }
 
     private fun toolTitle(call: ToolCallData): String {
-        val name = toolName(call)
-        val cmd = commandText(call)
-        return when {
-            isPackageInstall(call, cmd) -> "Cài đặt package"
-            isReadTool(name) -> "Đọc file"
-            isSearchTool(name) -> "Tìm trong mã"
-            isGlobTool(name) -> "Tìm file / thư mục"
-            isEditTool(name) -> "Sửa file"
-            isWriteTool(name) -> "Ghi file"
-            isWebSearchTool(name) -> "Tìm kiếm web"
-            isWebTool(name) -> "Lấy dữ liệu web"
-            isShellLike(name) -> "Chạy lệnh"
-            name.contains("todo") -> "Việc cần làm"
-            name.contains("task") || name.contains("subagent") || name.contains("agent") -> "Tác vụ con"
-            name.contains("skill") -> "Kỹ năng"
-            call.isQuestion -> "Câu hỏi"
-            else -> call.displayName
-        }
+        if (isPackageInstall(call)) return "Cài đặt package"
+        return ChatTools.title(toolKind(call), call.displayName)
     }
 
     private fun toolRunningLabel(call: ToolCallData): String {
-        val name = toolName(call)
-        val cmd = commandText(call)
-        return when {
-            isPackageInstall(call, cmd) -> "Đang cài đặt package…"
-            isShellLike(name) -> "Đang chạy lệnh…"
-            isReadTool(name) -> "Đang đọc file…"
-            isSearchTool(name) -> "Đang tìm kiếm trong mã…"
-            isGlobTool(name) -> "Đang tìm file…"
-            isEditTool(name) -> "Đang sửa file…"
-            isWriteTool(name) -> "Đang ghi file…"
-            isWebSearchTool(name) -> "Đang tìm kiếm web…"
-            isWebTool(name) -> "Đang lấy dữ liệu web…"
-            name.contains("todo") -> "Đang cập nhật việc cần làm…"
-            name.contains("task") || name.contains("subagent") || name.contains("agent") -> "Đang chạy tác vụ con…"
-            call.isQuestion -> "Đang chờ câu trả lời…"
-            else -> "Đang xử lý…"
+        if (isPackageInstall(call)) return "Đang cài đặt package…"
+        return when (toolKind(call)) {
+            ToolKind.SHELL -> "Đang chạy lệnh…"
+            ToolKind.CODE -> "Đang chạy mã…"
+            ToolKind.READ -> "Đang đọc tệp…"
+            ToolKind.SEARCH -> "Đang tìm trong mã…"
+            ToolKind.GLOB -> "Đang tìm tệp…"
+            ToolKind.EDIT -> "Đang sửa tệp…"
+            ToolKind.WRITE -> "Đang ghi tệp…"
+            ToolKind.WEB_SEARCH -> "Đang tìm kiếm web…"
+            ToolKind.WEB -> "Đang lấy dữ liệu web…"
+            ToolKind.TODO -> "Đang cập nhật việc cần làm…"
+            ToolKind.TASK -> "Đang chạy tác vụ con…"
+            ToolKind.QUESTION -> "Đang chờ câu trả lời…"
+            ToolKind.SKILL -> "Đang dùng kỹ năng…"
+            ToolKind.DIAGNOSTIC -> "Đang chẩn đoán…"
+            ToolKind.OTHER -> "Đang xử lý…"
         }
     }
 
     private fun toolDoneLabel(call: ToolCallData): String {
-        val name = toolName(call)
-        val cmd = commandText(call)
-        return when {
-            isPackageInstall(call, cmd) -> "Đã cài đặt xong"
-            isShellLike(name) -> "Đã chạy xong"
-            isReadTool(name) -> "Đã đọc xong"
-            isSearchTool(name) -> "Đã tìm xong"
-            isGlobTool(name) -> "Đã tìm file xong"
-            isEditTool(name) -> "Đã sửa xong"
-            isWriteTool(name) -> "Đã ghi xong"
-            isWebSearchTool(name) -> "Đã tìm kiếm web xong"
-            isWebTool(name) -> "Đã lấy dữ liệu xong"
-            name.contains("todo") -> "Đã cập nhật"
-            name.contains("task") || name.contains("subagent") || name.contains("agent") -> "Tác vụ con hoàn tất"
-            else -> "Hoàn tất"
+        if (isPackageInstall(call)) return "Đã cài đặt xong"
+        return when (toolKind(call)) {
+            ToolKind.SHELL -> "Đã chạy xong"
+            ToolKind.CODE -> "Đã chạy mã xong"
+            ToolKind.READ -> "Đã đọc xong"
+            ToolKind.SEARCH -> "Đã tìm xong"
+            ToolKind.GLOB -> "Đã tìm tệp xong"
+            ToolKind.EDIT -> "Đã sửa xong"
+            ToolKind.WRITE -> "Đã ghi xong"
+            ToolKind.WEB_SEARCH -> "Đã tìm kiếm web xong"
+            ToolKind.WEB -> "Đã lấy dữ liệu xong"
+            ToolKind.TODO -> "Đã cập nhật"
+            ToolKind.TASK -> "Tác vụ con hoàn tất"
+            ToolKind.QUESTION -> "Đã trả lời"
+            ToolKind.SKILL -> "Đã dùng kỹ năng"
+            ToolKind.DIAGNOSTIC -> "Đã chẩn đoán"
+            ToolKind.OTHER -> "Hoàn tất"
         }
     }
 
-    private fun toolName(call: ToolCallData): String = call.name.lowercase(Locale.ROOT)
-    private fun isShellLike(name: String): Boolean = name.contains("bash") || name.contains("shell") || name.contains("terminal") || name == "exec" || name == "execute" || name == "run"
-    private fun isReadTool(name: String): Boolean = name == "read" || name.contains("read_file") || name == "view" || name == "cat"
-    private fun isSearchTool(name: String): Boolean =
-        (name.contains("grep") || name.contains("ripgrep") || name.contains("codesearch") || name == "search" || name.contains("search_code")) &&
-            !isWebSearchTool(name)
-    private fun isGlobTool(name: String): Boolean = name.contains("glob") || name == "find" || name == "ls" || name == "dir" || name == "list" || name.contains("list_files")
-    private fun isEditTool(name: String): Boolean = name.contains("edit") || name.contains("patch") || name == "replace" || name.contains("multiedit")
-    private fun isWriteTool(name: String): Boolean = name == "write" || name.contains("write_file") || name == "create" || name.contains("create_file")
-    private fun isWebSearchTool(name: String): Boolean = name.contains("websearch") || name.contains("web_search") || name.contains("google_search") || name.contains("search_web")
-    private fun isWebTool(name: String): Boolean = name.contains("webfetch") || name.contains("web_fetch") || name == "fetch" || name.contains("http") || name.contains("curl") || name.contains("url") || name.contains("link")
+    private fun toolName(call: ToolCallData): String =
+        ChatTools.bareName(call.name).lowercase(Locale.ROOT)
+
+    private fun toolKind(call: ToolCallData): ToolKind = ChatTools.kindOf(call.name)
 
     private fun commandText(call: ToolCallData): String {
         val fromSubtitle = call.subtitle.trim()
-        if (isShellLike(toolName(call)) && fromSubtitle.isNotEmpty()) return fromSubtitle
+        if (toolKind(call) == ToolKind.SHELL && fromSubtitle.isNotEmpty()) return fromSubtitle
         // try to extract command from input json quickly
         val m = Regex("\"command\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"").find(call.inputJson)
         return m?.groupValues?.getOrNull(1)?.replace("\\n", " ")?.replace("\\\"", "\"")?.trim().orEmpty()
@@ -1088,45 +1543,63 @@ class ChatAdapter(
     }
 
     private fun toolDetail(call: ToolCallData): String {
-        val name = toolName(call)
         val cmd = commandText(call)
         val subject = call.subject?.trim().orEmpty()
         val path = firstJsonString(call.inputJson, "path", "filePath", "file_path", "file")
         val url = firstJsonString(call.inputJson, "url", "link")
-        return when {
-            isPackageInstall(call, cmd) -> {
-                val pkg = extractPackageName(cmd)
-                val manager = detectPackageManager(cmd)
-                val target = when {
-                    pkg.isNotEmpty() && manager.isNotEmpty() -> "$manager · $pkg"
-                    pkg.isNotEmpty() -> pkg
-                    else -> ""
+        if (isPackageInstall(call)) {
+            val pkg = extractPackageName(cmd)
+            val manager = detectPackageManager(cmd)
+            val target = when {
+                pkg.isNotEmpty() && manager.isNotEmpty() -> "$manager · $pkg"
+                pkg.isNotEmpty() -> pkg
+                else -> ""
+            }
+            return listOf(target, cmd.takeIf { it.isNotBlank() && it != target })
+                .filterNotNull()
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+        }
+        return when (toolKind(call)) {
+            ToolKind.SHELL -> cmd.ifEmpty { subject }
+            ToolKind.CODE -> {
+                val code = ChatTools.codeOf(call).orEmpty()
+                val tools = ChatTools.calledTools(code)
+                val lookup = ChatTools.catalogSearch(code)
+                when {
+                    tools.isNotEmpty() -> "Gọi: " + tools.joinToString(", ")
+                    lookup != null -> "Tìm: $lookup"
+                    call.innerCalls.isNotEmpty() ->
+                        call.innerCalls.map { ChatTools.title(ChatTools.kindOf(it.name), it.displayName) }
+                            .distinct()
+                            .joinToString(", ")
+                    else -> "Script Code Mode"
                 }
-                listOf(target, cmd.takeIf { it.isNotBlank() && it != target }).filterNotNull().filter { it.isNotBlank() }.joinToString("\n")
             }
-            isShellLike(name) -> cmd.ifEmpty { subject }
-            isReadTool(name) -> path ?: subject
-            isSearchTool(name) -> {
-                val pattern = firstJsonString(call.inputJson, "pattern", "query", "q")
+            ToolKind.READ -> path ?: subject
+            ToolKind.SEARCH, ToolKind.GLOB -> {
+                val pattern = firstJsonString(call.inputJson, "pattern", "query", "q", "glob")
                 val where = firstJsonString(call.inputJson, "path", "directory", "file")
-                listOfNotNull(
-                    pattern?.let { "Mẫu: $it" },
-                    where?.let { "Trong: $it" },
-                ).joinToString(" · ").ifEmpty { path ?: subject }
+                listOfNotNull(pattern, where).joinToString(" · ").ifEmpty { path ?: subject }
             }
-            isGlobTool(name) -> {
-                val pattern = firstJsonString(call.inputJson, "pattern", "glob")
-                val where = firstJsonString(call.inputJson, "path", "directory")
-                listOfNotNull(
-                    pattern?.let { "Mẫu: $it" },
-                    where?.let { "Trong: $it" },
-                ).joinToString(" · ").ifEmpty { path ?: subject }
+            ToolKind.EDIT, ToolKind.WRITE -> {
+                val stats = call.patches
+                    .map { ChatUi.diffStats(it.patch) }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .joinToString(" ")
+                val file = path ?: call.patches.firstOrNull()?.file ?: subject
+                listOf(file, stats).filter { it.isNotBlank() }.joinToString("  ")
             }
-            isEditTool(name) || isWriteTool(name) -> path ?: subject
-            isWebSearchTool(name) -> firstJsonString(call.inputJson, "query", "q", "pattern")?.let { "Truy vấn: $it" } ?: subject
-            isWebTool(name) -> url ?: subject
-            name.contains("task") || name.contains("subagent") || name.contains("agent") -> subject
-            name.contains("skill") -> subject
+            ToolKind.WEB_SEARCH ->
+                firstJsonString(call.inputJson, "query", "q", "pattern")?.let { "Truy vấn: $it" } ?: subject
+            ToolKind.WEB -> url ?: subject
+            ToolKind.TODO -> if (call.todos.isNotEmpty()) {
+                "${call.todos.count { it.done }}/${call.todos.size} mục"
+            } else {
+                subject
+            }
+            ToolKind.QUESTION -> subject
             else -> subject
         }.trim()
     }

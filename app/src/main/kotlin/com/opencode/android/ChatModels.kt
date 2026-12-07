@@ -88,6 +88,10 @@ data class ToolCallData(
     val shellID: String? = null,
     /** The shell's own status (`running`, `completed`, `killed`, …), separate from the tool status. */
     val shellStatus: String? = null,
+    /** The calls a Code Mode `execute` script made, from `metadata.toolCalls`. */
+    val innerCalls: List<ToolCallData> = emptyList(),
+    /** How many times in a row a Code Mode script made this same call. */
+    val repeatCount: Int = 1,
 ) {
     val running: Boolean get() = status == "running" || status == "streaming"
     val failed: Boolean get() = status == "error"
@@ -99,7 +103,8 @@ data class ToolCallData(
         get() {
             val bare = if (name.startsWith("opencode_") && name.length > 9) name.drop(9) else name
             return when (bare.lowercase()) {
-                "shell", "bash", "terminal", "exec", "execute", "run" -> "Chạy lệnh"
+                "shell", "bash", "terminal", "exec", "run" -> "Chạy lệnh"
+                "execute", "code", "code_mode", "run_code" -> "Chạy mã"
                 "webfetch", "web_fetch", "fetch", "http", "curl" -> "Lấy dữ liệu web"
                 "websearch", "web_search", "google_search", "search_web" -> "Tìm kiếm web"
                 "todowrite", "todo", "todoread" -> "Việc cần làm"
@@ -675,11 +680,12 @@ object ChatParser {
         }
         val metadata = state?.optJSONObject("metadata")
         val name = part.optString("name", "tool").ifEmpty { "tool" }
+        val bareName = ChatTools.bareName(name).lowercase()
 
         // The `question` tool keeps its prompts and answers in the transcript after the run
         // settles. Parsing them here lets the adapter paint a Q&A card instead of raw JSON.
         val questions = ArrayList<ToolQuestion>()
-        if (name == "question") {
+        if (bareName == "question") {
             inputObject?.optJSONArray("questions")?.let { array ->
                 for (index in 0 until array.length()) {
                     val item = array.optJSONObject(index) ?: continue
@@ -749,8 +755,9 @@ object ChatParser {
             ?: command?.lineSequence()?.firstOrNull()?.take(120)
             ?: url
             ?: pattern
+        val kind = ChatTools.kindOf(name)
         val subtitle = when {
-            name == "shell" || name == "bash" -> command?.lineSequence()?.firstOrNull()?.take(160).orEmpty()
+            kind == ToolKind.SHELL -> command?.lineSequence()?.firstOrNull()?.take(160).orEmpty()
             !path.isNullOrBlank() -> path
             !url.isNullOrBlank() -> url
             !pattern.isNullOrBlank() -> pattern
@@ -758,6 +765,9 @@ object ChatParser {
             else -> ""
         }
         val time = part.optJSONObject("time")
+        val startedAt = (time?.optLong("ran", 0L) ?: 0L).takeIf { it > 0L }
+            ?: (time?.optLong("created", 0L) ?: 0L)
+        val completedAt = time?.optLong("completed", 0L) ?: 0L
         return ToolCallData(
             id = part.optString("id", ""),
             name = name,
@@ -770,16 +780,61 @@ object ChatParser {
             subject = subject,
             patches = patches,
             todos = todos,
-            startedAt = (time?.optLong("ran", 0L) ?: 0L).takeIf { it > 0L }
-                ?: (time?.optLong("created", 0L) ?: 0L),
-            completedAt = time?.optLong("completed", 0L) ?: 0L,
+            startedAt = startedAt,
+            completedAt = completedAt,
             metadataJson = metadata?.takeIf { it.length() > 0 }?.toString(2),
             questions = questions,
             questionAnswers = questionAnswers,
             sessionID = metadata?.optString("sessionID", "")?.takeIf { it.isNotBlank() },
             shellID = metadata?.optString("shellID", "")?.takeIf { it.isNotBlank() },
             shellStatus = metadata?.optString("status", "")?.takeIf { it.isNotBlank() },
+            innerCalls = parseInnerCalls(
+                metadata = metadata,
+                outerID = part.optString("id", ""),
+                startedAt = startedAt,
+                completedAt = completedAt,
+            ),
         )
+    }
+
+    /**
+     * A Code Mode `execute` script records the tools it called in `metadata.toolCalls`. Each entry
+     * is parsed with the same rules as a transcript tool, so a flattened row keeps its subtitle,
+     * path and arguments; repeats in a row are counted instead of painted twice.
+     */
+    private fun parseInnerCalls(
+        metadata: JSONObject?,
+        outerID: String,
+        startedAt: Long,
+        completedAt: Long,
+    ): List<ToolCallData> {
+        val array = metadata?.optJSONArray("toolCalls") ?: return emptyList()
+        val calls = ArrayList<ToolCallData>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val name = item.optString("tool", "").ifBlank { item.optString("name", "") }
+            if (name.isBlank()) continue
+            val status = item.optString("status", "completed").ifBlank { "completed" }
+            val part = JSONObject()
+                .put("id", "$outerID:call:$index")
+                .put("name", name)
+            val state = JSONObject().put("status", status)
+            val input = item.opt("input")
+            if (input != null && input != JSONObject.NULL) state.put("input", input)
+            part.put("state", state)
+            val call = parseTool(part).copy(startedAt = startedAt, completedAt = completedAt)
+            val last = calls.lastOrNull()
+            if (last != null && last.name == call.name && last.inputJson == call.inputJson) {
+                calls[calls.lastIndex] = last.copy(
+                    repeatCount = last.repeatCount + 1,
+                    status = if (last.running) last.status else call.status,
+                    completedAt = call.completedAt,
+                )
+            } else {
+                calls += call
+            }
+        }
+        return calls
     }
 
     /**

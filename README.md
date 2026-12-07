@@ -316,13 +316,22 @@ authenticated `/api/info` probe succeeds, so a server that is still starting
 never leaves a dead screen.
 
 The activity is an `AppCompatActivity` themed with Material 3. The chat itself is
-native (`ChatScreen`): a session header, a live transcript, tool cards, pending
+native (`ChatScreen`): a session header, a live transcript, inline tool rows, pending
 permission/form prompts and a composer, all built from ordinary Views.
 `ChatAdapter` reconciles the transcript with `DiffUtil`, so streaming deltas
 update only the row that changed and expanded tool output keeps its scroll
 position. Assistant replies show model, agent, token usage, cost and duration on
 the final text row; tool rows show status, duration and a coloured unified diff
 with `+N −M` stats; long transcripts load earlier pages on demand.
+
+A Code Mode turn records one `execute` call whose `metadata.toolCalls` name the
+`read`, `edit`, `glob` or `shell` calls the script actually made. Before the
+transcript is painted, `ChatToolRows.flatten` rewrites that script as those
+calls (and turns `metadata.files` into Edit rows), then the adapter groups
+consecutive tools under a “Đã dùng N công cụ” header with a breakdown such as
+“Đọc 2 · Sửa 1”. Every row carries its own glyph and target, so a read and a
+shell command are never mistaken for one another; `docs/FEATURE_PARITY.md`
+tracks the remaining differences from the reference client.
 
 When the model asks the user to choose (the `question` tool), the server exposes the
 request as a form. A one-field question is answered inline: its options are painted

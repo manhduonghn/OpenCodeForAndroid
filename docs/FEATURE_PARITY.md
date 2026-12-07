@@ -59,7 +59,7 @@ marked `n/a` rather than "missing".
 |---|---|---|
 | User/assistant text, Markdown, code | Done | Native `MarkdownRenderer` |
 | Reasoning / thinking blocks | Done | Collapsible |
-| Tool cards (shell, patches, todos) | Done | Collapsible, syntax-highlighted paths |
+| Tool rows (shell, patches, todos) | Done | Compact inline rows grouped under “Đã dùng N công cụ”, with a per-kind glyph and one-line target; the body opens the shell output, unified diff or todo list. Code Mode `execute` calls are flattened into the `metadata.toolCalls` they ran, and `metadata.files` changes keep an Edit row. |
 | File/image attachments in prompts | Done | `data:` URIs + `displayText` |
 | Live streaming refresh | Done | SSE + debounced transcript read |
 | Token/cost/duration footer | Done | On the final assistant text part |

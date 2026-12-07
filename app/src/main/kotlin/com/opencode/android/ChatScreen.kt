@@ -1635,7 +1635,10 @@ class ChatScreen(
         base += olderRows
         base += latestRows
         val rows = ArrayList<ChatRow>(base.size + pendingForms.size + pendingPermissions.size + 1)
-        rows += ChatLiveTools.merge(base, liveTools)
+        // Code Mode records one `execute` call and lists the tools it ran in metadata. Flatten it
+        // here, after live overlays are merged, so the transcript shows the read/edit/glob calls
+        // themselves instead of a single opaque script row.
+        rows += ChatToolRows.flatten(ChatLiveTools.merge(base, liveTools))
         val id = session?.id
         if (id != null) {
             pendingForms
