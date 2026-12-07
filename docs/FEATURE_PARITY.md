@@ -61,7 +61,7 @@ marked `n/a` rather than "missing".
 | Reasoning / thinking blocks | Done | Collapsible |
 | Tool rows (shell, patches, todos) | Done | Compact inline rows grouped under “Đã dùng N công cụ”, with a per-kind glyph and one-line target; the body opens the shell output, unified diff or todo list. Code Mode `execute` calls are flattened into the `metadata.toolCalls` they ran, and `metadata.files` changes keep an Edit row. A running shell also gets a floating capsule that opens its live output sheet with a stop button (`DELETE /api/shell/{id}`); several shells open as a list. |
 | File/image attachments in prompts | Done | `data:` URIs + `displayText` |
-| Live streaming refresh | Done | SSE + debounced transcript read |
+| Live streaming refresh | Done | SSE + debounced transcript read; while the reader is at the bottom the transcript follows each new line, and only an actual drag/fling away from the bottom stops it (the jump button returns) |
 | Token/cost/duration footer | Done | On the final assistant text part |
 | Compaction and error notices | Done | `ChatRow.Note` |
 | Historical `question` tool result | Done | Rendered as a card with the prompts and the recorded answers (`ToolCallData.questions`/`questionAnswers`) |

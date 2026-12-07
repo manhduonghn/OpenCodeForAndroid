@@ -305,6 +305,8 @@ class ChatScreen(
     private var requestToken = 0
     private var stickToBottom = true
     private var programmaticScroll = false
+    /** Token so a scroll queued for an older transcript row cannot win over a newer one. */
+    private var bottomScrollToken = 0
     private var headerRendered = false
     private var renderedSessionId: String? = null
     private var sendReady = true
@@ -456,6 +458,8 @@ class ChatScreen(
         requestToken++
         val token = requestToken
         clearLiveTools()
+        // Any scroll queued for the previous transcript must not land on this one.
+        bottomScrollToken++
         familyIds = setOf(clean)
         loading = true
         render()
@@ -628,9 +632,18 @@ class ChatScreen(
                 val last = manager.findLastCompletelyVisibleItemPosition()
                 val nearBottom = last >= adapter.itemCount - 2 ||
                     !recyclerView.canScrollVertically(1)
-                if (!programmaticScroll) {
+                // A streaming reply grows while it is being laid out. That layout also dispatches
+                // onScrolled even though the reader never moved, so only a real gesture (drag or
+                // fling) may turn following off: otherwise a long answer would stop at the first
+                // line and leave every later update below the fold.
+                val gesture = !programmaticScroll &&
+                    (recyclerView.scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        recyclerView.scrollState == RecyclerView.SCROLL_STATE_SETTLING)
+                if (gesture) {
                     stickToBottom = nearBottom
-                } else if (nearBottom) {
+                } else if (programmaticScroll && nearBottom &&
+                    recyclerView.scrollState != RecyclerView.SCROLL_STATE_SETTLING
+                ) {
                     stickToBottom = true
                     programmaticScroll = false
                 }
@@ -2194,17 +2207,21 @@ class ChatScreen(
         programmaticScroll = true
         fadeView(jumpButton, false, fromScale = 0.85f)
         transcript.stopScroll()
-        transcript.post {
-            if (released) return@post
-            val manager = transcript.layoutManager as? LinearLayoutManager ?: return@post
+        val token = ++bottomScrollToken
+        // The adapter diff was just dispatched; the rows have not been re-measured yet. Measure
+        // after that layout pass, otherwise the scroll sees the previous (shorter) reply and a
+        // growing answer keeps sliding below the fold with every delta.
+        runAfterLayout(transcript) {
+            if (released || token != bottomScrollToken) return@runAfterLayout
+            val manager = transcript.layoutManager as? LinearLayoutManager ?: return@runAfterLayout
             if (smooth) {
                 // Jump close, then smooth the remaining distance so long transcripts don't animate
                 // for seconds while still landing on the real bottom of the last message.
                 val distance = bottomDistance()
                 if (distance > transcript.height * 2) {
                     manager.scrollToPositionWithOffset(target, 0)
-                    transcript.post {
-                        if (released) return@post
+                    runAfterLayout(transcript) {
+                        if (released || token != bottomScrollToken) return@runAfterLayout
                         alignBottom(target, animate = true)
                     }
                 } else {
@@ -2214,12 +2231,40 @@ class ChatScreen(
                 // Align the last row's bottom with the viewport so the newest message is visible
                 // immediately; plain scrollToPosition() can leave a long bubble off screen.
                 manager.scrollToPositionWithOffset(target, 0)
-                transcript.post {
-                    if (released) return@post
+                runAfterLayout(transcript) {
+                    if (released || token != bottomScrollToken) return@runAfterLayout
                     alignBottom(target, animate = false)
                 }
             }
         }
+    }
+
+    /**
+     * Runs [action] once, after the next layout pass of [view]. A diff dispatch only schedules
+     * layout; measuring a row before that pass reads its old height, so the action is posted after
+     * the traversal completes.
+     */
+    private fun runAfterLayout(view: View, action: () -> Unit) {
+        if (view.isLaidOut && !view.isLayoutRequested) {
+            view.post(action)
+            return
+        }
+        view.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                v: View,
+                left: Int,
+                top: Int,
+                right: Int,
+                bottom: Int,
+                oldLeft: Int,
+                oldTop: Int,
+                oldRight: Int,
+                oldBottom: Int,
+            ) {
+                v.removeOnLayoutChangeListener(this)
+                v.post(action)
+            }
+        })
     }
 
     /**
@@ -2230,21 +2275,25 @@ class ChatScreen(
         if (released) return
         val manager = transcript.layoutManager as? LinearLayoutManager ?: return
         val last = manager.findViewByPosition(target)
-        val overshoot = if (last != null) {
-            last.bottom - transcript.height + transcript.paddingBottom
-        } else {
-            // Target not laid out yet; jump there first, then retry once.
-            manager.scrollToPositionWithOffset(target, 0)
-            transcript.post {
-                if (released) return@post
-                val retry = (transcript.layoutManager as? LinearLayoutManager)
-                    ?.findViewByPosition(target)
-                val delta = (retry?.bottom ?: 0) - transcript.height + transcript.paddingBottom
-                finishBottomScroll(delta, animate)
-            }
+        if (last != null) {
+            finishBottomScroll(last.bottom - transcript.height + transcript.paddingBottom, animate)
             return
         }
-        finishBottomScroll(overshoot, animate)
+        // Target not laid out yet; jump there first, then retry once the row is measured.
+        manager.scrollToPositionWithOffset(target, 0)
+        runAfterLayout(transcript) {
+            if (released) return@runAfterLayout
+            val retry = (transcript.layoutManager as? LinearLayoutManager)
+                ?.findViewByPosition(target)
+            if (retry == null) {
+                finalizeBottomScroll()
+            } else {
+                finishBottomScroll(
+                    retry.bottom - transcript.height + transcript.paddingBottom,
+                    animate,
+                )
+            }
+        }
     }
 
     private fun finishBottomScroll(delta: Int, animate: Boolean) {
@@ -2252,6 +2301,9 @@ class ChatScreen(
         when {
             delta == 0 -> finalizeBottomScroll()
             animate -> {
+                // The smooth scroll below is still our own travel to the newest row; keep the
+                // gesture listener from reading it as the reader leaving the bottom.
+                programmaticScroll = true
                 transcript.smoothScrollBy(0, delta)
                 transcript.postDelayed({
                     if (released) return@postDelayed
@@ -2267,8 +2319,17 @@ class ChatScreen(
 
     private fun finalizeBottomScroll() {
         if (released) return
+        // smoothScrollBy can outlive the 220 ms timer above. Wait for the animator to stop before
+        // releasing the programmatic flag; otherwise the tail of our own scroll would look like a
+        // gesture and could turn following off halfway down.
+        if (transcript.scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+            transcript.postDelayed({ if (!released) finalizeBottomScroll() }, 60L)
+            return
+        }
         programmaticScroll = false
-        stickToBottom = !transcript.canScrollVertically(1)
+        // The scroll was aimed at the newest row. If that row grew while the scroll ran, the
+        // viewport is simply a little behind, not following the reader away from the bottom:
+        // keep stickToBottom so the next streaming render closes the gap.
         updateJumpButton()
     }
 
@@ -2471,6 +2532,7 @@ class ChatScreen(
                 } else {
                     saveDraft()
                     clearLiveTools()
+                    bottomScrollToken++
                     session = null
                     latestRows = emptyList()
                     olderRows = emptyList()
