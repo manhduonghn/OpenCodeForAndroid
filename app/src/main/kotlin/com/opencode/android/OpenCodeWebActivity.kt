@@ -79,7 +79,19 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                         getString(R.string.opencode_reconnecting_detail),
                     )
                 }
-                RuntimePhase.HEALTHY -> gateway.onGenerationChanged(state.generation)
+                RuntimePhase.HEALTHY -> {
+                    gateway.onGenerationChanged(state.generation)
+                    // A server that recovered from DEGRADED without a restart never emits
+                    // RESTARTING, and the poll was already removed once the chat loaded. Reveal
+                    // the chat again so the boot card cannot stay up forever after a slow start.
+                    if (pageLoaded && viewModel.webReady && ::chatScreen.isInitialized &&
+                        statusPanel.visibility == View.VISIBLE
+                    ) {
+                        showChatPane()
+                        updateStatusSubtitle(ConnectionState.RUNNING)
+                        chatScreen.resume()
+                    }
+                }
                 else -> Unit
             }
         }
@@ -228,8 +240,15 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 // Readiness is a contract with the supervisor, not an open TCP socket. The state
                 // can only be HEALTHY after an authenticated GET /api/info answered 200.
                 val state = RuntimeStateHolder.state
-                gateway.reloadPassword()
-                val ready = state.phase == RuntimePhase.HEALTHY && gateway.healthy()
+                var ready = false
+                try {
+                    gateway.reloadPassword()
+                    ready = state.phase == RuntimePhase.HEALTHY && gateway.healthy()
+                } catch (e: Exception) {
+                    // A probe must never kill the only retry loop: without this the boot card
+                    // would stay up forever because probeInFlight is never reset.
+                    Log.w(TAG, "The server readiness probe failed", e)
+                }
                 handler.post {
                     probeInFlight = false
                     if (destroyed) return@post
@@ -1496,7 +1515,9 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     /** Show the last known progress, it is useful before the first listener callback arrives. */
     private fun updateProgress() {
-        if (pageLoaded || waitingForInstall) return
+        // While an installer is running there is nothing to re-check; once the runtime is complete
+        // the poll must fall through so it can start the service again.
+        if (pageLoaded || (waitingForInstall && !OpenCodeBootstrap.isRuntimeComplete())) return
         if (OpenCodeSettings.stoppedByUser(this)) {
             // The user pressed Stop in the notification while the activity was still alive.
             handler.removeCallbacks(poll)
@@ -1521,6 +1542,11 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         if (OpenCodeBootstrap.isRuntimeComplete()) {
             // Installed, but the server is not answering. Ask the service to start it again (it
             // may have been killed while the app was in the background).
+            //
+            // Clear waitingForInstall first: an installer started by this activity has no
+            // callback that starts the service, so without this the poll would wait forever and
+            // the boot card would only move after the user pressed Retry.
+            waitingForInstall = false
             bootStepper.clearFailure()
             showBootStage(BootStage.SERVER)
             updateStatusSubtitle(ConnectionState.STARTING)

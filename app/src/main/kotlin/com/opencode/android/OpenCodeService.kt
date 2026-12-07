@@ -589,26 +589,45 @@ class OpenCodeService : Service() {
         return LoopbackHttp.healthy(port, secret, timeoutMs)
     }
 
-    /** After a spawn, wait briefly for `/api/info` before declaring the runtime HEALTHY. */
+    /**
+     * After a spawn/adopt, keep probing `/api/info` until this server generation is healthy.
+     *
+     * Cold starts on phones can take longer than a fixed 15 s window (DB bootstrap, slow I/O),
+     * so timing out once must not leave the runtime stuck in DEGRADED until the next heartbeat.
+     */
     private fun confirmHealthy() {
         // Bind the probe to the identity that was just spawned. A restart mints a new generation
         // immediately, so a probe of the previous process can never make the new one HEALTHY.
         val generation = RuntimeStateHolder.state.generation
         Thread({
-            fun stale(): Boolean =
-                sInstance !== this@OpenCodeService || stopping ||
-                    RuntimeStateHolder.state.generation != generation
+            fun stale(): Boolean {
+                val state = RuntimeStateHolder.state
+                return sInstance !== this@OpenCodeService || stopping ||
+                    state.generation != generation || state.phase == RuntimePhase.STOPPED
+            }
 
-            for (attempt in 0 until 30) {
-                if (stale()) return@Thread
+            var degradedReported = false
+            var attempt = 0
+            while (!stale()) {
                 if (serverHealthy()) {
                     handler.post { if (!stale()) RuntimeStateHolder.healthOk() }
                     return@Thread
                 }
-                Thread.sleep(500)
+                attempt++
+                // After the initial grace period, expose DEGRADED once but keep probing: the
+                // heartbeat may be far away, and the UI should recover as soon as /api/info answers.
+                if (!degradedReported && attempt >= 30) {
+                    degradedReported = true
+                    handler.post { if (!stale()) RuntimeStateHolder.healthLost() }
+                }
+                val delayMs = if (attempt < 30) 500L else 1000L
+                try {
+                    Thread.sleep(delayMs)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return@Thread
+                }
             }
-            // STARTING -> DEGRADED. The heartbeat retries and replaces the process if needed.
-            handler.post { if (!stale()) RuntimeStateHolder.healthLost() }
         }, "opencode-health").apply { isDaemon = true }.start()
     }
 
