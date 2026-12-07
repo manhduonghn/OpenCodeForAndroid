@@ -236,6 +236,19 @@ sealed class ChatRow {
         val title: String? = null,
     ) : ChatRow()
 
+    /**
+     * The assistant is working but has not painted a row of its own yet: the run is between the
+     * user's prompt and the first streamed token, or a tool finished and the model is thinking
+     * again. Keeping this separate from [Note] lets the transcript show who is working and what
+     * it is doing instead of a bare progress bar.
+     */
+    data class Live(
+        override val key: String,
+        val agent: String,
+        val model: String,
+        val status: String,
+    ) : ChatRow()
+
     data class Permission(override val key: String, val request: PermissionRequest) : ChatRow()
 
     data class Form(override val key: String, val request: FormRequest) : ChatRow()

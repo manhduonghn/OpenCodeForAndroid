@@ -49,7 +49,6 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.progressindicator.LinearProgressIndicator
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -92,7 +91,6 @@ class ChatScreen(
     private val titleView = TextView(activity)
     private val subtitleView = TextView(activity)
     private val statusBanner = TextView(activity)
-    private val runProgress = LinearProgressIndicator(activity)
     private val transcript = RecyclerView(activity)
     private val emptyView = LinearLayout(activity)
     private val emptyTitle = TextView(activity)
@@ -554,20 +552,6 @@ class ChatScreen(
         column.orientation = LinearLayout.VERTICAL
         column.setBackgroundColor(surface)
         column.addView(buildTopBar())
-
-        // The thin bar under the title is the "the server is producing tokens" signal. It is
-        // cheaper and calmer than a spinner over the transcript, and it stays visible while the
-        // user scrolls through older rows.
-        runProgress.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(2),
-        )
-        runProgress.isIndeterminate = true
-        runProgress.trackThickness = dp(2)
-        runProgress.setIndicatorColor(ChatUi.primary(activity))
-        runProgress.trackColor = Color.TRANSPARENT
-        runProgress.visibility = View.GONE
-        column.addView(runProgress)
 
         statusBanner.visibility = View.GONE
         statusBanner.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -1492,7 +1476,6 @@ class ChatScreen(
             navButton.setImageResource(R.drawable.ic_arrow_back)
             navButton.contentDescription = "Quay lại phiên trước"
         }
-        fadeView(runProgress, running)
         fadeView(stopButton, running, fromScale = 0.9f)
         updateSendState()
 
@@ -1554,7 +1537,15 @@ class ChatScreen(
                 }
         }
         if (isRunning() && !hasLiveRow()) {
-            rows += ChatRow.Note("running", "Đang xử lý…")
+            val live = session
+            rows += ChatRow.Live(
+                key = "live-status",
+                agent = live?.let { ComposerLabels.agentValue(it, composerAgents) }.orEmpty(),
+                model = live?.let {
+                    ComposerLabels.modelValue(it, composerModels, composerDefaultModel)
+                }.orEmpty(),
+                status = "Đang suy nghĩ",
+            )
         }
         return rows
     }

@@ -2,8 +2,6 @@ package com.opencode.android
 
 import android.content.Context
 import android.content.Intent
-import android.animation.ObjectAnimator
-import android.animation.ValueAnimator
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextUtils
@@ -30,9 +28,9 @@ import java.util.Locale
  * Paints the transcript rows of the native chat.
  *
  * Every row is built from plain Views inside a RecyclerView: user bubbles, assistant Markdown,
- * collapsible reasoning, rich tool cards (shell output, patches and todo lists), system notices,
- * pending permission requests and server forms. Expansion state stays in the adapter, so a
- * streaming refresh does not close a card the user opened.
+ * collapsible reasoning, rich tool cards (shell output, patches and todo lists), a live "assistant
+ * is thinking" card, system notices, pending permission requests and server forms. Expansion state
+ * stays in the adapter, so a streaming refresh does not close a card the user opened.
  */
 class ChatAdapter(
     private val context: Context,
@@ -109,6 +107,7 @@ class ChatAdapter(
         is ChatRow.Reasoning -> TYPE_REASONING
         is ChatRow.Tool -> TYPE_TOOL
         is ChatRow.Note -> TYPE_NOTE
+        is ChatRow.Live -> TYPE_LIVE
         is ChatRow.Permission -> TYPE_PERMISSION
         is ChatRow.Form -> TYPE_FORM
     }
@@ -136,6 +135,7 @@ class ChatAdapter(
             is ChatRow.Reasoning -> bindReasoning(root, row)
             is ChatRow.Tool -> bindTool(root, row)
             is ChatRow.Note -> bindNote(root, row)
+            is ChatRow.Live -> bindLive(root, row)
             is ChatRow.Permission -> bindPermission(root, row)
             is ChatRow.Form -> bindForm(root, row)
         }
@@ -247,27 +247,36 @@ class ChatAdapter(
             tint,
             ChatUi.withAlpha(tint, if (row.inProgress) 0x26 else 0x14),
         )
-        if (row.inProgress) pulse(badge)
         header.addView(badge)
 
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val agentName = row.agent.trim().takeIf { it.isNotEmpty() }?.let { name ->
-            name.replaceFirstChar { c -> if (c.isLowerCase()) c.titlecase(Locale.getDefault()) else c.toString() }
-        } ?: "OpenCode"
-        val headline = ChatUi.text(context, agentName, 14f, ChatUi.onSurface(context)).apply {
+        val headline = ChatUi.text(context, "OpenCode", 14f, ChatUi.onSurface(context)).apply {
             setTypeface(typeface, Typeface.BOLD)
         }
-        if (row.inProgress) pulse(headline)
         titleCol.addView(headline)
 
-        val subtitle = when {
-            row.inProgress && row.model.isNotBlank() -> "${row.model} · đang trả lời"
-            row.inProgress -> "Đang trả lời"
-            row.model.isNotBlank() -> row.model
-            else -> "Trợ lý"
+        val agentLabel = row.agent.trim()
+            .takeIf { it.isNotEmpty() }
+            ?.let { name ->
+                name.replaceFirstChar { c ->
+                    if (c.isLowerCase()) c.titlecase(Locale.getDefault()) else c.toString()
+                }
+            }
+            ?.takeIf { !it.equals("OpenCode", ignoreCase = true) }
+        val liveLabel = when {
+            !row.inProgress -> null
+            row.text.isBlank() -> "đang suy nghĩ"
+            else -> "đang viết"
+        }
+        val subtitle = listOfNotNull(
+            agentLabel,
+            row.model.takeIf { it.isNotBlank() },
+            liveLabel,
+        ).joinToString(" · ").ifEmpty {
+            if (row.inProgress) "Đang trả lời" else "Trợ lý"
         }
         titleCol.addView(
             ChatUi.label(context, subtitle, ChatUi.onSurfaceVariant(context)).apply {
@@ -399,6 +408,73 @@ class ChatAdapter(
             }
             content.addView(footer)
         }
+
+        card.addView(content)
+        root.addView(card)
+    }
+
+    /**
+     * The live "assistant is working" card shown while a run has no row of its own yet: between
+     * tapping send and the first streamed token, or while the model thinks after a tool finished.
+     *
+     * It mirrors the assistant card's header (same badge, brand and model) so the transcript does
+     * not jump when the first real row replaces it. The only motion is the typing dots under the
+     * header: a meaningful "thinking" signal instead of an indeterminate progress bar.
+     */
+    private fun bindLive(root: LinearLayout, row: ChatRow.Live) {
+        root.setPadding(dp(context, 2), dp(context, 6), dp(context, 8), dp(context, 6))
+
+        val card = ChatUi.card(context).apply {
+            setCardBackgroundColor(ChatUi.surfaceContainerLow(context))
+            strokeWidth = dp(context, 1)
+            strokeColor = ChatUi.withAlpha(ChatUi.primary(context), 0x33)
+            radius = dp(context, 18).toFloat()
+        }
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(context, 14), dp(context, 12), dp(context, 14), dp(context, 10))
+        }
+
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tint = ChatUi.primary(context)
+        header.addView(
+            ChatUi.iconBadge(
+                context,
+                R.drawable.ic_chat_bolt,
+                tint,
+                ChatUi.withAlpha(tint, 0x26),
+            ),
+        )
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(
+            ChatUi.text(context, "OpenCode", 14f, ChatUi.onSurface(context)).apply {
+                setTypeface(typeface, Typeface.BOLD)
+            },
+        )
+        val meta = listOfNotNull(
+            row.agent.takeIf { it.isNotBlank() && !it.equals("OpenCode", ignoreCase = true) && it != "Mặc định" },
+            row.model.takeIf { it.isNotBlank() && it != "Mặc định" },
+        ).joinToString(" · ").ifEmpty { "Trợ lý" }
+        titleCol.addView(
+            ChatUi.label(context, meta, ChatUi.onSurfaceVariant(context)).apply {
+                setPadding(0, dp(context, 2), 0, 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+        )
+        header.addView(titleCol)
+        content.addView(header)
+        content.addView(
+            typingIndicator(row.status.ifBlank { "Đang suy nghĩ" }).apply {
+                setPadding(0, dp(context, 10), 0, 0)
+            },
+        )
 
         card.addView(content)
         root.addView(card)
@@ -593,7 +669,6 @@ class ChatAdapter(
             14f,
             tint,
         ).apply { setTypeface(typeface, Typeface.BOLD) }
-        if (row.inProgress) pulse(headline)
         titleCol.addView(headline)
         titleCol.addView(
             ChatUi.label(
@@ -665,7 +740,6 @@ class ChatAdapter(
         val icon = toolIcon(call)
         val tint = statusColor(call)
         val badge = ChatUi.iconBadge(context, icon, tint, ChatUi.withAlpha(tint, if (call.running) 0x2A else 0x16))
-        if (call.running) pulse(badge)
         header.addView(badge)
 
         val titleCol = LinearLayout(context).apply {
@@ -1133,7 +1207,6 @@ class ChatAdapter(
             val dot = ChatUi.text(context, "●", 10f, ChatUi.primary(context)).apply {
                 setPadding(0, 0, dp(context, 8), 0)
             }
-            if (row.key == "running") pulse(dot)
             body.addView(dot)
             body.addView(ChatUi.text(context, row.text, 12f, ChatUi.onSurfaceVariant(context)))
             root.addView(body)
@@ -1502,31 +1575,6 @@ class ChatAdapter(
         return chip
     }
 
-    /**
-     * A soft repeating fade for a live indicator. The animator is tied to the view's attachment:
-     * rebinding the row (a streaming refresh or a scroll) cancels it and restores the alpha.
-     */
-    private fun pulse(view: View) {
-        view.alpha = 1f
-        val animator = ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0.35f).apply {
-            duration = 700L
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = DecelerateInterpolator()
-            start()
-        }
-        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) {
-                if (!animator.isStarted) animator.start()
-            }
-
-            override fun onViewDetachedFromWindow(v: View) {
-                animator.cancel()
-                v.alpha = 1f
-            }
-        })
-    }
-
     private fun formatDuration(millis: Long): String = when {
         millis < 1_000L -> "$millis ms"
         millis < 60_000L -> String.format(Locale.US, "%.1f giây", millis / 1000.0)
@@ -1553,6 +1601,7 @@ class ChatAdapter(
         private const val TYPE_NOTE = 4
         private const val TYPE_PERMISSION = 5
         private const val TYPE_FORM = 6
+        private const val TYPE_LIVE = 7
 
         /** Payload of a row that was rebound only because its header was tapped. */
         private const val PAYLOAD_TOGGLE = 1
