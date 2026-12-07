@@ -44,7 +44,6 @@ class ChatAdapter(
         fun onForm(request: FormRequest)
         fun onFormAnswer(request: FormRequest, answer: JSONObject)
         fun onDismissForm(request: FormRequest)
-        fun onLoadEarlier()
         fun onOpenPath(path: String)
         fun onOpenSession(id: String)
         fun onCopied(message: String)
@@ -112,7 +111,6 @@ class ChatAdapter(
         is ChatRow.Note -> TYPE_NOTE
         is ChatRow.Permission -> TYPE_PERMISSION
         is ChatRow.Form -> TYPE_FORM
-        is ChatRow.Earlier -> TYPE_EARLIER
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RowHolder {
@@ -130,7 +128,7 @@ class ChatAdapter(
         val root = holder.root
         root.removeAllViews()
         // A recycled holder may have been a right-aligned user bubble; every other row starts at
-        // the leading edge unless it sets its own gravity (user, earlier).
+        // the leading edge unless it sets its own gravity (the user bubble).
         root.gravity = Gravity.START
         when (val row = rows[position]) {
             is ChatRow.User -> bindUser(root, row)
@@ -140,7 +138,6 @@ class ChatAdapter(
             is ChatRow.Note -> bindNote(root, row)
             is ChatRow.Permission -> bindPermission(root, row)
             is ChatRow.Form -> bindForm(root, row)
-            is ChatRow.Earlier -> bindEarlier(root)
         }
     }
 
@@ -1479,16 +1476,6 @@ class ChatAdapter(
         content.addView(actions)
     }
 
-    private fun bindEarlier(root: LinearLayout) {
-        root.setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 8))
-        root.gravity = Gravity.CENTER
-        root.addView(
-            ChatUi.button(context, "Tải tin nhắn cũ hơn").apply {
-                setOnClickListener { listener.onLoadEarlier() }
-            },
-        )
-    }
-
     private fun attachmentChip(name: String): View {
         val chip = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1566,7 +1553,6 @@ class ChatAdapter(
         private const val TYPE_NOTE = 4
         private const val TYPE_PERMISSION = 5
         private const val TYPE_FORM = 6
-        private const val TYPE_EARLIER = 7
 
         /** Payload of a row that was rebound only because its header was tapped. */
         private const val PAYLOAD_TOGGLE = 1

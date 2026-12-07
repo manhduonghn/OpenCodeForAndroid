@@ -239,8 +239,6 @@ sealed class ChatRow {
     data class Permission(override val key: String, val request: PermissionRequest) : ChatRow()
 
     data class Form(override val key: String, val request: FormRequest) : ChatRow()
-
-    data class Earlier(override val key: String) : ChatRow()
 }
 
 /**

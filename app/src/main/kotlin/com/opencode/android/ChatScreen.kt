@@ -205,8 +205,6 @@ class ChatScreen(
 
         override fun onDismissForm(request: FormRequest) = dismissForm(request)
 
-        override fun onLoadEarlier() = loadEarlier()
-
         override fun onOpenPath(path: String) = openPath(path)
         override fun onOpenSession(id: String) = openChildSession(id)
 
@@ -604,6 +602,13 @@ class ChatScreen(
                 if (adapter.itemCount == 0) return
                 stickToBottom = manager.findLastVisibleItemPosition() >= adapter.itemCount - 2
                 updateJumpButton()
+                // Endless history: while the finger moves up, fetch the next page before the top
+                // row is reached. The transcript fills itself in instead of showing a load button.
+                if (dy < 0 && olderCursor != null && !loadingEarlier &&
+                    manager.findFirstVisibleItemPosition() <= EARLIER_PREFETCH_ROWS
+                ) {
+                    loadEarlier()
+                }
             }
         })
         transcriptFrame.addView(
@@ -1523,7 +1528,6 @@ class ChatScreen(
 
     private fun composeRows(): List<ChatRow> {
         val base = ArrayList<ChatRow>(olderRows.size + latestRows.size + 4)
-        if (olderCursor != null) base += ChatRow.Earlier("earlier")
         base += olderRows
         base += latestRows
         val rows = ArrayList<ChatRow>(base.size + pendingForms.size + pendingPermissions.size + 1)
@@ -4442,5 +4446,8 @@ class ChatScreen(
         const val SHELL_PAGE_BYTES = 64 * 1024
         const val INITIAL_SHELL_TAIL = 32 * 1024
         const val SHELL_POLL_MS = 800L
+
+        /** Rows from the top that trigger the next page of history while scrolling up. */
+        const val EARLIER_PREFETCH_ROWS = 3
     }
 }
