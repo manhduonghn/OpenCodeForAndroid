@@ -221,43 +221,111 @@ class ChatAdapter(
     // ------------------------------------------------------------------ assistant
 
     private fun bindAssistant(root: LinearLayout, row: ChatRow.Assistant) {
-        root.setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 4))
-        if (row.inProgress && row.text.isBlank()) {
-            root.addView(typingIndicator("Đang trả lời"))
+        root.setPadding(dp(context, 2), dp(context, 6), dp(context, 8), dp(context, 6))
+
+        val card = ChatUi.card(context).apply {
+            setCardBackgroundColor(ChatUi.surfaceContainerLow(context))
+            strokeWidth = dp(context, 1)
+            strokeColor = ChatUi.withAlpha(ChatUi.outline(context), 0x1E)
+            radius = dp(context, 18).toFloat()
         }
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(context, 14), dp(context, 12), dp(context, 14), dp(context, 10))
+        }
+
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tint = if (row.inProgress) ChatUi.primary(context) else ChatUi.secondary(context)
+        val badge = ChatUi.iconBadge(
+            context,
+            R.drawable.ic_chat_bolt,
+            tint,
+            ChatUi.withAlpha(tint, if (row.inProgress) 0x26 else 0x14),
+        )
+        if (row.inProgress) pulse(badge)
+        header.addView(badge)
+
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val agentName = row.agent.trim().takeIf { it.isNotEmpty() }?.let { name ->
+            name.replaceFirstChar { c -> if (c.isLowerCase()) c.titlecase(Locale.getDefault()) else c.toString() }
+        } ?: "OpenCode"
+        val headline = ChatUi.text(context, agentName, 14f, ChatUi.onSurface(context)).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        if (row.inProgress) pulse(headline)
+        titleCol.addView(headline)
+
+        val subtitle = when {
+            row.inProgress && row.model.isNotBlank() -> "${row.model} · đang trả lời"
+            row.inProgress -> "Đang trả lời"
+            row.model.isNotBlank() -> row.model
+            else -> "Trợ lý"
+        }
+        titleCol.addView(
+            ChatUi.label(context, subtitle, ChatUi.onSurfaceVariant(context)).apply {
+                setPadding(0, dp(context, 2), 0, 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+        )
+        header.addView(titleCol)
+        content.addView(header)
+
+        if (row.inProgress && row.text.isBlank()) {
+            content.addView(
+                typingIndicator("Đang suy nghĩ").apply {
+                    setPadding(0, dp(context, 10), 0, 0)
+                },
+            )
+        }
+
         if (row.text.isNotBlank()) {
+            val body = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(context, 10), 0, dp(context, 2))
+            }
             val segments = MarkdownRenderer.segments(row.text)
             segments.forEachIndexed { index, segment ->
                 when (segment) {
                     is MarkdownRenderer.Segment.Text -> {
-                        val body = ChatUi.markdown(
+                        val textView = ChatUi.markdown(
                             context,
                             segment.markdown,
                             streaming = row.inProgress && index == segments.lastIndex,
                         )
                         // Long-press copies the whole reply, including Markdown source, without
                         // breaking link taps (a selectable TextView would swallow them).
-                        body.setOnLongClickListener {
+                        textView.setOnLongClickListener {
                             ChatUi.copy(context, "OpenCode", row.text)
                             listener.onCopied("Đã sao chép câu trả lời.")
                             true
                         }
-                        root.addView(body)
+                        body.addView(textView)
                     }
 
-                    is MarkdownRenderer.Segment.Code -> root.addView(
+                    is MarkdownRenderer.Segment.Code -> body.addView(
                         codeBlock(segment, streaming = row.inProgress && index == segments.lastIndex),
                     )
                 }
             }
+            content.addView(body)
         }
+
         if (row.inProgress && row.text.isNotBlank()) {
-            root.addView(typingIndicator("Đang viết"))
+            content.addView(
+                typingIndicator("Đang viết").apply {
+                    setPadding(0, dp(context, 2), 0, 0)
+                },
+            )
         }
 
         val details = ArrayList<String>()
-        if (row.model.isNotBlank()) details += row.model
-        if (row.agent.isNotBlank()) details += row.agent
         if (row.durationMs > 0L) details += formatDuration(row.durationMs)
         row.tokens?.let { usage ->
             if (usage.total > 0L) details += "${formatCount(usage.total)} token"
@@ -266,49 +334,72 @@ class ChatAdapter(
         val age = OpenCodeApi.relativeAge(row.time)
         if (age.isNotEmpty()) details += age
 
-        if (details.isEmpty() && row.text.isBlank()) return
-        val footer = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(context, 4), 0, dp(context, 2))
-        }
-        footer.addView(
-            ChatUi.label(context, details.joinToString(" · "), ChatUi.outline(context)).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        if (row.text.isNotBlank() && !row.inProgress) {
-            footer.addView(copyAction(row.text, "Sao chép câu trả lời", "Đã sao chép câu trả lời."))
-            footer.addView(
-                iconAction(
-                    R.drawable.ic_share,
-                    "Chia sẻ câu trả lời",
-                    ChatUi.onSurfaceVariant(context),
-                ) {
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, row.text)
+        val hasActions = row.text.isNotBlank() && !row.inProgress
+        val hasRetry = retryable(row)
+        if (details.isNotEmpty() || hasActions || hasRetry) {
+            content.addView(
+                View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(context, 1),
+                    ).apply {
+                        topMargin = dp(context, 8)
+                        bottomMargin = dp(context, 6)
                     }
-                    runCatching {
-                        context.startActivity(
-                            Intent.createChooser(send, "Chia sẻ câu trả lời"),
-                        )
-                    }
+                    setBackgroundColor(ChatUi.withAlpha(ChatUi.outline(context), 0x22))
                 },
             )
-        }
-        if (retryable(row)) {
+            val footer = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            val meta = if (details.isEmpty()) "" else details.joinToString(" · ")
             footer.addView(
-                iconAction(
-                    R.drawable.ic_refresh,
-                    "Gửi lại tin nhắn trước",
-                    ChatUi.primary(context),
-                ) { listener.onRetry() },
+                ChatUi.label(context, meta, ChatUi.onSurfaceVariant(context)).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    alpha = 0.92f
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
+            if (hasActions) {
+                footer.addView(copyAction(row.text, "Sao chép câu trả lời", "Đã sao chép câu trả lời."))
+                footer.addView(
+                    iconAction(
+                        R.drawable.ic_share,
+                        "Chia sẻ câu trả lời",
+                        ChatUi.onSurfaceVariant(context),
+                    ) {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, row.text)
+                        }
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(send, "Chia sẻ câu trả lời"),
+                            )
+                        }
+                    },
+                )
+            }
+            if (hasRetry) {
+                footer.addView(
+                    iconAction(
+                        R.drawable.ic_refresh,
+                        "Gửi lại tin nhắn trước",
+                        ChatUi.primary(context),
+                    ) { listener.onRetry() },
+                )
+            }
+            content.addView(footer)
         }
-        root.addView(footer)
+
+        card.addView(content)
+        root.addView(card)
     }
 
     /**
