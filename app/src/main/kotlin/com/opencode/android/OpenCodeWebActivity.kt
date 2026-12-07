@@ -13,11 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.text.Spannable
-import android.text.SpannableString
-import android.text.SpannableStringBuilder
-import android.text.style.ForegroundColorSpan
-import android.text.style.RelativeSizeSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -97,9 +92,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
     }
 
-    private lateinit var root: View
-    private lateinit var toolbar: MaterialToolbar
-    private lateinit var toolbarDivider: View
+    private lateinit var root: FrameLayout
 
     private lateinit var chatContainer: FrameLayout
     private lateinit var chatScreen: ChatScreen
@@ -128,11 +121,13 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /** The "All files access" flow of the settings panel. */
     private lateinit var storageAccessController: StorageAccessController
 
-    /** Connection state painted into the toolbar subtitle. */
+    /** Connection state painted into the shared drawer. */
     private var connectionState = ConnectionState.STARTING
     private var subtitlePainted = false
 
     private lateinit var settingsPanel: View
+    /** Shared navigation for Files, Git changes, GitHub, the terminal and Settings. */
+    private lateinit var appDrawer: AppNavigationDrawer
     private lateinit var filesScreen: FilesScreen
     private lateinit var githubScreen: GithubScreen
     private lateinit var gitChangesScreen: GitChangesScreen
@@ -351,7 +346,15 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 // The chat drawer owns navigation now, so Files/Terminal/Settings are reached
                 // from the conversation instead of a second app toolbar.
                 override fun onOpenFiles() {
-                    showFiles()
+                    showFiles(workspaceDirectory())
+                }
+
+                override fun onOpenChangedFiles() {
+                    openChangedFiles()
+                }
+
+                override fun onOpenGitHub() {
+                    navigateFromDrawer(AppNavigationDrawer.Destination.GITHUB)
                 }
 
                 override fun onOpenTerminal() {
@@ -442,9 +445,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
     private fun bindViews() {
         root = findViewById(R.id.root)
-        toolbar = findViewById(R.id.toolbar)
-        toolbar.tintActionIcons()
-        toolbarDivider = findViewById(R.id.toolbar_divider)
         chatContainer = findViewById(R.id.chat_container)
         statusPanel = findViewById(R.id.status_panel)
         bootCard = findViewById(R.id.boot_card)
@@ -469,7 +469,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         bootStepper = BootStepper(this, statusStage, bootStepIcons, bootStepStates)
 
         settingsPanel = findViewById(R.id.settings_panel)
-        findViewById<MaterialToolbar>(R.id.settings_toolbar).tintActionIcons()
         updatesCurrent = findViewById(R.id.updates_current)
         updatesStatus = findViewById(R.id.updates_status)
         updatesCheck = findViewById(R.id.updates_check)
@@ -509,22 +508,13 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     }
 
     private fun bindSettings() {
-        toolbar.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                R.id.action_terminal -> showTerminal()
-                R.id.action_files -> showFiles()
-                R.id.action_settings -> openSettings()
-                else -> return@setOnMenuItemClickListener false
-            }
-            true
-        }
-        findViewById<MaterialToolbar>(R.id.settings_toolbar).setNavigationOnClickListener {
-            closeSettings()
-        }
-
         githubScreen = GithubScreen(
             this,
             object : GithubScreen.Listener {
+                override fun onOpenNavigation() {
+                    openAppDrawer(AppNavigationDrawer.Destination.GITHUB)
+                }
+
                 override fun onGithubClosed() {
                     filesScreen.refreshGitStatus()
                 }
@@ -559,6 +549,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         gitChangesScreen = GitChangesScreen(
             this,
             object : GitChangesScreen.Listener {
+                override fun onOpenNavigation() {
+                    openAppDrawer(AppNavigationDrawer.Destination.CHANGES)
+                }
+
                 override fun onGitChangesClosed() {
                     filesScreen.refreshGitStatus()
                 }
@@ -620,6 +614,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         terminalScreen = TerminalScreen(
             this,
             object : TerminalScreen.Listener {
+                override fun onOpenNavigation() {
+                    openAppDrawer(AppNavigationDrawer.Destination.TERMINAL)
+                }
+
                 override fun onTerminalClosed() {
                     // The shell stays alive in TerminalSessions; only the open panel is forgotten.
                     viewModel.terminalVisible = false
@@ -636,6 +634,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
 
                 override fun onOpenChat(directory: File) {
                     openChatIn(directory)
+                }
+
+                override fun onOpenNavigation() {
+                    openAppDrawer(AppNavigationDrawer.Destination.FILES)
                 }
 
                 override fun onOpenGitHub() {
@@ -660,6 +662,21 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             },
             { storageAccessController.request() },
         )
+
+        appDrawer = AppNavigationDrawer(
+            this,
+            root,
+            handler,
+            backgroundExecutor,
+        ) { destination -> navigateFromDrawer(destination) }
+        findViewById<MaterialToolbar>(R.id.settings_toolbar).apply {
+            tintActionIcons()
+            setNavigationIcon(R.drawable.ic_menu)
+            setNavigationContentDescription(R.string.opencode_nav_open)
+            setNavigationOnClickListener {
+                openAppDrawer(AppNavigationDrawer.Destination.SETTINGS)
+            }
+        }
         findViewById<View>(R.id.info_about).setOnClickListener { showAbout() }
 
         updatesCheck.setOnClickListener { updatesController.check() }
@@ -700,6 +717,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     when {
+                        appDrawer.isOpen -> appDrawer.close()
                         terminalScreen.isVisible -> terminalScreen.goBack()
                         editorScreen.isVisible -> editorScreen.goBack()
                         mediaPreviewScreen.isVisible -> mediaPreviewScreen.goBack()
@@ -770,11 +788,99 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         terminalScreen.show()
     }
 
-    private fun showFiles() {
+    private fun showFiles(directory: File? = null) {
         if (::terminalScreen.isInitialized) terminalScreen.hide()
-        // Ask for shared storage the moment the Files icon is tapped, not only after the user
-        // navigates into a storage volume.
-        filesScreen.show(requestStoragePermission = !OpenCodeStorage.hasStoragePermission(this))
+        // Ask for shared storage the moment the Files destination is opened, not only after the
+        // user navigates into a storage volume.
+        filesScreen.show(
+            requestStoragePermission = !OpenCodeStorage.hasStoragePermission(this),
+            directory = directory,
+        )
+    }
+
+    private fun workspaceDirectory(): File = File(OpenCodeSettings.workspaceDir(this))
+
+    /* ------------------------------------------------------------------ navigation drawer */
+
+    private fun openAppDrawer(current: AppNavigationDrawer.Destination) {
+        if (::appDrawer.isInitialized) appDrawer.open(current)
+    }
+
+    /**
+     * One destination at a time. The overlays used to stack (Files -> GitHub -> Settings), which
+     * left the back button walking a history the drawer never showed. Switching from the drawer
+     * now closes the previous primary destination first.
+     */
+    private fun navigateFromDrawer(destination: AppNavigationDrawer.Destination) {
+        when (destination) {
+            AppNavigationDrawer.Destination.CHAT -> showChatFromDrawer()
+            AppNavigationDrawer.Destination.FILES -> {
+                closePrimaryPanels()
+                showFiles(workspaceDirectory())
+            }
+            AppNavigationDrawer.Destination.CHANGES -> openChangedFiles()
+            AppNavigationDrawer.Destination.GITHUB -> {
+                closePrimaryPanels()
+                githubScreen.show()
+            }
+            AppNavigationDrawer.Destination.TERMINAL -> {
+                closePrimaryPanels()
+                showTerminal()
+            }
+            AppNavigationDrawer.Destination.SETTINGS -> {
+                closePrimaryPanels()
+                openSettings()
+            }
+        }
+    }
+
+    private fun closePrimaryPanels() {
+        if (::terminalScreen.isInitialized) terminalScreen.hide()
+        if (::gitChangesScreen.isInitialized) gitChangesScreen.hide()
+        if (::githubScreen.isInitialized) githubScreen.hide()
+        if (::filesScreen.isInitialized) filesScreen.hide()
+        if (::settingsPanel.isInitialized && settingsPanel.visibility == View.VISIBLE) {
+            closeSettings()
+        }
+    }
+
+    private fun showChatFromDrawer() {
+        closePrimaryPanels()
+        val chatReady = pageLoaded && viewModel.webReady && !viewModel.transportDown
+        if (chatReady) {
+            showChatPane()
+            if (::chatScreen.isInitialized) chatScreen.resume()
+        } else {
+            showStatusPane()
+        }
+    }
+
+    /**
+     * Open the changed-files destination for the folder being browsed, or for the workspace when
+     * the drawer was opened from another destination. Resolving the repository touches the disk,
+     * so it happens on the background executor rather than on the UI thread.
+     */
+    private fun openChangedFiles() {
+        if (!OpenCodeGitHub.gitAvailable()) {
+            showSnack(getString(R.string.opencode_nav_workspace_no_git))
+            return
+        }
+        val fromFiles = ::filesScreen.isInitialized && filesScreen.isVisible
+        val base = if (fromFiles) filesScreen.currentDirectory() else workspaceDirectory()
+        backgroundExecutor.execute {
+            val repo = OpenCodeGitHub.findRepoRoot(base)
+            handler.post {
+                if (destroyed) return@post
+                // Keep the current destination when the folder is not a checkout; closing it
+                // first would leave the user on an empty screen behind the explanation.
+                if (repo == null) {
+                    showSnack(getString(R.string.opencode_files_git_no_repo))
+                    return@post
+                }
+                closePrimaryPanels()
+                gitChangesScreen.show(repo)
+            }
+        }
     }
 
     /* ------------------------------------------------------------------ app shell */
@@ -782,10 +888,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /**
      * Draw behind the system bars and pad the root by the actual insets.
      *
-     * The activity is edge-to-edge (Android 15 enforces it anyway), so the toolbar, the boot card
-     * and the chat all live inside one surface. Padding the root by the system bars keeps the
-     * toolbar below the status bar and the chat input above the navigation bar, and the IME inset
-     * shrinks the chat instead of covering its input when the keyboard opens.
+     * The activity is edge-to-edge (Android 15 enforces it anyway), so the boot card and the chat
+     * all live inside one surface. Padding the root by the system bars keeps the chat input above
+     * the navigation bar, and the IME inset shrinks the chat instead of covering its input when
+     * the keyboard opens.
      */
     private fun applyEdgeToEdge() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -854,6 +960,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         applySystemBarAppearance()
         applyContentWidths()
         updateStatusSubtitle(connectionState, force = true)
+        if (::appDrawer.isInitialized) appDrawer.onConfigurationChanged()
         if (::terminalScreen.isInitialized) terminalScreen.onConfigurationChanged()
         if (::githubScreen.isInitialized) githubScreen.onConfigurationChanged()
         ViewCompat.requestApplyInsets(root)
@@ -867,7 +974,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     /** Mark [stage] as failed so its row turns red and later rows stay pending. */
     private fun failBootStage(stage: BootStage) = bootStepper.fail(stage)
 
-    /** The semantic status dot and the connection label of the toolbar subtitle. */
+    /** The semantic status dot and connection label shown in the shared drawer. */
     private fun updateStatusSubtitle(state: ConnectionState, force: Boolean = false) {
         if (!force && subtitlePainted && connectionState == state) return
         connectionState = state
@@ -894,15 +1001,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 ConnectionState.STOPPED -> R.string.opencode_connection_stopped
             },
         )
-        val dot = SpannableString("●")
-        dot.setSpan(
-            ForegroundColorSpan(dotColor),
-            0,
-            dot.length,
-            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-        )
-        dot.setSpan(RelativeSizeSpan(0.85f), 0, dot.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-        toolbar.subtitle = SpannableStringBuilder(dot).append(' ').append(label)
+        if (::appDrawer.isInitialized) appDrawer.setServerState(label, dotColor)
     }
 
     private fun toggleBootDetails() {
@@ -1679,24 +1778,17 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
     }
 
-    /** Cross-fade from the boot panel to the native chat. */
+    /**
+     * Cross-fade from the boot panel to the native chat. The chat paints its own top bar and the
+     * boot card carries its own status, so the activity has no second header above either of them.
+     */
     private fun showChatPane() {
         OverlayMotion.swap(statusPanel, chatContainer)
-        // The chat paints its own top bar. The app toolbar would be a second, redundant header
-        // with a second set of actions, so it only belongs to the boot/reconnect state.
-        setToolbarChromeVisible(false)
     }
 
     /** Cross-fade from the chat back to the boot / reconnect panel. */
     private fun showStatusPane() {
         OverlayMotion.swap(chatContainer, statusPanel)
-        setToolbarChromeVisible(true)
-    }
-
-    private fun setToolbarChromeVisible(visible: Boolean) {
-        val state = if (visible) View.VISIBLE else View.GONE
-        toolbar.visibility = state
-        toolbarDivider.visibility = state
     }
 
     /**
@@ -1707,7 +1799,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
      */
     private fun showBootPanel(title: String, detail: String, log: String? = null) {
         OverlayMotion.reveal(statusPanel)
-        setToolbarChromeVisible(true)
         statusProgress.visibility = View.VISIBLE
         statusProgress.isIndeterminate = true
         statusTitle.text = title

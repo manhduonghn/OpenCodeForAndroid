@@ -315,8 +315,11 @@ blank screen. The card only gives way to the chat once the supervisor is
 authenticated `/api/info` probe succeeds, so a server that is still starting
 never leaves a dead screen.
 
-The activity is an `AppCompatActivity` themed with Material 3. The chat itself is
-native (`ChatScreen`): a session header, a live transcript, inline tool rows, pending
+The activity is an `AppCompatActivity` themed with Material 3. There is no second
+app header above the boot card or the chat: navigation starts from the chat drawer,
+and the shared drawer used by Files, Git changes, GitHub, the terminal and Settings
+keeps the destinations and the workspace consistent. The chat itself is native
+(`ChatScreen`): a session header, a live transcript, inline tool rows, pending
 permission/form prompts and a composer, all built from ordinary Views.
 `ChatAdapter` reconciles the transcript with `DiffUtil`, so streaming deltas
 update only the row that changed and expanded tool output keeps its scroll
@@ -429,8 +432,9 @@ place, so the migration needs no reinstall.
 
 ### Native terminal
 
-The Terminal button in the toolbar opens a native shell that does not depend on the
-chat or on the server being reachable. It is a pseudo-terminal in the app process:
+The Terminal entry in the shared navigation drawer opens a native shell that does not
+depend on the chat or on the server being reachable. It is a pseudo-terminal in the app
+process:
 
 - `libopencode_pty.so` (`app/src/main/cpp/pty.cpp`) opens `/dev/ptmx`, forks, makes
   the child a session leader with the slave as its controlling terminal, and execs

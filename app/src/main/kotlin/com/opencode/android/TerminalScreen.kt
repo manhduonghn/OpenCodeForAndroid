@@ -61,6 +61,9 @@ class TerminalScreen(
 ) {
 
     interface Listener {
+        /** Show the shared navigation drawer with Terminal highlighted. */
+        fun onOpenNavigation()
+
         fun onTerminalClosed()
     }
 
@@ -142,7 +145,9 @@ class TerminalScreen(
     }
 
     init {
-        toolbar.setNavigationOnClickListener { goBack() }
+        toolbar.setNavigationIcon(R.drawable.ic_menu)
+        toolbar.setNavigationContentDescription(R.string.opencode_nav_open)
+        toolbar.setNavigationOnClickListener { listener.onOpenNavigation() }
         toolbar.tintActionIcons()
         toolbar.setOnMenuItemClickListener(::onMenuItem)
 

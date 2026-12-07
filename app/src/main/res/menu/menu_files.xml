@@ -28,6 +28,16 @@
         android:title="@string/opencode_files_go_to"
         app:showAsAction="never" />
     <item
+        android:id="@+id/action_files_changes"
+        android:icon="@drawable/ic_git_repo"
+        android:title="@string/opencode_files_changes"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_files_set_workspace"
+        android:icon="@drawable/ic_folder"
+        android:title="@string/opencode_files_set_workspace"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/action_files_open_project"
         android:icon="@drawable/ic_git_repo"
         android:title="@string/opencode_files_open_project"

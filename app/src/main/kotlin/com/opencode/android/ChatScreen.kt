@@ -78,6 +78,10 @@ class ChatScreen(
         fun onShowSnack(message: String)
         /** Open the native file browser above the chat. */
         fun onOpenFiles()
+        /** Open the changed-files destination for the current workspace. */
+        fun onOpenChangedFiles()
+        /** Open the GitHub destination. */
+        fun onOpenGitHub()
         /** Open the native terminal above the chat. */
         fun onOpenTerminal()
         /** Open the settings destination. */
@@ -1293,19 +1297,51 @@ class ChatScreen(
 
         drawer.addView(drawerDivider())
         drawer.addView(
-            drawerActionRow(R.drawable.ic_folder_open, "Tệp & dự án", "Duyệt toàn bộ máy") {
+            drawerActionRow(
+                R.drawable.ic_folder_open,
+                activity.getString(R.string.opencode_nav_files),
+                activity.getString(R.string.opencode_nav_files_desc),
+            ) {
                 closeDrawer()
                 listener.onOpenFiles()
             },
         )
         drawer.addView(
-            drawerActionRow(R.drawable.ic_terminal, "Terminal", "Shell đang chạy trong nền") {
+            drawerActionRow(
+                R.drawable.ic_git_repo,
+                activity.getString(R.string.opencode_nav_changes),
+                activity.getString(R.string.opencode_nav_changes_desc),
+            ) {
+                closeDrawer()
+                listener.onOpenChangedFiles()
+            },
+        )
+        drawer.addView(
+            drawerActionRow(
+                R.drawable.ic_github,
+                activity.getString(R.string.opencode_nav_github),
+                activity.getString(R.string.opencode_nav_github_desc),
+            ) {
+                closeDrawer()
+                listener.onOpenGitHub()
+            },
+        )
+        drawer.addView(
+            drawerActionRow(
+                R.drawable.ic_terminal,
+                activity.getString(R.string.opencode_nav_terminal),
+                activity.getString(R.string.opencode_nav_terminal_desc),
+            ) {
                 closeDrawer()
                 listener.onOpenTerminal()
             },
         )
         drawer.addView(
-            drawerActionRow(R.drawable.ic_settings, "Cài đặt", "Máy chủ, cập nhật, giao diện") {
+            drawerActionRow(
+                R.drawable.ic_settings,
+                activity.getString(R.string.opencode_nav_settings),
+                activity.getString(R.string.opencode_nav_settings_desc),
+            ) {
                 closeDrawer()
                 listener.onOpenSettings()
             },

@@ -60,6 +60,9 @@ class FilesScreen(
         /** Open the chat of [directory], creating a new session there when none exists yet. */
         fun onOpenChat(directory: File)
 
+        /** Show the shared navigation drawer with Files highlighted. */
+        fun onOpenNavigation()
+
         fun onOpenGitHub()
 
         /** Open [file] in the in-app editor. */
@@ -134,7 +137,11 @@ class FilesScreen(
     init {
         recycler.layoutManager = LinearLayoutManager(activity)
         recycler.adapter = adapter
-        toolbar.setNavigationOnClickListener { goBack() }
+        toolbar.setNavigationOnClickListener {
+            // In selection mode the navigation icon is a close button; otherwise it opens the
+            // app-wide drawer so Files has the same navigation as GitHub and Settings.
+            if (selectionMode) clearSelection() else listener.onOpenNavigation()
+        }
         toolbar.setOnMenuItemClickListener { item -> onMenuItem(item) }
         emptyAction.setOnClickListener { createFolder() }
         clipboardPaste.setOnClickListener { pasteClipboard() }
@@ -152,7 +159,7 @@ class FilesScreen(
     val isVisible: Boolean
         get() = panel.visibility == View.VISIBLE
 
-    fun show(requestStoragePermission: Boolean = false) {
+    fun show(requestStoragePermission: Boolean = false, directory: File? = null) {
         OverlayMotion.reveal(panel)
         storagePrompted = false
         if (requestStoragePermission) {
@@ -165,6 +172,7 @@ class FilesScreen(
         }
         val remembered = OpenCodeSettings.lastFilesDir(activity)?.let(::File)
         val target = when {
+            directory != null && directory.isDirectory && directory.canRead() -> directory
             remembered != null && remembered.isDirectory && remembered.canRead() -> remembered
             current.isDirectory && current.canRead() -> current
             else -> initialDirectory()
@@ -204,6 +212,9 @@ class FilesScreen(
     fun openDirectory(directory: File) {
         if (directory.isDirectory) navigate(directory)
     }
+
+    /** Folder currently on screen, used when the drawer opens changed files for this checkout. */
+    fun currentDirectory(): File = current
 
     /** Refresh the Git banner after an editor save or when a destination above Files closes. */
     fun refreshGitStatus() {
@@ -410,7 +421,11 @@ class FilesScreen(
         shortcuts.removeAllViews()
         val roots = LinkedHashMap<String, File>()
         val home = File(OpenCodeBootstrap.HOME)
-        if (home.isDirectory) roots[home.absolutePath] = home
+        // The workspace is the project the chat and terminal work in. Keep it first so the file
+        // browser and the workspace stay one concept instead of two separate destinations.
+        val workspace = File(OpenCodeSettings.workspaceDir(activity))
+        if (workspace.isDirectory) roots[workspace.absolutePath] = workspace
+        if (home.isDirectory) roots.putIfAbsent(home.absolutePath, home)
         for (root in OpenCodeStorage.volumeRoots(activity)) {
             roots.putIfAbsent(root.absolutePath, root)
         }
@@ -418,6 +433,8 @@ class FilesScreen(
 
         for ((path, root) in roots) {
             val label = when {
+                path == workspace.absolutePath && path != home.absolutePath ->
+                    activity.getString(R.string.opencode_files_workspace)
                 path == home.absolutePath -> activity.getString(R.string.opencode_picker_home)
                 OpenCodeStorage.isPrimaryRoot(root) -> activity.getString(R.string.opencode_picker_internal)
                 root.parentFile == null -> activity.getString(R.string.opencode_files_root)
@@ -572,9 +589,49 @@ class FilesScreen(
         gitAction.isEnabled = true
     }
 
-    /** The banner opens the full-screen Git changes destination. */
+    /**
+     * The banner and the menu open the full-screen Git changes destination. The banner already
+     * knows the repository root; the menu may be tapped before the status read finished, so it
+     * resolves the root on the Git thread instead of silently doing nothing.
+     */
     private fun openGitChanges() {
-        gitStatus?.root?.let(listener::onOpenGitChanges)
+        val status = gitStatus
+        if (status != null) {
+            listener.onOpenGitChanges(status.root)
+            return
+        }
+        if (!OpenCodeGitHub.gitAvailable()) {
+            snack(activity.getString(R.string.opencode_nav_workspace_no_git))
+            return
+        }
+        val target = current
+        gitExecutor.execute {
+            val root = OpenCodeGitHub.findRepoRoot(target)
+            activity.runOnUiThread {
+                if (released || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                if (root != null) {
+                    listener.onOpenGitChanges(root)
+                } else {
+                    snack(activity.getString(R.string.opencode_files_git_no_repo))
+                }
+            }
+        }
+    }
+
+    /** Make the folder on screen the workspace used by the chat, terminal and changed-files view. */
+    private fun setCurrentAsWorkspace() {
+        if (!current.isDirectory || !current.canRead()) {
+            snack(activity.getString(R.string.opencode_files_workspace_set_failed))
+            return
+        }
+        OpenCodeSettings.setWorkspaceDir(activity, current.absolutePath)
+        renderShortcuts()
+        snack(
+            activity.getString(
+                R.string.opencode_files_workspace_set,
+                current.name.ifEmpty { current.absolutePath },
+            ),
+        )
     }
 
     /** Pushing stays an explicit action: it only happens when the user taps the banner button. */
@@ -661,6 +718,8 @@ class FilesScreen(
                 load()
             }
             R.id.action_files_go_to -> showGoToDialog()
+            R.id.action_files_changes -> openGitChanges()
+            R.id.action_files_set_workspace -> setCurrentAsWorkspace()
             R.id.action_files_open_project -> {
                 listener.onOpenProject(current)
                 hide()
@@ -681,8 +740,8 @@ class FilesScreen(
         if (selectionMode) return
         toolbar.menu.clear()
         toolbar.inflateMenu(R.menu.menu_files)
-        toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
-        toolbar.setNavigationContentDescription(R.string.opencode_files_back)
+        toolbar.setNavigationIcon(R.drawable.ic_menu)
+        toolbar.setNavigationContentDescription(R.string.opencode_nav_open)
         toolbar.menu.findItem(R.id.action_files_hidden)?.isChecked = showHidden
         toolbar.tintActionIcons()
     }

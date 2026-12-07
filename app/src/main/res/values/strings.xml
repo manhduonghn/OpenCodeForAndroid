@@ -146,6 +146,30 @@
     <string name="opencode_settings_about">Giới thiệu ứng dụng</string>
     <string name="opencode_settings_open">Mở cài đặt</string>
 
+    <!-- Shared navigation drawer -->
+    <string name="opencode_nav_title">Điều hướng</string>
+    <string name="opencode_nav_subtitle">Workspace &amp; công cụ</string>
+    <string name="opencode_nav_open">Mở menu điều hướng</string>
+    <string name="opencode_nav_close">Đóng menu điều hướng</string>
+    <string name="opencode_nav_chat">Trò chuyện</string>
+    <string name="opencode_nav_chat_desc">Phiên đang mở và lịch sử trò chuyện</string>
+    <string name="opencode_nav_files">Tệp &amp; workspace</string>
+    <string name="opencode_nav_files_desc">Duyệt thư mục, tệp và dự án</string>
+    <string name="opencode_nav_changes">Tệp đã thay đổi</string>
+    <string name="opencode_nav_changes_desc">Xem, commit và push thay đổi</string>
+    <string name="opencode_nav_github">GitHub</string>
+    <string name="opencode_nav_github_desc">Repository, clone và đăng nhập</string>
+    <string name="opencode_nav_terminal">Terminal</string>
+    <string name="opencode_nav_terminal_desc">Shell đang chạy trong nền</string>
+    <string name="opencode_nav_settings">Cài đặt</string>
+    <string name="opencode_nav_settings_desc">Máy chủ, cập nhật và giao diện</string>
+    <string name="opencode_nav_workspace">Workspace</string>
+    <string name="opencode_nav_workspace_checking">Đang kiểm tra thay đổi…</string>
+    <string name="opencode_nav_workspace_clean">%1$s • không có thay đổi</string>
+    <string name="opencode_nav_workspace_changes">%1$s • %2$d tệp thay đổi</string>
+    <string name="opencode_nav_workspace_no_repo">Không phải Git repository</string>
+    <string name="opencode_nav_workspace_no_git">Chưa cài Git</string>
+
     <!-- Current session -->
     <string name="opencode_session_title">Phiên chat</string>
     <string name="opencode_session_desc">Phiên đang mở trong Web UI và các phiên gần đây của server.</string>
@@ -204,7 +228,7 @@
     <string name="opencode_storage_permission_failed">Không mở được màn hình cấp quyền. Hãy bật quyền bộ nhớ cho OpenCode trong Cài đặt.</string>
 
     <!-- Files -->
-    <string name="opencode_files_title">Quản lý tệp</string>
+    <string name="opencode_files_title">Tệp &amp; workspace</string>
     <string name="opencode_files_desc">Duyệt, mở, sao chép, di chuyển, đổi tên và xoá tệp trong thư mục ứng dụng, bộ nhớ trong và thẻ SD.</string>
     <string name="opencode_files_manage">Quản lý</string>
     <string name="opencode_files_dialog_title">Quản lý tệp</string>
@@ -354,6 +378,12 @@
     <string name="opencode_files_git_auto_many">Cập nhật %1$d tệp</string>
     <string name="opencode_files_git_auto_done">Đã tự động commit %1$d tệp (chưa push)</string>
     <string name="opencode_files_git_auto_failed">Tự động commit thất bại: %1$s</string>
+    <string name="opencode_files_git_no_repo">Thư mục này không nằm trong Git repository.</string>
+    <string name="opencode_files_changes">Tệp đã thay đổi</string>
+    <string name="opencode_files_workspace">Workspace</string>
+    <string name="opencode_files_set_workspace">Đặt làm workspace</string>
+    <string name="opencode_files_workspace_set">Đã đặt %1$s làm workspace</string>
+    <string name="opencode_files_workspace_set_failed">Không đặt được workspace.</string>
 
     <!-- Folder picker -->
     <string name="opencode_picker_go">Đi</string>

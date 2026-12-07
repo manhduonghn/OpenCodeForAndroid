@@ -55,6 +55,9 @@ class GithubScreen(
 ) {
 
     interface Listener {
+        /** Show the shared navigation drawer with GitHub highlighted. */
+        fun onOpenNavigation()
+
         /** The GitHub screen is gone; the Files screen below it becomes interactive again. */
         fun onGithubClosed()
 
@@ -239,7 +242,9 @@ class GithubScreen(
         get() = panel.visibility == View.VISIBLE
 
     init {
-        toolbar.setNavigationOnClickListener { goBack() }
+        toolbar.setNavigationIcon(R.drawable.ic_menu)
+        toolbar.setNavigationContentDescription(R.string.opencode_nav_open)
+        toolbar.setNavigationOnClickListener { listener.onOpenNavigation() }
         toolbar.tintActionIcons()
         repoList.layoutManager = LinearLayoutManager(activity)
         repoList.adapter = adapter

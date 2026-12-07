@@ -36,6 +36,9 @@ class GitChangesScreen(
 ) {
 
     interface Listener {
+        /** Show the shared navigation drawer with changed files highlighted. */
+        fun onOpenNavigation()
+
         /** The screen is gone; the destination below it becomes interactive again. */
         fun onGitChangesClosed()
 
@@ -85,7 +88,9 @@ class GitChangesScreen(
         get() = panel.visibility == View.VISIBLE
 
     init {
-        toolbar.setNavigationOnClickListener { goBack() }
+        toolbar.setNavigationIcon(R.drawable.ic_menu)
+        toolbar.setNavigationContentDescription(R.string.opencode_nav_open)
+        toolbar.setNavigationOnClickListener { listener.onOpenNavigation() }
         toolbar.tintActionIcons()
         list.layoutManager = LinearLayoutManager(activity)
         list.adapter = adapter
