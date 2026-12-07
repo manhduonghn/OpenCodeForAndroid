@@ -17,7 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
-import androidx.core.view.ImageViewCompat
+import androidx.core.widget.ImageViewCompat
 import java.io.File
 import java.util.concurrent.Executor
 
