@@ -84,4 +84,4 @@ jobs:
         run: |
           gh release create "$TAG" dist/*.apk \
             --title "OpenCode for Android ${TAG#v}" \
-            --notes "Release build ${TAG} ($(git rev-parse --short HEAD)): the Files chat action opens or creates the session in the folder being browsed; chats started from the start page default to HOME while a project picked there is respected; the server always runs in HOME and no longer restarts for a workspace change; finishing a clone no longer registers an automatic project; the tracked ci_build.log is removed."
+            --notes "Release build ${TAG} ($(git rev-parse --short HEAD)): tool calls are compact inline rows grouped under “Đã dùng N công cụ”, with Code Mode scripts flattened into the calls they made; a floating capsule shows every running shell with live output and a stop button; agent questions paint once with larger, tappable choices; and the transcript follows streaming output until you drag away from the bottom."

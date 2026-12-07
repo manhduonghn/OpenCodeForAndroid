@@ -41,7 +41,7 @@
 | ABI | `arm64` | `$OC_HOME/runtime.json:3` |
 | Application id | `com.opencode.android` | `app/build.gradle.kts:74` |
 | `targetSdk` | 28 trong hồ sơ cũ; bản hiện tại là 36 (shim/loader trong APK) | `app/build.gradle.kts` |
-| `versionCode` / `versionName` | **35** / 1.0.34 | `app/build.gradle.kts:98-99` |
+| `versionCode` / `versionName` | **36** / 2.0.0 | `app/build.gradle.kts:98-99` |
 | `PREFIX` | `/data/data/com.opencode.android/files/usr` | `OpenCodeBootstrap.kt:81` |
 | `DATA_DIR` | `/data/data/com.opencode.android` (**31 ký tự**) | `OpenCodeBootstrap.kt:89` |
 | `HOME` | `/data/data/com.opencode.android/files/home` | `OpenCodeBootstrap.kt:98` |
