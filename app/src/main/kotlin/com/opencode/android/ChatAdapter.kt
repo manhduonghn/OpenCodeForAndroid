@@ -197,8 +197,13 @@ class ChatAdapter(
         }
         content.addView(meta)
         if (row.text.isNotBlank()) {
+            val onContainer = MaterialColors.getColor(
+                context,
+                com.google.android.material.R.attr.colorOnPrimaryContainer,
+                ChatUi.onSurface(context),
+            )
             content.addView(
-                ChatUi.text(context, row.text, 15f, ChatUi.onSurface(context)).apply {
+                ChatUi.text(context, row.text, 15f, onContainer).apply {
                     setTextIsSelectable(true)
                     setPadding(0, dp(context, 4), 0, 0)
                 },
@@ -449,7 +454,7 @@ class ChatAdapter(
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(ChatUi.onSurface(context))
             setLineSpacing(dp(context, 2).toFloat(), 1f)
-            text = segment.code.trimEnd()
+            text = ChatUi.stripTerminalControl(segment.code).trimEnd()
             setTextIsSelectable(true)
             setHorizontallyScrolling(true)
             setPadding(0, dp(context, 4), dp(context, 4), 0)
@@ -615,8 +620,12 @@ class ChatAdapter(
         if (open) {
             content.addView(
                 ChatUi.markdown(context, row.text, 13f, ChatUi.onSurfaceVariant(context)).apply {
-                    setTextIsSelectable(true)
                     setPadding(0, dp(context, 8), 0, 0)
+                    setOnLongClickListener {
+                        ChatUi.copy(context, "OpenCode", row.text)
+                        listener.onCopied("Đã sao chép suy luận.")
+                        true
+                    }
                 },
             )
         } else {
@@ -1170,10 +1179,25 @@ class ChatAdapter(
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(ChatUi.text(context, row.title.orEmpty(), 14f, tint).apply { setTypeface(typeface, Typeface.BOLD) })
-        titleCol.addView(ChatUi.text(context, row.text, 13f, if (row.isError) tint else ChatUi.onSurface(context)).apply {
-            setTextIsSelectable(true)
-            setPadding(0, dp(context, 4), 0, 0)
-        })
+        val bodyColor = if (row.isError) tint else ChatUi.onSurface(context)
+        titleCol.addView(
+            if (row.isError) {
+                // Error text is often a stack trace: keep it plain so partial selection still works.
+                ChatUi.text(context, row.text, 13f, bodyColor).apply {
+                    setTextIsSelectable(true)
+                    setPadding(0, dp(context, 4), 0, 0)
+                }
+            } else {
+                ChatUi.markdown(context, row.text, 13f, bodyColor).apply {
+                    setPadding(0, dp(context, 4), 0, 0)
+                    setOnLongClickListener {
+                        ChatUi.copy(context, "OpenCode", row.text)
+                        listener.onCopied("Đã sao chép thông báo.")
+                        true
+                    }
+                }
+            },
+        )
         header.addView(titleCol)
         content.addView(header)
         if (row.isError) {

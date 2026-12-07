@@ -3,7 +3,6 @@ package com.opencode.android
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.text.Html
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
@@ -29,11 +28,25 @@ import com.google.android.material.color.MaterialColors
  */
 object ChatMarkdown {
 
-    /** Markdown to clickable text. Falls back to the raw text when the renderer is surprised. */
-    fun toSpanned(markdown: String): Spanned = try {
-        Html.fromHtml(MarkdownRenderer.render(markdown), Html.FROM_HTML_MODE_COMPACT)
+    /**
+     * Markdown to rich text for the chat transcript. The native renderer keeps headings, lists,
+     * quotes, tables, inline code and links as real spans, so the result stays crisp in both
+     * themes and never needs a WebView.
+     */
+    fun toSpanned(context: Context, markdown: String, color: Int): Spanned = try {
+        ChatMarkdownRenderer.render(context, markdown, color)
     } catch (e: Exception) {
-        Html.fromHtml(android.text.TextUtils.htmlEncode(markdown).replace("\n", "<br>"))
+        // A surprising payload should still be readable rather than blank the transcript.
+        SpannableStringBuilder(markdown).apply {
+            if (isNotEmpty()) {
+                setSpan(
+                    ForegroundColorSpan(color),
+                    0,
+                    length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+        }
     }
 }
 
@@ -228,21 +241,21 @@ object ChatUi {
         streaming: Boolean = false,
     ): TextView {
         val body = if (streaming) StreamingTextView(context) else TextView(context)
-        body.text = ChatMarkdown.toSpanned(value)
+        body.text = ChatMarkdown.toSpanned(context, value, color)
         body.setTextColor(color)
         body.setLinkTextColor(primary(context))
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
         body.movementMethod = LinkMovementMethod.getInstance()
-        body.setLineSpacing(dp(context, 3).toFloat(), 1f)
+        body.setLineSpacing(dp(context, 4).toFloat(), 1.05f)
+        body.breakStrategy = android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
         body.highlightColor = withAlpha(primary(context), 0x33)
-        android.text.util.Linkify.addLinks(body, android.text.util.Linkify.WEB_URLS)
         if (body is StreamingTextView) body.setStreaming(true)
         return body
     }
 
     fun code(context: Context, value: String): TextView = text(
         context,
-        value,
+        stripTerminalControl(value),
         12f,
         onSurfaceVariant(context),
         mono = true,
@@ -254,6 +267,16 @@ object ChatUi {
         setBackgroundColor(surfaceContainerHighest(context))
         setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8))
     }
+
+    /**
+     * Tool output often carries SGR colour codes from the shell. They are meaningless in a
+     * TextView (and render as stray glyphs), so drop CSI/OSC sequences before painting.
+     */
+    fun stripTerminalControl(value: String): String =
+        value.replace(ansiOsc, "").replace(ansiCsi, "")
+
+    private val ansiCsi = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
+    private val ansiOsc = Regex("\u001B\\].*?(?:\u0007|\u001B\\\\)")
 
     /**
      * A unified diff with the lines coloured the way a code review reads them: additions green,
