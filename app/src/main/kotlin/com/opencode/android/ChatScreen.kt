@@ -49,6 +49,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -81,6 +82,8 @@ class ChatScreen(
         fun onOpenTerminal()
         /** Open the settings destination. */
         fun onOpenSettings()
+        /** Start or stop the local OpenCode server. */
+        fun onSetServerRunning(running: Boolean)
     }
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -182,6 +185,9 @@ class ChatScreen(
     private val drawer = LinearLayout(activity)
     private val drawerSearch = EditText(activity)
     private val drawerStatus = TextView(activity)
+    private val drawerServerDot = View(activity)
+    private val drawerServerLabel = TextView(activity)
+    private val drawerServerSwitch = MaterialSwitch(activity)
     private val drawerList = RecyclerView(activity)
     private val drawerEmpty = TextView(activity)
     private val sessionAdapter = SessionListAdapter(activity) { picked ->
@@ -191,6 +197,20 @@ class ChatScreen(
     private var drawerOpen = false
     private var drawerQuery = ""
     private var drawerLoading = false
+
+    /** Optimistic drawer switch position while start/stop propagates through the supervisor. */
+    private var pendingServerToggle: Boolean? = null
+
+    /** Permission ids already answered by the auto-approve setting, so a slow server is asked once. */
+    private val autoApprovedPermissions = HashSet<String>()
+
+    /** Tool actions the auto-approve setting may answer without showing a prompt. */
+    private val autoApproveActions = setOf(
+        "webfetch", "web_fetch", "websearch", "web_search", "google_search", "search_web",
+        "http", "curl", "fetch", "webopen", "open_url",
+        "read", "view", "cat", "read_file", "list", "ls", "dir", "list_files",
+        "glob", "find", "grep", "ripgrep", "codesearch", "search_code", "search",
+    )
 
     private val adapter = ChatAdapter(activity, object : ChatAdapter.Listener {
         override fun onPermission(request: PermissionRequest, decision: String) =
@@ -325,6 +345,14 @@ class ChatScreen(
         }
     }
 
+    /** Repaint the drawer's server badge whenever the supervisor changes phase. */
+    private val runtimeListener: (RuntimeState) -> Unit = {
+        post {
+            if (released) return@post
+            updateServerStatus()
+        }
+    }
+
     init {
         buildUi()
         container.addView(
@@ -335,6 +363,7 @@ class ChatScreen(
             ),
         )
         root.visibility = View.GONE
+        RuntimeStateHolder.addListener(runtimeListener)
     }
 
     // ------------------------------------------------------------------ public API
@@ -432,6 +461,8 @@ class ChatScreen(
             val runningNow = runCatching { clean in active.activeSessionIds() }
                 .getOrDefault(info.running)
             val family = sessionFamily(active, clean, permissions, forms)
+            val visiblePermissions =
+                filterAutoApprovedPermissions(active, permissions.filter { it.sessionID in family })
             post {
                 if (released || token != requestToken) return@post
                 // Events for the session being left may have arrived while this page loaded.
@@ -444,7 +475,7 @@ class ChatScreen(
                 olderCursor = page.nextCursor
                 familyIds = family
                 restoreDraft(clean)
-                pendingPermissions = permissions.filter { it.sessionID in family }
+                pendingPermissions = visiblePermissions
                 pendingForms = forms.filter { it.sessionID in family || it.sessionID == "global" }
                 pendingInputs = inbox
                 loading = false
@@ -528,6 +559,7 @@ class ChatScreen(
         saveDraft()
         cancelDictation()
         released = true
+        RuntimeStateHolder.removeListener(runtimeListener)
         reportChatVisible()
         updateScreenAwake(false)
         handler.removeCallbacksAndMessages(null)
@@ -1111,6 +1143,36 @@ class ChatScreen(
         header.addView(iconButton(R.drawable.ic_close, "Đóng danh sách phiên") { closeDrawer() })
         drawer.addView(header)
 
+        val serverRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(2), dp(12), dp(10))
+        }
+        drawerServerDot.apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(ChatUi.outline(activity))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
+                marginEnd = dp(10)
+            }
+        }
+        serverRow.addView(drawerServerDot)
+        drawerServerLabel.apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(ChatUi.onSurfaceVariant(activity))
+            text = "Máy chủ đang khởi động…"
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        serverRow.addView(drawerServerLabel)
+        drawerServerSwitch.apply {
+            text = ""
+            contentDescription = activity.getString(R.string.opencode_server_toggle)
+            isChecked = false
+        }
+        serverRow.addView(drawerServerSwitch)
+        drawer.addView(serverRow)
+
         drawerStatus.apply {
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
             setTextColor(ChatUi.onSurfaceVariant(activity))
@@ -1290,11 +1352,12 @@ class ChatScreen(
         drawerStatus.text = "Đang tải cuộc trò chuyện…"
         updateDrawerSessions()
         background {
-            val list = runCatching { active.sessions() }.getOrDefault(emptyList())
+            val result = runCatching { active.sessions() }
             post {
                 if (released) return@post
                 drawerLoading = false
-                sessions = list
+                // A stopped server must not wipe the cached list the drawer is still showing.
+                if (result.isSuccess) sessions = result.getOrDefault(emptyList())
                 updateDrawerSessions()
             }
         }
@@ -1326,6 +1389,56 @@ class ChatScreen(
             isRunning() -> "● Đang chạy · ${open.displayTitle}"
             else -> "${sessions.size} cuộc trò chuyện · sẵn sàng"
         }
+        updateServerStatus()
+    }
+
+    /** Reflect the local server state in the drawer header and toggle. */
+    private fun updateServerStatus() {
+        val state = RuntimeStateHolder.state
+        val actualRunning = state.phase == RuntimePhase.HEALTHY ||
+            state.phase == RuntimePhase.STARTING ||
+            state.phase == RuntimePhase.DEGRADED ||
+            state.phase == RuntimePhase.RESTARTING
+        // Keep the switch where the user put it until the supervisor reports the new phase.
+        val pending = pendingServerToggle
+        if (pending != null && pending == actualRunning) pendingServerToggle = null
+        val shownRunning = pendingServerToggle ?: actualRunning
+        val label = when (state.phase) {
+            RuntimePhase.HEALTHY -> activity.getString(R.string.opencode_server_status_running)
+            RuntimePhase.STARTING, RuntimePhase.RESTARTING, RuntimePhase.PREPARING ->
+                activity.getString(R.string.opencode_server_status_starting)
+            RuntimePhase.DEGRADED -> activity.getString(R.string.opencode_server_status_degraded)
+            RuntimePhase.STOPPED, RuntimePhase.ABSENT ->
+                activity.getString(R.string.opencode_server_status_stopped)
+        }
+        val dotColor = when (state.phase) {
+            RuntimePhase.HEALTHY -> ChatUi.primary(activity)
+            RuntimePhase.STARTING, RuntimePhase.RESTARTING, RuntimePhase.PREPARING -> ChatUi.warning(activity)
+            RuntimePhase.DEGRADED -> ChatUi.error(activity)
+            RuntimePhase.STOPPED, RuntimePhase.ABSENT -> ChatUi.outline(activity)
+        }
+        drawerServerLabel.text = label
+        drawerServerLabel.setTextColor(
+            if (shownRunning) ChatUi.onSurface(activity) else ChatUi.onSurfaceVariant(activity),
+        )
+        (drawerServerDot.background as? GradientDrawable)?.setColor(dotColor)
+            ?: run { drawerServerDot.setBackgroundColor(dotColor) }
+        drawerServerSwitch.setOnCheckedChangeListener(null)
+        drawerServerSwitch.isChecked = shownRunning
+        drawerServerSwitch.setOnCheckedChangeListener { _, checked ->
+            pendingServerToggle = checked
+            listener.onSetServerRunning(checked)
+            // A start/stop that never reaches the supervisor must not leave the switch stuck.
+            handler.removeCallbacks(serverToggleTimeout)
+            handler.postDelayed(serverToggleTimeout, 4_000L)
+            updateServerStatus()
+        }
+    }
+
+    private val serverToggleTimeout = Runnable {
+        if (released) return@Runnable
+        pendingServerToggle = null
+        updateServerStatus()
     }
 
     /** A full-width row of the drawer. */
@@ -2278,6 +2391,8 @@ class ChatScreen(
             val runningNow = runCatching { id in active.activeSessionIds() }
                 .getOrDefault(info.running)
             val family = sessionFamily(active, id, permissions, forms)
+            val visiblePermissions =
+                filterAutoApprovedPermissions(active, permissions.filter { it.sessionID in family })
             post {
                 refreshing = false
                 // A refresh that started for the previous transcript must not write its rows
@@ -2290,14 +2405,13 @@ class ChatScreen(
                 if (olderRows.isEmpty()) olderCursor = page.nextCursor
                 familyIds = family
                 syncShellFollowers()
-                val nextPermissions = permissions.filter { it.sessionID in family }
                 val nextForms = forms.filter { it.sessionID in family || it.sessionID == "global" }
                 // A question/permission that just arrived is the one thing the user has to act on;
                 // bring the transcript down to it instead of leaving it below the fold.
                 val attentionGrew =
-                    nextPermissions.size + nextForms.size > pendingPermissions.size + pendingForms.size
+                    visiblePermissions.size + nextForms.size > pendingPermissions.size + pendingForms.size
                 if (attentionGrew) stickToBottom = true
-                pendingPermissions = nextPermissions
+                pendingPermissions = visiblePermissions
                 pendingForms = nextForms
                 pendingInputs = inbox
                 connected = true
@@ -3998,6 +4112,41 @@ class ChatScreen(
         if (!hasForeign) return setOf(id)
         val descendants = runCatching { active.descendantSessionIds(id) }.getOrDefault(emptySet())
         return descendants + id
+    }
+
+    /**
+     * Answer search and read-only tool permission prompts automatically when the user opted in,
+     * so the agent can look things up without interrupting the conversation. Writes and commands
+     * keep asking. Returns the prompts that still need a human. Runs on [executor], like the rest
+     * of the network work.
+     */
+    private fun filterAutoApprovedPermissions(
+        active: ChatClient,
+        permissions: List<PermissionRequest>,
+    ): List<PermissionRequest> {
+        if (!OpenCodeSettings.autoApprovePermissions(activity)) return permissions
+        val remaining = ArrayList<PermissionRequest>()
+        permissions.forEach { permission ->
+            if (!canAutoApprove(permission.action)) {
+                remaining += permission
+                return@forEach
+            }
+            if (!autoApprovedPermissions.add(permission.id)) return@forEach
+            val answered = runCatching {
+                active.replyPermission(permission.sessionID, permission.id, "once")
+            }.isSuccess
+            // A failed reply stays pending and is retried on the next refresh.
+            if (!answered) autoApprovedPermissions.remove(permission.id)
+        }
+        return remaining
+    }
+
+    /** Search and read-only tools are safe to answer automatically; writes still ask. */
+    private fun canAutoApprove(action: String): Boolean {
+        val key = action.trim().lowercase(Locale.getDefault())
+        if (key.isEmpty()) return false
+        if (key in autoApproveActions) return true
+        return key.contains("search") || key.contains("fetch") || key.contains("read")
     }
 
     private fun replyPermission(request: PermissionRequest, decision: String) {

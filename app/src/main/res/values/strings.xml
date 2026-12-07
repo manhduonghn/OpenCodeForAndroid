@@ -64,14 +64,6 @@
     <string name="opencode_about">Giới thiệu</string>
     <string name="opencode_about_message">Ứng dụng: %1$s\nOpenCode: %2$s\n\nCoding agent chạy ngay trên thiết bị.</string>
     <string name="opencode_about_version_unknown">chưa cài đặt</string>
-    <string name="opencode_restart_title">Khởi động lại server?</string>
-    <string name="opencode_restart_message">Server sẽ khởi động lại. Phiên đang mở được kết nối lại khi server sẵn sàng.</string>
-    <string name="opencode_restart_action">Khởi động lại</string>
-    <string name="opencode_stop_title">Dừng server?</string>
-    <string name="opencode_stop_message">Server sẽ ngừng chạy. Mở lại ứng dụng để khởi động server.</string>
-    <string name="opencode_stop_action">Dừng server</string>
-    <string name="opencode_restarting">Đang khởi động lại server…</string>
-    <string name="opencode_stopping">Đang dừng server…</string>
 
     <!-- Notification -->
     <string name="opencode_server_channel">OpenCode server</string>
@@ -138,7 +130,15 @@
     <string name="opencode_settings_close">Đóng</string>
     <string name="opencode_settings_subtitle">Phiên chat, chạy nền, bộ nhớ và cập nhật</string>
     <string name="opencode_settings_section_opencode">OpenCode</string>
+    <string name="opencode_settings_section_agent">Agent &amp; công cụ</string>
     <string name="opencode_settings_section_server">Máy chủ</string>
+    <string name="opencode_settings_auto_approve">Tự động chấp nhận công cụ tìm kiếm</string>
+    <string name="opencode_settings_auto_approve_desc">Tự động cho phép agent tìm kiếm web và đọc tệp mà không hỏi bạn mỗi lần. Ghi tệp và chạy lệnh vẫn sẽ hỏi.</string>
+    <string name="opencode_server_status_running">Máy chủ đang chạy</string>
+    <string name="opencode_server_status_starting">Máy chủ đang khởi động…</string>
+    <string name="opencode_server_status_degraded">Máy chủ đang chậm</string>
+    <string name="opencode_server_status_stopped">Máy chủ đã dừng</string>
+    <string name="opencode_server_toggle">Bật/tắt máy chủ</string>
     <string name="opencode_settings_section_info">Thông tin</string>
     <string name="opencode_settings_section_editor">Trình sửa</string>
     <string name="opencode_settings_app_version">Phiên bản ứng dụng</string>

@@ -152,6 +152,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
     private lateinit var watchdogSwitch: MaterialSwitch
     private lateinit var keepAliveHelpButton: Button
     private lateinit var editorWordWrapSwitch: MaterialSwitch
+    private lateinit var autoApproveSwitch: MaterialSwitch
     private lateinit var infoAppVersion: TextView
     private lateinit var infoOpencodeVersion: TextView
 
@@ -360,6 +361,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
                 override fun onOpenSettings() {
                     openSettings()
                 }
+
+                override fun onSetServerRunning(running: Boolean) {
+                    if (running) startServerFromUi() else stopServerFromUi()
+                }
             },
         )
 
@@ -413,9 +418,11 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         }
 
         // Make sure the OpenCode server is running. Opening the activity is an explicit start
-        // and overrides a previous Stop.
-        OpenCodeSettings.setStoppedByUser(this, false)
-        startServerService()
+        // and overrides a previous Stop, but a rotation must not undo a Stop from the drawer.
+        if (RuntimeStateHolder.state.phase != RuntimePhase.STOPPED) {
+            OpenCodeSettings.setStoppedByUser(this, false)
+            startServerService()
+        }
         // The watchdog only needs to be scheduled once, ensureScheduled is idempotent.
         OpenCodeWatchdog.ensureScheduled(this)
         // Keep ~/storage/shared and ~/storage/sdcardN available to the terminal/agent even though
@@ -475,6 +482,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         watchdogSwitch = findViewById(R.id.watchdog_switch)
         keepAliveHelpButton = findViewById(R.id.keepalive_help_button)
         editorWordWrapSwitch = findViewById(R.id.settings_editor_word_wrap)
+        autoApproveSwitch = findViewById(R.id.settings_auto_approve)
         infoAppVersion = findViewById(R.id.info_app_version)
         infoOpencodeVersion = findViewById(R.id.info_opencode_version)
 
@@ -652,8 +660,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             },
             { storageAccessController.request() },
         )
-        findViewById<View>(R.id.settings_restart).setOnClickListener { confirmRestartServer() }
-        findViewById<View>(R.id.settings_stop).setOnClickListener { confirmStopServer() }
         findViewById<View>(R.id.info_about).setOnClickListener { showAbout() }
 
         updatesCheck.setOnClickListener { updatesController.check() }
@@ -683,6 +689,10 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         editorWordWrapSwitch.setOnCheckedChangeListener { _, checked ->
             if (suppressSettingsCallbacks) return@setOnCheckedChangeListener
             OpenCodeSettings.setEditorWordWrap(this, checked)
+        }
+        autoApproveSwitch.setOnCheckedChangeListener { _, checked ->
+            if (suppressSettingsCallbacks) return@setOnCheckedChangeListener
+            OpenCodeSettings.setAutoApprovePermissions(this, checked)
         }
 
         onBackPressedDispatcher.addCallback(
@@ -941,70 +951,50 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
             .show()
     }
 
-    private fun confirmRestartServer() {
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.opencode_restart_title)
-            .setMessage(R.string.opencode_restart_message)
-            .setPositiveButton(R.string.opencode_restart_action) { _, _ -> restartServer() }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    private fun restartServer() {
+    /**
+     * Start the server from the drawer switch. When the transcript is already on screen the chat
+     * stays visible and its event stream reconnects by itself, so the same switch can stop and
+     * start the server without losing the drawer.
+     */
+    private fun startServerFromUi() {
         OpenCodeSettings.setStoppedByUser(this, false)
-        val sessionId = (if (::chatScreen.isInitialized) chatScreen.currentSessionId() else null)
-            ?: OpenCodeSettings.lastSessionId(this)
-        if (::chatScreen.isInitialized) chatScreen.hide()
-        showStatusPane()
-        pageLoaded = false
-        viewModel.webReady = false
-        viewModel.transportDown = false
-        waitingForInstall = false
-        loadFailures = 0
-        probeFailures = 0
-        pendingSessionId = sessionId
-        gateway.reloadPassword()
-        bootStepper.clearFailure()
-        showBootStage(BootStage.SERVER)
-        showBootPanel(
-            getString(R.string.opencode_restarting),
-            getString(R.string.opencode_reconnecting),
-        )
-        updateStatusSubtitle(ConnectionState.STARTING)
-        handler.removeCallbacks(bootTimeout)
-        handler.removeCallbacks(transportWatchdog)
-        handler.removeCallbacks(poll)
-        try {
-            val intent = Intent(this, OpenCodeService::class.java)
-                .putExtra("action", OpenCodeService.ACTION_RESTART)
-            startForegroundService(intent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not restart the server", e)
+        if (pageLoaded) {
+            updateStatusSubtitle(ConnectionState.STARTING)
+            startServerService()
+            return
         }
-        // Give the service a moment to replace the process before pairing again.
-        handler.postDelayed(poll, 800)
-    }
-
-    private fun confirmStopServer() {
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.opencode_stop_title)
-            .setMessage(R.string.opencode_stop_message)
-            .setPositiveButton(R.string.opencode_stop_action) { _, _ -> stopServer() }
-            .setNegativeButton(android.R.string.cancel, null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.setTextColor(
-                MaterialColors.getColor(
-                    this,
-                    androidx.appcompat.R.attr.colorError,
-                    ContextCompat.getColor(this, R.color.oc_error),
-                ),
+        // A running install means we must not start the service yet.
+        waitingForInstall = !OpenCodeBootstrap.isRuntimeComplete()
+        if (waitingForInstall) {
+            statusRetry.visibility = View.GONE
+            statusProgress.visibility = View.VISIBLE
+            bootStepper.clearFailure()
+            showBootStage(BootStage.ENVIRONMENT)
+            showBootPanel(
+                getString(R.string.opencode_preparing),
+                getString(R.string.opencode_preparing_detail),
             )
+            OpenCodeBootstrap.setupIfNeeded(this, null)
+        } else {
+            bootStepper.clearFailure()
+            showBootStage(BootStage.SERVER)
+            showBootPanel(
+                getString(R.string.opencode_starting),
+                getString(R.string.opencode_preparing_detail),
+            )
+            startServerService()
         }
-        dialog.show()
+        showStatusPane()
+        updateStatusSubtitle(ConnectionState.STARTING)
+        handler.removeCallbacks(poll)
+        handler.post(poll)
     }
 
-    private fun stopServer() {
+    /**
+     * Stop the server from the drawer switch. The chat stays on screen with its disconnected
+     * banner so the switch is still reachable and can start the server again.
+     */
+    private fun stopServerFromUi() {
         OpenCodeSettings.setStoppedByUser(this, true)
         try {
             val intent = Intent(this, OpenCodeService::class.java)
@@ -1013,7 +1003,11 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         } catch (e: Exception) {
             Log.w(TAG, "Could not stop the server", e)
         }
-        pageLoaded = false
+        updateStatusSubtitle(ConnectionState.STOPPED)
+        if (pageLoaded) {
+            showSnack(getString(R.string.opencode_notification_stopped))
+            return
+        }
         viewModel.webReady = false
         viewModel.transportDown = false
         waitingForInstall = false
@@ -1029,7 +1023,6 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         )
         statusProgress.visibility = View.GONE
         statusRetry.visibility = View.VISIBLE
-        updateStatusSubtitle(ConnectionState.STOPPED)
         handler.removeCallbacks(bootTimeout)
         handler.removeCallbacks(transportWatchdog)
         handler.removeCallbacks(poll)
@@ -1042,6 +1035,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         bootStartSwitch.isChecked = OpenCodeSettings.bootStartEnabled(this)
         watchdogSwitch.isChecked = OpenCodeSettings.watchdogEnabled(this)
         editorWordWrapSwitch.isChecked = OpenCodeSettings.editorWordWrap(this)
+        autoApproveSwitch.isChecked = OpenCodeSettings.autoApprovePermissions(this)
         suppressSettingsCallbacks = false
 
         infoAppVersion.text = BuildConfig.VERSION_NAME

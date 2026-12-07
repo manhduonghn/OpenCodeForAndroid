@@ -49,6 +49,7 @@ object OpenCodeSettings {
     private const val KEY_EDITOR_LANGUAGES = "editor_language_overrides"
     private const val KEY_CHAT_DRAFT_PREFIX = "chat_draft_"
     private const val KEY_CHAT_READ_PREFIX = "chat_read_"
+    private const val KEY_AUTO_APPROVE_PERMISSIONS = "auto_approve_permissions"
 
     private fun prefs(context: Context) = AppPreferences.store(context)
 
@@ -139,6 +140,18 @@ object OpenCodeSettings {
         val normalized = id.trim()
         if (!normalized.startsWith("ses_")) return
         prefs(context).edit().putString(KEY_LAST_SESSION, normalized).apply()
+    }
+
+    /**
+     * When enabled, search and read-only tool permission prompts (websearch/webfetch/read/...) are
+     * answered with "once" automatically so the agent can look things up without interrupting the
+     * user. Writes and shell commands keep asking.
+     */
+    fun autoApprovePermissions(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_APPROVE_PERMISSIONS, false)
+
+    fun setAutoApprovePermissions(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_APPROVE_PERMISSIONS, enabled).apply()
     }
 
     /** The unsent composer text of one session, empty when it has no draft. */

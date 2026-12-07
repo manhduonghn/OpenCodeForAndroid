@@ -454,6 +454,40 @@
                     android:textAppearance="@style/TextAppearance.OpenCode.BodyMedium" />
             </LinearLayout>
 
+            <!-- Agent tools -->
+            <TextView
+                style="@style/Widget.OpenCode.SectionHeader"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_xl"
+                android:layout_marginBottom="@dimen/spacing_sm"
+                android:text="@string/opencode_settings_section_agent" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="@dimen/card_padding">
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/settings_auto_approve"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:text="@string/opencode_settings_auto_approve"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textAppearance="@style/TextAppearance.OpenCode.BodyMedium" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/opencode_settings_auto_approve_desc"
+                    android:textColor="?attr/colorOutline"
+                    android:textAppearance="@style/TextAppearance.OpenCode.BodySmall" />
+            </LinearLayout>
+
             <!-- Server / battery -->
             <TextView
                 style="@style/Widget.OpenCode.SectionHeader"
@@ -582,32 +616,6 @@
                     android:minHeight="40dp"
                     android:minWidth="0dp"
                     android:text="@string/opencode_battery_keepalive_help" />
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:layout_marginTop="@dimen/spacing_md"
-                    android:background="?attr/colorOutlineVariant" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/settings_restart"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/spacing_sm"
-                    android:minHeight="@dimen/touch_target"
-                    android:minWidth="0dp"
-                    android:text="@string/opencode_notification_action_restart" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/settings_stop"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:minHeight="@dimen/touch_target"
-                    android:minWidth="0dp"
-                    android:text="@string/opencode_stop_action"
-                    android:textColor="?attr/colorError" />
 
             </LinearLayout>
 
