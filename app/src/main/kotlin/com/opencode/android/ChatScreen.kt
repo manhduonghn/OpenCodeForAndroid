@@ -1171,17 +1171,7 @@ class ChatScreen(
             override fun afterTextChanged(s: Editable?) = Unit
         })
 
-        drawer.addView(
-            drawerActionRow(
-                R.drawable.ic_note_add,
-                "Cuộc trò chuyện mới",
-                "Bắt đầu trong thư mục đang mở",
-            ) {
-                closeDrawer()
-                createNewSession()
-            },
-        )
-        drawer.addView(drawerDivider())
+
 
         val listFrame = FrameLayout(activity).apply {
             layoutParams = LinearLayout.LayoutParams(
