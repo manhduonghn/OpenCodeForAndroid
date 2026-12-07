@@ -333,6 +333,12 @@ consecutive tools under a “Đã dùng N công cụ” header with a breakdown 
 shell command are never mistaken for one another; `docs/FEATURE_PARITY.md`
 tracks the remaining differences from the reference client.
 
+While a shell is running, a floating capsule sits over the transcript with the
+command it started. Tapping it opens the live capture in a bottom sheet with a
+**Dừng** button; the sheet reads what the server still holds, then deletes the
+shell, so a command that hangs or ignores its own failures cannot run forever.
+Several running shells open as a list, each with its own stop action.
+
 When the model asks the user to choose (the `question` tool), the server exposes the
 request as a form. A one-field question is answered inline: its options are painted
 directly in the transcript card, and tapping one sends the answer. Multiselect and

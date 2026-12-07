@@ -190,6 +190,11 @@ class ChatClient(
         )
     }
 
+    /** Terminates the shell and discards its retained output, like the server's DELETE route. */
+    fun stopShell(shellID: String, directory: String) {
+        send("DELETE", "/api/shell/${encode(shellID)}${location(directory)}", null)
+    }
+
     /**
      * How the newest settled turn of [sessionID] ended. The background notifier calls this after
      * `/api/session/active` reports that the run left the active set; it reads the real message

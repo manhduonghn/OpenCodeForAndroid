@@ -126,6 +126,8 @@ class ChatScreen(
     private val attachmentsScroll = HorizontalScrollView(activity)
     private val attachmentsRow = LinearLayout(activity)
     private val jumpButton = MaterialButton(activity)
+    private val shellPill = ShellActivityPill(activity) { openShellOutput() }
+    private var shellSheet: ShellOutputSheet? = null
     private val pendingAttachments = ArrayList<PendingAttachment>()
     private val attachmentLauncher = (activity as? androidx.activity.ComponentActivity)?.let { component ->
         component.activityResultRegistry.register(
@@ -405,6 +407,7 @@ class ChatScreen(
         updateScreenAwake(false)
         stopStream()
         stopShellFollowers()
+        dismissShellSheet()
     }
 
     fun pause() {
@@ -414,6 +417,7 @@ class ChatScreen(
         updateScreenAwake(false)
         stopStream()
         stopShellFollowers()
+        dismissShellSheet()
     }
 
     fun resume() {
@@ -435,6 +439,7 @@ class ChatScreen(
         if (!clean.startsWith("ses_")) return
         val active = client ?: return
         if (!keepStack) sessionStack.clear()
+        dismissShellSheet()
         // A notification tap can open a session while the chat is hidden behind another screen;
         // make sure the transcript is the visible layer and its live events are subscribed.
         root.visibility = View.VISIBLE
@@ -565,6 +570,7 @@ class ChatScreen(
         handler.removeCallbacksAndMessages(null)
         stopStream()
         clearLiveTools()
+        dismissShellSheet()
         attachmentLauncher?.unregister()
         micPermissionLauncher?.unregister()
         speechIntentLauncher?.unregister()
@@ -695,6 +701,19 @@ class ChatScreen(
             FrameLayout.LayoutParams(dp(44), dp(44), Gravity.BOTTOM or Gravity.END).apply {
                 rightMargin = dp(16)
                 bottomMargin = dp(14)
+            },
+        )
+        // Running shells get a floating capsule over the transcript: their row can be grouped or
+        // scrolled away, and the command still needs a visible stop.
+        transcriptFrame.addView(
+            shellPill,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.START,
+            ).apply {
+                bottomMargin = dp(14)
+                leftMargin = dp(16)
             },
         )
         column.addView(transcriptFrame)
@@ -1595,6 +1614,7 @@ class ChatScreen(
         val rows = composeRows()
         adapter.submit(rows)
         updateJumpButton()
+        updateShellPill()
 
         val showEmpty = rows.isEmpty()
         fadeView(emptyView, showEmpty)
@@ -2679,6 +2699,74 @@ class ChatScreen(
         shellFollowers.clear()
     }
 
+    // ------------------------------------------------------------------ running shells
+
+    /** The shells the server is still running, newest first, from REST rows and live overlays. */
+    private fun collectRunningShells(): List<RunningShell> {
+        val base = ArrayList<ChatRow>(olderRows.size + latestRows.size)
+        base += olderRows
+        base += latestRows
+        return ChatShells.collect(base, liveTools, finishedShells)
+    }
+
+    private fun updateShellPill() {
+        shellPill.bind(collectRunningShells())
+    }
+
+    private fun openShellOutput() {
+        val api = client ?: return
+        val active = session ?: return
+        if (shellSheet?.isShowing == true) return
+        val shells = collectRunningShells()
+        if (shells.isEmpty()) {
+            updateShellPill()
+            return
+        }
+        shellSheet = ShellOutputSheet(
+            activity = activity,
+            client = api,
+            directory = active.directory,
+            shells = shells,
+            onStopped = ::onShellStopped,
+            onDismissed = { shellSheet = null },
+        ).also { it.show() }
+    }
+
+    private fun dismissShellSheet() {
+        shellSheet?.dismiss()
+        shellSheet = null
+    }
+
+    /** The sheet stopped a shell: settle its row now and let REST confirm the server state. */
+    private fun onShellStopped(shellID: String) {
+        if (released) return
+        finishedShells += shellID
+        val iter = shellFollowers.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.value.shellID == shellID) {
+                entry.value.stop()
+                iter.remove()
+            }
+        }
+        val now = System.currentTimeMillis()
+        for ((key, call) in liveTools.entries.toList()) {
+            if (call.shellID != shellID) continue
+            liveTools[key] = if (call.running) {
+                call.copy(
+                    status = "error",
+                    shellStatus = "exited",
+                    error = call.error ?: "Đã dừng lệnh",
+                    completedAt = now,
+                )
+            } else {
+                call.copy(shellStatus = "exited")
+            }
+        }
+        scheduleLiveRender()
+        scheduleRefresh(300)
+    }
+
     private fun clearLiveTools() {
         stopShellFollowers()
         liveTools.clear()
@@ -3432,6 +3520,7 @@ class ChatScreen(
             ?: OpenCodeSettings.workspaceDir(activity)
         saveDraft()
         cancelDictation()
+        dismissShellSheet()
         background {
             val created = active.createSession(directory)
             post {

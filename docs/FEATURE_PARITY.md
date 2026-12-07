@@ -59,7 +59,7 @@ marked `n/a` rather than "missing".
 |---|---|---|
 | User/assistant text, Markdown, code | Done | Native `MarkdownRenderer` |
 | Reasoning / thinking blocks | Done | Collapsible |
-| Tool rows (shell, patches, todos) | Done | Compact inline rows grouped under “Đã dùng N công cụ”, with a per-kind glyph and one-line target; the body opens the shell output, unified diff or todo list. Code Mode `execute` calls are flattened into the `metadata.toolCalls` they ran, and `metadata.files` changes keep an Edit row. |
+| Tool rows (shell, patches, todos) | Done | Compact inline rows grouped under “Đã dùng N công cụ”, with a per-kind glyph and one-line target; the body opens the shell output, unified diff or todo list. Code Mode `execute` calls are flattened into the `metadata.toolCalls` they ran, and `metadata.files` changes keep an Edit row. A running shell also gets a floating capsule that opens its live output sheet with a stop button (`DELETE /api/shell/{id}`); several shells open as a list. |
 | File/image attachments in prompts | Done | `data:` URIs + `displayText` |
 | Live streaming refresh | Done | SSE + debounced transcript read |
 | Token/cost/duration footer | Done | On the final assistant text part |
