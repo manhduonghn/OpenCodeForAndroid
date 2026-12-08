@@ -152,8 +152,10 @@ internal object ChatLiveTools {
 
     /**
      * Reconciles durable rows with live ones. A live call replaces the REST row with the same key;
-     * a call the REST page does not have yet (the assistant message is newer than the read) is
-     * inserted after the rows of its own message so the transcript keeps its order.
+     * an unseen call is placed after the rows of its own message. When the read has moved past
+     * that message (a page boundary, or a read taken before its part was durable), it is placed
+     * before the first row of a later message instead of at the bottom: a shell that ran before
+     * the answer must not appear underneath it.
      */
     fun merge(rows: List<ChatRow>, live: Map<String, ToolCallData>): List<ChatRow> {
         if (live.isEmpty()) return rows
@@ -176,10 +178,24 @@ internal object ChatLiveTools {
             if (!used.add(key)) continue
             val messageID = key.substringBefore("-tool-")
             val index = out.indexOfLast { it.key.startsWith("$messageID-") }
-            if (index >= 0) out.add(index + 1, ChatRow.Tool(key, call)) else out.add(ChatRow.Tool(key, call))
+            val insertAt = when {
+                index >= 0 -> index + 1
+                else -> out.indexOfFirst { row ->
+                    val other = messageIDOf(row.key)
+                    other != null && other > messageID
+                }.takeIf { it >= 0 } ?: out.size
+            }
+            out.add(insertAt, ChatRow.Tool(key, call))
         }
         return out
     }
+
+    /**
+     * The message a row belongs to. Message IDs are `msg_` plus a sortable timestamp, so comparing
+     * them orders messages even when one is missing from the current page.
+     */
+    private fun messageIDOf(key: String): String? =
+        if (key.startsWith("msg_")) key.substringBefore('-') else null
 
     private fun newStreamingCall(event: LiveToolEvent, now: Long): ToolCallData? {
         // Only the start event names the tool. A mid-run event with no row is better answered by a

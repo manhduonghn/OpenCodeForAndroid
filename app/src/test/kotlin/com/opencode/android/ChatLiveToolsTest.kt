@@ -218,6 +218,32 @@ class ChatLiveToolsTest {
         assertEquals("running", tool.call.status)
     }
 
+    @Test
+    fun mergeKeepsAMissingToolMessageAboveTheAnswerThatFollowedIt() {
+        val durable = listOf(
+            ChatRow.Assistant("msg_010-text-0", "trước khi chạy", 0L, false),
+            ChatRow.Assistant("msg_030-text-0", "câu trả lời", 0L, false),
+        )
+        val merged = ChatLiveTools.merge(
+            durable,
+            linkedMapOf("msg_020-tool-t1" to shellCall("t1", "running")),
+        )
+        assertEquals(
+            listOf("msg_010-text-0", "msg_020-tool-t1", "msg_030-text-0"),
+            merged.map { it.key },
+        )
+    }
+
+    @Test
+    fun mergeAppendsAMissingToolWhenNoLaterMessageExistsYet() {
+        val durable = listOf(ChatRow.Assistant("msg_010-text-0", "trước khi chạy", 0L, false))
+        val merged = ChatLiveTools.merge(
+            durable,
+            linkedMapOf("msg_020-tool-t1" to shellCall("t1", "running")),
+        )
+        assertEquals(listOf("msg_010-text-0", "msg_020-tool-t1"), merged.map { it.key })
+    }
+
     private fun shellCall(id: String, status: String): ToolCallData = ToolCallData(
         id = id,
         name = "shell",
