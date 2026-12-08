@@ -1,7 +1,12 @@
-# Môi trường phiên thống nhất: prefix → server → WebView
+# Môi trường phiên thống nhất: prefix → server → chat native
+
+> **Trạng thái:** tài liệu mô tả giai đoạn WebView/SolidJS còn là giao diện chính. WebShell đó đã
+> bị xoá và thay bằng `ChatScreen` native; các đoạn nói về `OpenCodeWebViewModel`, `BOOT_SCRIPT`,
+> document-start script, `webReady` hay stack trace SolidJS là mô tả lịch sử. Hợp đồng môi trường
+> (prefix → server → health/credential) ở §1–§8 vẫn là nguồn tham chiếu hiện hành.
 
 Tài liệu thiết kế + trạng thái triển khai cho **OpenCode for Android**. Thiết kế ở phần 1–8;
-phần 9 ghi nhận những gì đã được hiện thực hoá trong working tree.
+phần 9 ghi nhận trạng thái lúc triển khai.
 
 Mục tiêu: **không còn vá đơn lẻ**. Thay vì thêm một guard/script/config mới mỗi khi gặp lỗi,
 app có một *hợp đồng môi trường* duy nhất, được mọi tầng cùng đọc và cùng xác nhận.
@@ -23,7 +28,7 @@ Nguồn tham chiếu upstream (OpenCode V2):
 
 ### 1.1. Lỗi `Failed to fetch` thực sự ở đâu
 
-Luồng hiện tại (`OpenCodeWebActivity.loadUi()` → `OpenCodeWebViewModel.BOOT_SCRIPT`):
+Luồng lúc đó (`OpenCodeWebActivity.loadUi()` → `OpenCodeWebViewModel.BOOT_SCRIPT`):
 
 1. `serverReachable()` chỉ mở TCP tới `127.0.0.1:49374` (`OpenCodeHttp.isPortOpen`).
    TCP mở **không** có nghĩa server đã sẵn sàng trả `/api/session`: port mở trước khi DB
@@ -317,7 +322,7 @@ Giữ nguyên chính sách README: **không** tạo file log/diagnostics mới.
 
 ---
 
-## 9. Trạng thái triển khai (working tree, chưa build/test)
+## 9. Trạng thái triển khai (đã commit; build/unit test qua CI)
 
 Quyết định ở mục 8 đã được duyệt theo đề xuất: **có** restart 1 lần khi hash đổi, **giữ 1**
 retry cold-start (native cấp `allowRetry`), làm **P0+P1+P2** cùng một đợt.
@@ -351,11 +356,10 @@ retry cold-start (native cấp `allowRetry`), làm **P0+P1+P2** cùng một đ�
 - **Tầng C — `SessionGateway.kt` (mới):** pair/redeem/verify/cookie/URL chỉ ở một class.
   `SessionRef` giữ `id`, xoá `token` khi đổi generation. Activity không còn tự sửa cookie hay
   đọc `serverGeneration()` theo đồng hồ.
-- **Tầng D — `OpenCodeWebViewModel.kt` / `OpenCodeWebActivity.kt`:** gộp thành một
-  `WEB_SHELL_SCRIPT` + một bridge `OpenCodeHostV1`; bỏ `throw error`, tối đa 1 retry GET/HEAD
-  khi `allowRetry`, lọc `AbortError`/`TimeoutError`, report `reportFatal` cho chunk/event/PTY.
-  Reveal rule trong `revealAllowed()` = `HEALTHY(g)` ∧ credential/cùng generation ∧ API 200
-  (`webReady`) ∧ route đã report (`routeReported`). Boot card native 3 bước giữ nguyên.
+- **Tầng D — `OpenCodeUiState.kt` / `OpenCodeWebActivity.kt`:** WebShell từng được gộp thành một
+  `WEB_SHELL_SCRIPT` + bridge `OpenCodeHostV1`, sau đó bị xoá cùng WebView. Hiện `ChatScreen`
+  native giữ luật reveal tương đương: `HEALTHY(g)` ∧ credential cùng generation ∧ API 200
+  (`webReady`) ∧ route đã báo (`routeReported`); boot card native 3 bước giữ nguyên.
 
 ### Kiểm chứng đã thêm
 
@@ -370,9 +374,8 @@ retry cold-start (native cấp `allowRetry`), làm **P0+P1+P2** cùng một đ�
 
 ### Chưa làm được trong môi trường này
 
-- Không chạy được Gradle/JUnit (không có SDK/JDK/Gradle cache; shell từ chối lệnh). Cần chạy
-  trên máy có Android SDK:
-  `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace`, sau đó
+- Máy local không có SDK/JDK/Gradle cache nên Gradle/JUnit chạy qua GitHub Actions:
+  `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace` và
   `./gradlew :app:assembleDebug --no-daemon --stacktrace`.
 - Chưa chạy device smoke (mục 6) — tiêu chí "không stack trace, kể cả vài frame đầu" chỉ coi là
   xong sau khi chạy đủ 6 kịch bản trên thiết bị.

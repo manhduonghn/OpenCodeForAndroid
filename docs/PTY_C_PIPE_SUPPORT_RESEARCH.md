@@ -4,13 +4,18 @@
 **Liên quan:** `docs/OPENCODE_SHELL_CAPABILITY_REPORT.md`, `docs/LINUX_RUNTIME_AND_TOOLCHAIN_REPORT.md`
 **Phạm vi:** thiết kế/vá `native/pty-c/` (helper bionic do app tự build). Không đổi permission config — đã chứng minh quyền không phải vấn đề.
 
+> **Trạng thái (cập nhật):** chế độ `pipe` đã được triển khai. `create_pipe`
+> (`native/pty-c/opencode-pty.c:1602`), `wait` (`:1687`), `signal` (`:1714`) và `set_metadata`
+> (`:1737`) đều hoạt động; `unsupported request` chỉ còn dành cho op không được định nghĩa. Gap
+> analysis ở §3 là ảnh chụp **trước khi vá**, giữ lại làm hồ sơ điều tra.
+
 > **Cập nhật quan trọng so với báo cáo trước:** đã tìm thấy **spec giao thức chuẩn** trong mã nguồn OpenCode `v2.3.2` (đúng phiên bản CLI app đang dùng). Không còn phải đoán field hay response shape. Báo cáo trước ghi op `create` — **sai**, tên thật là **`create_pty`** (v7 `create` đã bị loại bỏ). Ở đây dùng tên chuẩn.
 
 ---
 
 ## 1. Kết luận điều tra
 
-Tool `shell` của OpenCode không spawn tiến trình trực tiếp trong build Android này; nó dùng API **process daemon** qua helper PTY. Helper C hiện tại chỉ cài đặt nhánh **`create_pty`** (terminal tương tác), còn 4 op cần thiết cho lệnh không tương tác bị từ chối tại `native/pty-c/opencode-pty.c:1430-1436`:
+Tool `shell` của OpenCode không spawn tiến trình trực tiếp trong build Android này; nó dùng API **process daemon** qua helper PTY. Tại thời điểm điều tra, helper C chỉ cài đặt nhánh **`create_pty`** (terminal tương tác), còn 4 op cần thiết cho lệnh không tương tác bị từ chối tại `native/pty-c/opencode-pty.c:1430-1436` (vị trí mã lúc đó):
 
 ```c
 if (!strcmp(op, "wait")) { resp_error(c, "wait is only supported for pipes"); return; }
@@ -20,9 +25,9 @@ if (!strcmp(op, "create_pipe") || !strcmp(op, "signal") || !strcmp(op, "set_meta
 }
 ```
 
-Upstream định nghĩa rõ 4 op này là **"Pipe only"**. Nghĩa là helper của app đã "cắt" đúng nửa chức năng của protocol 9: nửa PTY thì có, nửa pipe thì không. Tool `shell` cần nửa pipe → `unsupported request`.
+Upstream định nghĩa rõ 4 op này là **"Pipe only"**. Nghĩa là helper của app khi đó đã "cắt" đúng nửa chức năng của protocol 9: nửa PTY thì có, nửa pipe thì không. Tool `shell` cần nửa pipe → `unsupported request`.
 
-**Việc cần làm:** implement pipe process trong C helper. Đây là thay đổi có thể làm được bằng mã nguồn hiện có (`pty_core.c` đã có `fork/execve/waitpid`), không cần root, không cần SDK.
+**Việc cần làm (đã làm):** implement pipe process trong C helper. Đây là thay đổi có thể làm được bằng mã nguồn hiện có (`pty_core.c` đã có `fork/execve/waitpid`), không cần root, không cần SDK.
 
 ---
 

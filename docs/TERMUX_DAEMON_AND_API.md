@@ -514,10 +514,10 @@ javac -version
 10. **Chưa làm** (để P2): wake lock timeout có chủ đích / "chỉ giữ khi có session đang chạy".
     Hiện wake lock vẫn vô hạn khi server chạy, giống Termux.
 
-### P1.5 — WebUI và terminal dùng chung một server (đã làm)
+### P1.5 — Chat native và terminal dùng chung một server (đã làm)
 
 Mục tiêu: mở `opencode` trong terminal **không** spawn server thứ hai tranh port 49374, và
-phiên đang chat trong WebUI được mở lại khi quay lại app.
+phiên đang chat được mở lại khi quay lại app.
 
 11. **Đăng ký service:** sau khi server chạy (hoặc adopt server cũ), `OpenCodeService` ghi
     `$HOME/.local/state/opencode/service.json` với `{id, version, url, pid, password}`
@@ -529,18 +529,15 @@ phiên đang chat trong WebUI được mở lại khi quay lại app.
     đã patch trong `$HOME/.opencode/bin/opencode`. TUI/CLI tự discover server qua
     `service.json`; không còn wrapper chèn `--server`. `opencode upgrade` không được
     chuyển thành cập nhật app nữa, dùng nút Cập nhật trong Settings.
-13. **Auto-resume:** route `/session/<id>` (do bridge JavaScript và `doUpdateVisitedHistory`
-    báo về) được lưu vào `SharedPreferences` (`last_session_id`). Khi activity được tạo lại
-    sau khi process chết, `onPageFinished` của trang chủ tự chuyển tới session đó. Việc quay
-    về trang chủ **không** xoá `last_session_id`, giống TUI mở lại phiên gần nhất.
-    Notification của foreground service đọc id này: nếu WebView còn sống thì dùng route
-    đang mở, nếu không thì ưu tiên session đang chạy rồi mới tới `last_session_id`, và gắn
-    `EXTRA_SESSION_ID` vào content intent; activity là `singleTop` nên mở lại đúng WebView
-    đang có thay vì tạo activity/WebView/pairing thứ hai. Khi app quay lại foreground,
-    activity bắn `visibilitychange`/`focus`/`online`/`pageshow` để web app nối lại event
-    stream, và `onRenderProcessGone` dựng WebView mới rồi mở lại session nếu Android đã giết
-    renderer. Một vòng kiểm tra `serverGeneration` mỗi 3 giây tự pair lại khi server bị
-    heartbeat/Restart thay thế sau lưng UI.
+13. **Auto-resume:** session đang mở được `ChatScreen` báo về (`onSessionChanged` →
+    `gateway.remember`) và lưu vào `SharedPreferences` (`last_session_id`). Khi activity được
+    tạo lại sau khi process chết, chat mở lại session đó; việc về danh sách phiên **không** xoá
+    `last_session_id`, giống TUI mở lại phiên gần nhất. Notification của foreground service đọc
+    id này: nếu chat native còn sống thì dùng session đang mở, nếu không thì ưu tiên session
+    đang chạy rồi mới tới `last_session_id`, và gắn `EXTRA_SESSION_ID` vào content intent;
+    activity là `singleTop` nên mở lại đúng chat đang có thay vì tạo activity/pairing thứ hai.
+    Khi app quay lại foreground, chat nối lại event stream; một vòng kiểm tra `serverGeneration`
+    mỗi 3 giây tự pair lại khi server bị heartbeat/Restart thay thế sau lưng UI.
 14. **`opencode service stop`:** server của app nhận SIGTERM (exit `143`). Service coi đây là
     Stop chủ động: đặt `user_stopped`, huỷ watchdog, xoá `service.json` và `stopSelf()`, nên
     watchdog không bật lại server sau vài phút.
@@ -588,25 +585,21 @@ nên cache bị xoá hay OpenCode cập nhật vẫn tự sửa.
 **Thời gian khởi động đo trên máy (runtime đã cài):** `opencode --version` ≈0.24 s; `serve` mở TCP
 sau ≈0.5 s và `/api/info` trả 200 sau ≈0.7 s; `POST /api/pair` ≈40 ms và `/auth/connect/<code>`
 ≈47 ms. Activity khởi động server và probe pairing song song: 3 giây đầu retry mỗi 150 ms (server
-mở port sau ~0.5 s), sau đó mới giãn ra 700 ms như cũ, nên WebUI thường hiện sau khoảng 0.6–0.7 s.
+mở port sau ~0.5 s), sau đó mới giãn ra 700 ms như cũ, nên chat native thường hiện sau khoảng 0.6–0.7 s.
 Lần chạy đầu chậm là do tải runtime (~248 MB), không phải server.
 
-**Boot gate và transport guard:** trước đây activity ẩn màn hình native ngay sau khi pair được
-token, trong khi web app còn đang gọi `GET /api/session` lần đầu. Nếu server vừa restart (heartbeat,
-`ACTION_RESTART`, phantom killer) hoặc vừa mở port nhưng chưa đọc xong database, fetch đó reject với
-`TypeError: Failed to fetch` và error boundary của SolidJS vẽ nguyên stack
-`ClientError: Transport: Failed to fetch` lên màn hình khởi động. Bây giờ:
+**Boot gate và transport guard:** trước đây activity ẩn panel native ngay sau khi pair được token,
+trong khi web app còn gọi `GET /api/session` lần đầu; nếu server chưa đọc xong database, fetch đó
+reject và error boundary SolidJS vẽ stack `ClientError: Transport: Failed to fetch` lên màn hình
+khởi động. Luồng đó đã bị xoá cùng WebView. Hiện tại:
 
-- `OpenCodeWebViewModel` đăng ký một document-start script (bridge `OpenCodeAndroidBoot`) trước khi
-  bundle của web app chạy. Script bọc `fetch`, retry các lệnh `GET`/`HEAD` cùng origin dưới `/api/`
-  khi gặp lỗi transport hoặc HTTP 5xx (200 ms → 3 s, tối đa 6 lần), và báo `ready` khi có API call
-  đầu tiên thành công, `transportLost` khi hết lượt retry, `authFailed` khi gặp 401/403.
-- Activity giữ panel native cho tới callback `ready`, nên WebView chỉ hiện khi web app đã có dữ liệu;
-  khi `transportLost` nó hiện màn hình "Đang kết nối lại" rồi pair lại sau 1,5 s thay vì để lộ stack
-  trace. Boot timeout 15 s đưa về vòng poll nếu trang không bao giờ báo ready. WebView cũ không hỗ
-  trợ document-start script thì activity tự probe `/api/session` trước khi hiện trang.
-- Panel khởi động native được chia ba bước (Môi trường → Server cục bộ → Giao diện), có logo, mô tả
-  trạng thái và nút Thử lại; các lỗi transport/401 không còn hiện chi tiết kỹ thuật thô.
+- Activity chỉ gọi `loadUi()` sau khi supervisor `HEALTHY` và gateway xác nhận `/api/info` bằng
+  đúng credential, rồi mở `ChatScreen` native; không còn document-start script hay wrapper `fetch`.
+- Nếu server bị thay thế (heartbeat, `ACTION_RESTART`, phantom killer), vòng poll đặt
+  `transportDown` và đưa về panel "Đang kết nối lại"; chat được gắn lại khi generation mới sẵn
+  sàng thay vì để lộ stack trace.
+- Panel khởi động native vẫn chia ba bước (Môi trường → Server cục bộ → Giao diện), có logo, mô tả
+  trạng thái và nút Thử lại; boot timeout 15 s đưa về vòng poll nếu server không lên.
 
 **Maintenance hai mức (fast path):** mỗi lần mở app, `doMaintenance` so
 `$HOME/.opencode/.maintenance` với fingerprint của prefix (versionCode/APK stamp, kích thước +
@@ -616,7 +609,7 @@ entry point; các file shell chỉ được ghi khi nội dung thực sự đổ
 hoặc app đổi, mới chạy lượt đầy đủ (quét shebang/symlink, reinstall gói hỏng, relocate glibc, vá
 login path của bash). Nhờ vậy app cập nhật gói vẫn tự phục hồi, còn lần mở bình thường không còn
 quét lại `bin/`, `lib/`, `lib/node_modules` hay đọc lại loader/bash mỗi lần. Maintenance chạy ở
-thread riêng với `THREAD_PRIORITY_BACKGROUND`, không tranh CPU/I/O với lúc server và WebView khởi
+thread riêng với `THREAD_PRIORITY_BACKGROUND`, không tranh CPU/I/O với lúc server và chat khởi
 động.
 
 **Server cũ không có biến môi trường mới:** tiến trình server giữ nguyên env lúc spawn, nên server
@@ -645,22 +638,17 @@ chưa có) thì kill rồi spawn server mới, thay vì chờ reboot.
     SDK và máy chưa cài APK mới. Sau khi cài APK: mở app một lần, chạy
     `pkg install openjdk`, rồi `java -version`.
 
-### P1.7 — Giao diện Material You cho app và WebUI (đã làm)
+### P1.7 — Giao diện Material You cho app (đã làm)
 
 19. **Native:** `Theme.Material3.DayNight.NoActionBar`, `OpenCodeApplication` gọi
     `DynamicColors.applyToActivitiesIfAvailable` nên Android 12+ lấy bảng màu từ hình nền; bản
     cũ dùng bảng seed cam trong `values/colors.xml` + `values-night/colors.xml`. Layout dùng
     `MaterialButton`, `MaterialSwitch`, `LinearProgressIndicator`, card bo tròn và màu theo
     theme attribute thay vì màu hard-code.
-20. **WebUI:** `OpenCodeWebTheme` đọc các role Material 3 từ theme của activity rồi sinh CSS
-    ghi đè token của OpenCode: các token ngữ nghĩa `--v2-*` (background, text, icon, border,
-    overlay, state, agent), ramp `--v2-blue-*`, toàn bộ bộ tên cũ mà component OC-2 vẫn đọc
-    (`--background-*`, `--text-*`, `--icon-*`, `--border-*`, `--surface-*`, màu diff) và màu
-    syntax/markdown. CSS được đăng ký bằng `WebViewCompat.addDocumentStartJavaScript`, nên
-    trang có màu đúng ngay lần paint đầu; sau `onPageFinished` và mỗi lần activity gắn lại
-    WebView (xoay máy, đổi dark mode) script được eval lại trên document đang sống. Script cũng
-    ghim `data-color-scheme` theo chế độ sáng/tối native để web app không tự chọn bảng màu
-    khác, và nền WebView đặt bằng màu surface của app.
+20. **Theme cho editor và preview:** `OpenCodeWebTheme.tokens` đọc các role Material 3 từ theme
+    của activity; `EditorThemeBuilder` dùng chúng cho syntax, editor và Markdown preview, nên các
+    màn hình này theo dark mode, hình nền và theme tuỳ chỉnh. Hàm `resolve()` sinh CSS cho web UI
+    cũ vẫn còn trong file nhưng không được inject ở đâu — chat là native và không còn WebView.
 
 ### P2 — Nâng cao
 
@@ -684,8 +672,8 @@ chưa có) thì kill rồi spawn server mới, thay vì chờ reboot.
 | Server sống khi vuốt recents | Bỏ `stopSelf()` trong `onTaskRemoved` | Stop service khi task removed |
 | Tự chạy sau reboot | `BOOT_COMPLETED` receiver + start FGS | Dùng runit |
 | Tự restart khi bị kill | Watchdog JobScheduler + heartbeat 60s + restart mọi exit bất thường | Trông chờ `START_STICKY` một mình |
-| WebUI + terminal cùng lúc | `service.json` (TUI tự attach) | Để TUI tự spawn server thứ hai |
-| Mở lại app giữa chừng | Lưu `last_session_id`, mở `/session/<id>` | Xoá session khi về trang chủ |
+| Chat native + terminal cùng lúc | `service.json` (TUI tự attach) | Để TUI tự spawn server thứ hai |
+| Mở lại app giữa chừng | Lưu `last_session_id`, `ChatScreen` mở lại session | Xoá session khi về danh sách |
 | Chạy sshd/cron | `pkg install openssh`/`runit` (chấp nhận chết cùng app) | Coi runit là systemd |
 | Thoát khỏi app hoàn toàn | Shizuku/root detached process | — |
 | Gọi termux-api | Port native | Cài Termux:API, fork plugin |

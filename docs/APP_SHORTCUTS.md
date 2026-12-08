@@ -12,7 +12,7 @@ composer starts with text.
 
 `OpenCodeWebActivity.consumeNewSessionIntent()` reads the action exactly once and clears it, so a
 rotation or a later resume does not create another session. The request is kept in the retained
-`OpenCodeWebViewModel` while the local server boots. When the chat is ready,
+`OpenCodeUiState` while the local server boots. When the chat is ready,
 `applyPendingSystemActions()` calls `ChatScreen.newSession()`, which runs the same
 `createSession` path as the header's new-session button (`createNewSession()`).
 

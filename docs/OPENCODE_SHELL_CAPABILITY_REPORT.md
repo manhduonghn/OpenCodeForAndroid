@@ -56,7 +56,7 @@ APK mới để kiểm tra cwd của server theo `location.directory` của sess
 | `db57df3` | sửa cast cho `-Werror` |
 | `0e195a5` | ghi lại tài liệu nghiên cứu (báo cáo này và `PTY_C_PIPE_SUPPORT_RESEARCH.md`) |
 
-Code hiện tại: `create_pipe` ở `opencode-pty.c:1553`, `wait` ở `:1638`, `signal` ở `:1665`, `set_metadata` ở `:1688`. Nhánh `unsupported request: <op>` ở `:1713` giờ chỉ dành cho op không được định nghĩa; thông báo `wait is only supported for pipes` ở `:1645` chỉ áp cho PTY tương tác, đúng thiết kế upstream.
+Code hiện tại: `create_pipe` ở `opencode-pty.c:1602`, `wait` ở `:1687`, `signal` ở `:1714`, `set_metadata` ở `:1737`. Nhánh `unsupported request: <op>` ở `:1763` giờ chỉ dành cho op không được định nghĩa; thông báo `wait is only supported for pipes` ở `:1694` chỉ áp cho PTY tương tác, đúng thiết kế upstream.
 
 Helper đã cài: `~/.opencode/bin/opencode-pty --version` → `opencode-pty 1.0.0 (android-c, protocol 9)`, stamp `2 31 arm64-v8a …`. CLI: `opencode v2.3.2`.
 
@@ -245,7 +245,7 @@ Hoặc khi hiện dialog phê duyệt, chọn **Allow always** để lưu rule d
 - `https://opencode.ai/docs/permissions/` — base policy, thứ tự rule, `ask`/`allow`/`deny`, `policies`, approvals.
 - `https://opencode.ai/docs/tools/` — `shell`, `execute` (Code Mode), permission của từng tool.
 - `https://opencode.ai/docs/config/` — vị trí `opencode.jsonc`.
-- `native/pty-c/opencode-pty.c:4-8, 972, 1150-1167, 1253, 1430-1441` — protocol 9, env an toàn, tập op, nhánh `unsupported request` **trước bản vá**; sau bản vá xem `:1553,1638,1665,1688,1713` (mục 0).
+- `native/pty-c/opencode-pty.c:4-8, 972, 1150-1167, 1253, 1430-1441` — protocol 9, env an toàn, tập op, nhánh `unsupported request` **trước bản vá**; sau bản vá xem `:1602,1687,1714,1737,1763` (mục 0).
 - `docs/RUNTIME_PATH_HOOK.md:31, 236-247` — helper bionic, SIGSYS policy.
 - `docs/TERMUX_DAEMON_AND_API.md:369-370, 539-561, 618-619, 684` — `OPENCODE_PTY_BIN`, socket dir, env kế thừa, broadcast signature permission, targetSdk.
 - `docs/SESSION_RUNTIME_ENVIRONMENT.md:121-155` — runtime contract và helper PTY.

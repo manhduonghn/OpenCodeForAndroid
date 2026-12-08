@@ -387,17 +387,17 @@ of the session it reports. Tapping the notification reuses the running activity
 and opens exactly that chat (`OpenCodeWebActivity.EXTRA_SESSION_ID`) instead of
 stacking a second client and a second event stream. Rotating the phone recreates
 the activity but keeps the open chat, the session and the pending destination in
-`OpenCodeWebViewModel`. While the app is in the background Android can drop the
+`OpenCodeUiState`. While the app is in the background Android can drop the
 event stream or stop the server; on return the activity compares the supervisor
 generation, reloads the password and resumes the stream, and the foreground
 notification keeps the server alive.
 
 Links and paths in a message stay in the app: directories open in the Files
 screen, text in the editor, images in the preview, everything else in the system
-chooser; `http`/`https`/`mailto`/`tel` links are handed to the system. The only
-remaining WebView is the editor's read-only Markdown preview: JavaScript,
-storage, file and network access are all disabled, the HTML is escaped by
-`MarkdownRenderer`, and every link asks for confirmation before it is opened.
+chooser; `http`/`https`/`mailto`/`tel` links are handed to the system. There is
+no WebView left: the Markdown preview is a read-only native dialog, its text is
+escaped by `MarkdownRenderer`, and every link asks for confirmation before it is
+opened.
 
 ### Material You
 

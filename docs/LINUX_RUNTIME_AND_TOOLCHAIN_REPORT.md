@@ -4,6 +4,10 @@
 **Phạm vi:** runtime Termux-like của `com.opencode.android`, JDK/Gradle/AAPT2, môi trường C/C++ trên thiết bị, và giới hạn địa chỉ prefix 31 byte.
 **Cách đọc:** `[XN]` = đã xác nhận bằng file trên máy/mã nguồn; `[GT]` = giả thuyết, cần chạy trên thiết bị để khẳng định.
 
+> **Trạng thái tài liệu:** báo cáo điều tra ngày 21/11/2026, giữ làm hồ sơ. Hiện build APK và unit
+> test chạy trên GitHub Actions (`native.yml`, `nightly.yml`); số liệu về prefix/runtime bên dưới
+> vẫn dùng để tham chiếu, nhưng phần JDK/Gradle trên máy (mục 2.5) đã lỗi thời.
+
 > **Giới hạn kiểm chứng — CẬP NHẬT 21/11/2026 (phiên sau):** tool `shell` đã chạy đầy đủ sau các commit `3c8e0f9`/`9f05e27`/`db57df3` (xem mục 0 của `OPENCODE_SHELL_CAPABILITY_REPORT.md`). Agent tự chạy lệnh được, không cần bạn paste output nữa. Tuy nhiên **phiên cài đặt hiện tại đã bị reset** (uid `u0_a404`, trước đó `u0_a403`): `java: command not found`, `JAVA_HOME`/`ANDROID_HOME` rỗng, không có NDK. Mục 2.5 bên dưới là **kết quả của phiên cũ**; mục 1.2/1.3 trùng với state hiện tại nhưng nên đọc cùng mục 0. Số liệu mới nằm ngay dưới đây. Phần còn lại giữ nguyên làm hồ sơ điều tra.
 
 ---

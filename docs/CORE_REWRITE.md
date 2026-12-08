@@ -1,11 +1,13 @@
-# Viết lại lõi: một nguồn chân lý cho runtime → WebView
+# Viết lại lõi: một nguồn chân lý cho runtime → chat native
 
 Tài liệu này chốt kiến trúc cho đợt viết lại lớn. Mục tiêu không phải thêm guard mới cho từng
 lỗi, mà **thay các lớp chồng chéo bằng một lõi có hợp đồng rõ ràng**, rồi để UI chỉ render trạng
 thái do lõi phát ra.
 
-> Trạng thái: đợt 1 (vòng đời runtime + HTTP/session) và đợt native (exec routing) đã thay file.
-> Các đợt còn lại được liệt kê ở §5 và sẽ thay tiếp, không vá lẻ.
+> Trạng thái: các đợt viết lại lõi đã hoàn tất — vòng đời runtime + HTTP/session, exec routing,
+> tách bootstrap/activity và dọn phần còn lại (xem bảng ở §5). WebShell đã được thay bằng
+> `ChatScreen` native, nên các đoạn nhắc tới WebView/WebShell dưới đây là mô tả lịch sử của quá
+> trình chuyển đổi.
 
 ---
 
@@ -74,7 +76,7 @@ Các commit `fix(runtime)` gần đây đều đúng cho từng ca nhưng để 
 │ LoopbackHttp là transport duy nhất                              │
 └───────────────────────────┬────────────────────────────────────┘
                             │ credential + generation
-┌ WebShell (Activity/ViewModel) ─▼───────────────────────────────┐
+┌ Chat native (Activity/UiState) ─▼──────────────────────────────┐
 │ chỉ render UiState; reveal = HEALTHY(g) ∧ credential(g)         │
 │            ∧ API 200 ∧ route đã báo                             │
 └─────────────────────────────────────────────────────────────────┘
@@ -82,7 +84,7 @@ Các commit `fix(runtime)` gần đây đều đúng cho từng ca nhưng để 
 
 ---
 
-## 4. Đợt 1 đã thay (working tree)
+## 4. Đợt 1 đã thay (đã commit)
 
 - **`RuntimeState.kt` viết lại toàn bộ**
   - `RuntimeStateMachine.reduce()` là hàm thuần, đầy đủ mọi cặp (phase, event).
@@ -91,7 +93,7 @@ Các commit `fix(runtime)` gần đây đều đúng cho từng ca nhưng để 
     `publish()`.
   - Invariant generation: restart cấp số mới, spawn sau restart giữ số; spawn tự phát sinh
     ngoài restart cấp số mới.
-  - `RuntimeState.isRevealable(generation)` gom điều kiện reveal của WebView.
+  - `RuntimeState.isRevealable(generation)` gom điều kiện reveal của chat native.
 - **`OpenCodeService.kt`**
   - Xoá `publishState()`; mọi chuyển phase đi qua `RuntimeStateHolder`.
   - Health timeout: `STARTING → DEGRADED` bằng `healthLost()` thay vì ghi đè phase.
@@ -110,8 +112,8 @@ Các commit `fix(runtime)` gần đây đều đúng cho từng ca nhưng để 
     `getServerPassword()` ở bốn chỗ.
   - `seedHttpAuth()` là chỗ duy nhất điền Basic realm; activity không còn chạm
     `WebViewDatabase` trực tiếp.
-  - `OpenCodeWebViewModel.serverPassword` bị xoá: activity đọc thẳng `gateway.password`, nên
-    không còn bản sao mật khẩu thứ hai sống qua rotation.
+  - `OpenCodeUiState` (tên cũ `OpenCodeWebViewModel`) không còn `serverPassword`: activity đọc
+    thẳng `gateway.password`, nên không còn bản sao mật khẩu thứ hai sống qua rotation.
   - `openSession()`/`reportSession()` gọi `gateway.remember()` thay vì tự ghi
     `OpenCodeSettings.setLastSessionId()` + `OpenCodeSessionTracker.setActiveSession()`.
   - `BOOTSTRAP_FAILED` chỉ còn tác dụng khi chưa có server; callback cài đặt muộn không thể kéo
@@ -229,11 +231,12 @@ Tách thêm một `RuntimeSupervisor` thuần Kotlin lúc này chỉ tạo thêm
 được **gộp vào đợt 1** thay vì sinh thêm file. Nếu sau này cần test lifecycle trên JVM, điểm cắt
 đã rõ: mọi chuyển phase phải đi qua `RuntimeStateHolder`, mọi spawn/kill qua một host interface.
 
-### Đợt 3 — WebShell (đã có, giữ nguyên)
+### Đợt 3 — WebShell (đã bị thay bằng chat native)
 
-`OpenCodeWebViewModel` đã gộp thành một `WEB_SHELL_SCRIPT` + bridge `OpenCodeHostV1`; Activity
-chỉ còn các `Runnable` điều phối poll/boot/timeout. Đợt 1 chỉ sửa phần credential/generation mà
-các `Runnable` đó đọc, không thay lại bridge.
+`OpenCodeWebViewModel` từng gộp thành một `WEB_SHELL_SCRIPT` + bridge `OpenCodeHostV1`, activity
+chỉ còn các `Runnable` điều phối poll/boot/timeout. Sau đó toàn bộ WebShell đã bị xoá: `ChatScreen`
+native vẽ transcript/composer bằng Android Views và đọc trực tiếp API của server, nên không còn
+`WEB_SHELL_SCRIPT`, bridge hay WebView trong app. Đoạn này giữ lại làm hồ sơ chuyển đổi.
 
 ### Đợt 4 — Exec routing (đã xong, xem §4b)
 
@@ -268,7 +271,7 @@ Trạng thái thực tế sau các commit tách lõi (đối chiếu code, khôn
 | Một client release/version dùng chung | ✅ | `OpenCodeRelease.kt`; installer và `OpenCodeApi.latestVersion()` cùng đọc |
 | JSON settings (repo/editor) có version | ✅ | `VersionedJson.kt` (`schemaVersion` + đọc dữ liệu cũ) |
 | Installer/repair/entrypoints/notification | ✅ | `OpenCodeInstaller.kt`; state ở `InstallStateStore.kt`, quyết định ở `InstallCoordinator.kt`, hằng số ở `RuntimeConfig.kt`; `OpenCodeBootstrap` còn ~230 dòng facade |
-| `OpenCodeWebActivity` controller | ✅ | `BootStepper.kt`, `UpdatesController.kt`, `BatteryController.kt`, `StorageAccessController.kt`; activity còn ~2.150 dòng web shell/session/install |
+| `OpenCodeWebActivity` controller | ✅ | `BootStepper.kt`, `UpdatesController.kt`, `BatteryController.kt`, `StorageAccessController.kt`; activity còn ~1.870 dòng điều phối boot/session/install, không còn web shell |
 
 Đợt này đã sửa thêm một lỗi hồi quy do lần tách trước để lại: profile đăng nhập sinh ra
 `export OpenCodeBootstrap.HOME=…` (tên biến shell có dấu chấm), làm hỏng `$HOME`/`$PREFIX` của
@@ -278,15 +281,15 @@ shell login. Đúng phải là `HOME`, `PREFIX`, `$PREFIX/...`; cùng lỗi đư
 Việc còn lại của Đợt 5 giữ nguyên thứ tự an toàn: tách activity controller khỏi
 `OpenCodeWebActivity`. Mỗi bước giữ nguyên API công khai của `OpenCodeBootstrap` và chỉ di
 chuyển code, không đổi hành vi trong cùng commit. Các nhóm settings (update, battery/keep-alive,
-storage access) đã tách xong; activity còn lại phần web shell, session/GitHub navigation và bảng
-install vốn gắn chặt với `WebView`/`SessionGateway`.
+storage access) đã tách xong; activity còn lại phần boot/session/GitHub navigation và bảng install
+gắn với `SessionGateway`, không còn `WebView`.
 
 ---
 
 ## 6. Kiểm chứng
 
-Không có JDK/Android SDK/NDK, Go hay trình biên dịch C trong môi trường hiện tại, nên các bước sau
-phải chạy trên máy build:
+Các bước Gradle dưới đây chạy trong GitHub Actions (`native.yml`, `nightly.yml`) vì môi trường
+trên thiết bị không có JDK/Android SDK/NDK, Go hay trình biên dịch C:
 
 ```sh
 ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
@@ -306,7 +309,7 @@ native/test/run.sh
 
 Smoke test tối thiểu:
 
-1. Cold start → boot card → `HEALTHY` → WebView hiện.
+1. Cold start → boot card → `HEALTHY` → chat native hiện.
 2. Restart từ notification khi agent đang chạy → không reload trắng, session giữ nguyên.
 3. `opencode service stop` → `STOPPED`, watchdog không bật lại.
 4. Giết app process rồi mở lại → adopt server, generation mới, pair lại một lần.

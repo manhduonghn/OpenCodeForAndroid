@@ -1,8 +1,9 @@
 # Đề xuất thiết kế lại giao diện OpenCode for Android
 
 Tài liệu đề xuất cho giao diện native của app. Mục tiêu: **đẹp, đồng nhất, dễ bảo trì** và không
-làm mất bản sắc Material You / tiếng Việt hiện có. Phase 0–4 đã được triển khai trong
-`app/src/main`; Phase 5 đã chạy các kiểm tra tĩnh và chờ kiểm tra trên thiết bị thật.
+làm mất bản sắc Material You / tiếng Việt hiện có. Phase 0–5 đã được triển khai trong
+`app/src/main`; kiểm tra tĩnh và build/unit test qua GitHub Actions đã chạy, còn QA trên thiết bị
+thật (screenshot, contrast, TalkBack, font scale) vẫn chờ.
 
 Phần GitHub/editor nối tiếp tài liệu này nằm ở
 [`GITHUB_FILES_EDITOR_PROPOSAL.md`](GITHUB_FILES_EDITOR_PROPOSAL.md). Editor native là trình sửa
@@ -22,17 +23,19 @@ Giao diện native gồm:
 - Cài đặt (cập nhật, pin, bộ nhớ, tệp, GitHub).
 - Quản lý tệp và chọn thư mục dự án.
 - Dialog, snackbar, notification.
-- Lớp phủ theme lên Web UI (`OpenCodeWebTheme`) — giữ nguyên hướng tiếp cận, chỉ đồng bộ token.
+- Palette Material 3 dùng chung cho editor và Markdown preview (`OpenCodeWebTheme.tokens`) — chỉ
+  đồng bộ token, không còn lớp theme cho web app.
 
-Không nằm trong phạm vi: giao diện bên trong OpenCode Web UI (do upstream quyết định), trừ phần
-token màu/typography đã inject.
+Không nằm trong phạm vi: giao diện web upstream (không còn dùng trong app), trừ phần màu/typography
+mà editor native kế thừa.
 
 ## 2. Hiện trạng
 
 ### Điểm mạnh đã có
 
 - Material 3 + `DynamicColors` trên Android 12+, fallback bảng màu cam OpenCode rõ ràng.
-- Web UI được inject token M3 (`OpenCodeWebTheme`), nên native và web đã có cùng nguồn màu.
+- Editor và Markdown preview đọc cùng palette M3 qua `OpenCodeWebTheme.tokens`, nên native và
+  preview có cùng nguồn màu.
 - Boot gate giữ panel native tới khi API đầu tiên thành công, có 3 bước và timeout.
 - Chuỗi tiếng Việt đầy đủ, có dark theme.
 
@@ -136,7 +139,7 @@ Dùng type scale M3, khai báo `TextAppearance` trong theme, không đặt `text
 ### 4.5. Elevation & motion
 
 - Tonal surface là chính, elevation 0; top bar nổi nhẹ khi scroll; dialog/sheet theo M3.
-- Motion 150–250ms: fade-through khi boot → web; shared-axis X khi mở Cài đặt/Tệp; slide-up cho
+- Motion 150–250ms: fade-through khi boot → chat; shared-axis X khi mở Cài đặt/Tệp; slide-up cho
   bottom sheet. Tôn trọng "giảm chuyển động" của hệ thống.
 
 ### 4.6. Icon
@@ -147,25 +150,24 @@ Dùng type scale M3, khai báo `TextAppearance` trong theme, không đặt `text
 
 ## 5. Kiến trúc thông tin & điều hướng
 
-Giữ **single activity** và **WebView được giữ nguyên** (không move/reload). Các màn hình native là
-overlay toàn màn hình, không thay thế WebView, để không mất phiên đang chat.
+Giữ **single activity**. Chat là giao diện native (không còn WebView); Files, GitHub, Git changes,
+Editor, Terminal và Cài đặt là destination toàn màn hình dùng chung drawer, nên mở/đóng chúng
+không dựng lại chat.
 
 ```
 ┌──────────────────────────────────────────┐
 │ App shell (activity_main)                │
-│  Top app bar: mark · OpenCode · status   │
-│               refresh · settings         │
-│  ┌────────────────────────────────────┐  │
-│  │ WebView (retained)                 │  │
-│  └────────────────────────────────────┘  │
+│  Chat native: top bar riêng, transcript  │
+│  composer + drawer phiên                 │
 │  Overlay: Boot / Settings / Files        │
+│  Destination: GitHub / Git / Editor /    │
+│               Terminal                   │
 │  Sheet: Directory picker / More actions  │
 └──────────────────────────────────────────┘
 ```
 
-- Top bar: title "OpenCode", subtitle "Đang chạy · 127.0.0.1:49374" hoặc tên project; chấm trạng
-  thái; action refresh + settings. Thêm overflow "Thêm" cho: Quản lý tệp, Khởi động lại server,
-  Dừng server, Sao chép địa chỉ, Giới thiệu.
+- Chat top bar: menu/drawer, tên phiên + subtitle (thư mục · model · agent), nút tạo phiên mới và
+  nút công cụ; không có thêm top bar của app shell phía trên.
 - Cài đặt: destination toàn màn hình, top bar có back; nội dung là danh sách nhóm, không phải
   chuỗi card dài.
 - Tệp: destination toàn màn hình từ Cài đặt hoặc overflow.
@@ -365,7 +367,7 @@ từ nguồn GitHub trong Files; entry GitHub trong Cài đặt đã bỏ. Việ
 
 Đã triển khai:
 
-- `FilesScreen.kt` là overlay toàn màn hình trong `activity_main.xml`, giữ WebView attached.
+- `FilesScreen.kt` là overlay toàn màn hình trong `activity_main.xml`, giữ chat native attached.
   `RecyclerView` + `ListAdapter`/`DiffUtil`, quét HOME ở background, hiển thị dung lượng,
   trạng thái rỗng/lỗi, nút làm mới trên toolbar.
 - Mỗi mục mở `BottomSheetDialog` (`sheet_file_actions.xml`) với mở dự án / sao chép đường dẫn /
@@ -390,7 +392,7 @@ từ nguồn GitHub trong Files; entry GitHub trong Cài đặt đã bỏ. Việ
   [`GITHUB_FILES_EDITOR_PROPOSAL.md`](GITHUB_FILES_EDITOR_PROPOSAL.md).
 - Toast còn lại trong Activity đổi sang Snackbar (`showSnack`), có action khi phù hợp.
 - Nút xác nhận Dừng server dùng màu error; empty/error state của Files và picker có text rõ ràng.
-- `OverlayMotion` thêm fade ngắn cho Cài đặt/Files, không detach WebView.
+- `OverlayMotion` thêm fade ngắn cho Cài đặt/Files, không dựng lại chat.
 - Bỏ toàn bộ `android:textSize`/`android:fontFamily` khỏi `activity_main.xml`; dùng
   `TextAppearance.OpenCode.*` (thêm `MonoSmall`, `MonoCode`), input clone dùng `TextInputLayout`.
 - Nội dung Cài đặt/Files giới hạn 640dp và canh giữa trên tablet/landscape; boot card 480dp.
@@ -399,7 +401,7 @@ từ nguồn GitHub trong Files; entry GitHub trong Cài đặt đã bỏ. Việ
 Phần kiểm tra dark/light/dynamic, font scale 200%, TalkBack và so sánh contrast được liệt kê ở
 Phase 5; các kiểm tra này cần thiết bị/emulator nên chưa chạy trong môi trường build hiện tại.
 
-### Phase 5 — QA & chốt
+### Phase 5 — QA & chốt — 🟡 Kiểm tra tĩnh + CI đã chạy; QA thiết bị chưa
 
 - Screenshot test cho các trạng thái chính (boot, lỗi, settings, files, picker).
 - So sánh light/dark/dynamic; kiểm tra contrast bằng tool.
@@ -426,9 +428,9 @@ font scale 200%, xoay màn hình và so sánh light/dark/dynamic trực quan.
 - Mọi icon button >= 48dp; body >= 14sp; contrast đạt 4.5:1.
 - Top bar, card, chip, input, dialog dùng component Material tương ứng.
 - Cài đặt chia nhóm rõ; không có form ẩn/hiện làm layout nhảy.
-- Boot → web không chớp trắng, không lộ stack trace; lỗi có action.
-- WebView không bị reload khi mở/đóng Cài đặt hay Tệp.
-- Dynamic Color bật/tắt đều đẹp; dark/light đồng nhất với web.
+- Boot → chat không chớp trắng, không lộ stack trace; lỗi có action.
+- Chat native giữ nguyên trạng thái khi mở/đóng Cài đặt hay Tệp.
+- Dynamic Color bật/tắt đều đẹp; dark/light đồng nhất giữa các màn hình.
 - Tablet: nội dung không vượt 640dp; sheet không full width.
 
 ## 11. Quyết định & câu hỏi còn lại

@@ -12,9 +12,9 @@ Git/GitHub nằm trong cùng một mô hình điều hướng với Quản lý t
 
 > **Trạng thái:** Phase 1–5 đã được triển khai trong `app/src/main` (xem mục 8). Phần mô tả
 > "hiện trạng" ở mục 1 và 2 là ảnh chụp trước khi triển khai, giữ lại để đối chiếu; các tệp
-> `sheet_github.xml`/`sheet_git.xml` được nhắc ở đó đã bị xoá. Kiểm tra tĩnh đã chạy; build,
-> lint và kiểm tra trên thiết bị (screenshot, TalkBack, font scale) chưa chạy được trong môi
-> trường này.
+> `sheet_github.xml`/`sheet_git.xml` được nhắc ở đó đã bị xoá. Build debug + unit test đã chạy
+> qua GitHub Actions; kiểm tra trên thiết bị (screenshot, TalkBack, font scale, xoay màn hình)
+> vẫn cần thiết bị/emulator nên chưa chạy.
 >
 > **Bước tiếp theo:** editor native (`EditText` + gutter) là trình sửa duy nhất. Phương án
 > CodeMirror 6 trong WebView đã được thử, không hoạt động ổn định trên Android nên đã bị loại bỏ
@@ -135,7 +135,7 @@ và biến Snackbar thành action mở thẳng màn hình GitHub.
 
 ```
 App shell
-├─ WebView (giữ nguyên, không reload)
+├─ Chat native (giữ nguyên, không dựng lại)
 ├─ Files (nguồn: Thiết bị)
 │   ├─ File viewer / editor          ← mới
 │   ├─ Thay đổi Git (commit/push)    ← thay sheet_git
@@ -595,7 +595,7 @@ Quy tắc:
 
 | File / vùng | Thay đổi |
 | --- | --- |
-| `activity_main.xml` | Thêm `github_panel` và `editor_panel` là overlay toàn màn hình, cùng cấp `files_panel`; thêm source bar trong `files_panel`. Giữ WebView attached. |
+| `activity_main.xml` | Thêm `github_panel` và `editor_panel` là overlay toàn màn hình, cùng cấp `files_panel`; thêm source bar trong `files_panel`. Giữ chat native attached (không dựng lại). |
 | `sheet_github.xml` | Xoá sau khi migrate; tách thành `github_panel` + các card state. |
 | `sheet_git.xml` | Xoá; thay bằng `git_panel` + `item_git_change.xml`. |
 | `item_repo.xml` (mới) | Row repo cùng grammar `item_file.xml`. |
@@ -656,7 +656,7 @@ Entry GitHub chỉ còn trong Files. Snackbar lỗi push ở cả Files và Git 
 `Kết nối` mở thẳng GitHub.
 
 **Nghiệm thu:** mở GitHub từ Files, back về đúng thư mục; không còn bottom sheet; repo list
-cuộn mượt với 100 repo; clone được vào thư mục chọn; không reload WebView.
+cuộn mượt với 100 repo; clone được vào thư mục chọn; chat native không bị dựng lại.
 
 ### Phase 2 — Đăng nhập và tài khoản — ✅ Đã triển khai
 
@@ -704,7 +704,7 @@ changes.
 **Nghiệm thu:** sửa một file trong repo, lưu, thấy banner Git đổi; push được; tắt auto-commit
 thì chỉ lưu; file ngoài repo không hiện action Git; không mất dữ liệu khi xoay màn hình.
 
-### Phase 5 — Hoàn thiện — 🟡 Đã triển khai phần mã; kiểm tra thiết bị chưa chạy
+### Phase 5 — Hoàn thiện — 🟡 Đã triển khai; build + unit test qua CI, QA thiết bị chưa chạy
 
 - Image preview trong app; line number; undo/redo; search trong file.
 - Diff view (nếu cần), staging chọn lọc, clone huỷ được giữa chừng.
@@ -715,9 +715,9 @@ thì chỉ lưu; file ngoài repo không hiện action Git; không mất dữ li
 Đã triển khai: `ImagePreviewScreen` (sample ảnh theo kích thước màn hình), gutter + undo/redo +
 search trong `EditorScreen`, diff dialog, stage/unstage từng tệp, `CloneHandle` huỷ clone, và
 GitHub two-pane khi `screenWidthDp >= 720` (Git changes giữ một cột). Editor còn có recovery
-snapshot, xem trước Markdown, kiểm tra cú pháp nhẹ và mục "Trình sửa" trong Cài đặt. Chưa chạy
-được screenshot test, dark/light/dynamic, font scale 200% và TalkBack vì môi trường hiện tại không
-có Java/Gradle/thiết bị.
+snapshot, xem trước Markdown, kiểm tra cú pháp nhẹ và mục "Trình sửa" trong Cài đặt. Build debug
+và unit test đã chạy qua GitHub Actions; screenshot test, dark/light/dynamic, font scale 200%,
+TalkBack và xoay màn hình vẫn cần thiết bị/emulator nên chưa chạy.
 
 ---
 
@@ -763,4 +763,4 @@ có Java/Gradle/thiết bị.
   vẫn chạy.
 - Dark/light/dynamic, tablet 640dp, font scale 200%, TalkBack: row wrap, không cắt chữ, touch
   target >= 48dp.
-- WebView không reload khi mở/đóng GitHub, Git changes hay Editor.
+- Chat native không bị dựng lại khi mở/đóng GitHub, Git changes hay Editor.
