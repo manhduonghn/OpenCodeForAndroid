@@ -19,8 +19,6 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.transition.AutoTransition
-import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -54,6 +52,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.WeakHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -315,6 +314,20 @@ class ChatScreen(
     private var renderedSessionId: String? = null
     private var sendReady = true
     private var screenAwake = false
+    /** Last visibility target of the floating jump button, so scroll events don't restart its fade. */
+    private var jumpVisible = false
+    /** Whether the status banner is currently shown; it animates on its own, without the chat. */
+    private var bannerVisible = false
+    /** Content signature of the pending-request dock; an unchanged render keeps its views. */
+    private var requestDockSignature: String? = null
+    /**
+     * The visibility each control was last faded towards.
+     *
+     * Rendering runs several times a second while a reply streams. Restarting an un-changed fade on
+     * every pass kept the stop button (180 ms fade) permanently half transparent, which read as a
+     * blinking control. Only a genuine target change starts a new animation.
+     */
+    private val fadeTargets = WeakHashMap<View, Boolean>()
 
     private var refreshPending = false
     private val refreshRunnable = Runnable {
@@ -1586,7 +1599,7 @@ class ChatScreen(
      */
     private fun updateSessionLabels() {
         val active = session
-        subtitleView.text = if (active == null) {
+        val subtitle = if (active == null) {
             "Chưa có cuộc trò chuyện"
         } else {
             val folder = File(active.directory).name.ifEmpty { active.directory }
@@ -1596,6 +1609,7 @@ class ChatScreen(
                 ComposerLabels.agentValue(active, composerAgents),
             ).filterNotNull().joinToString(" · ")
         }
+        if (subtitleView.text?.toString() != subtitle) subtitleView.text = subtitle
         modelChip.setValue(
             ComposerLabels.modelValue(active, composerModels, composerDefaultModel),
             ComposerLabels.modelProvider(active, composerModels, composerDefaultModel),
@@ -1639,7 +1653,10 @@ class ChatScreen(
 
     private fun render(scroll: Boolean = false) {
         val active = session
-        titleView.text = active?.displayTitle ?: "OpenCode"
+        val title = active?.displayTitle ?: "OpenCode"
+        // TextView.setText() rebuilds the layout even when the string is identical; the header
+        // would re-measure on every streaming tick if it were written unconditionally.
+        if (titleView.text?.toString() != title) titleView.text = title
         updateSessionLabels()
         // Cross-fade the header only when the conversation itself changes; a streaming refresh
         // updates the same title and must not restart the animation on every tick.
@@ -1683,7 +1700,12 @@ class ChatScreen(
 
         updateBanner()
         updateRequestDock()
-        if (scroll) scrollToBottom() else if (stickToBottom && rows.isNotEmpty()) scrollToBottom()
+        // A form field inside the transcript owns the reader's attention (and the IME). Re-reading
+        // the server must not yank the list back to the newest row while they are typing.
+        val typingInTranscript = transcript.findFocus() is EditText
+        if (!typingInTranscript) {
+            if (scroll) scrollToBottom() else if (stickToBottom && rows.isNotEmpty()) scrollToBottom()
+        }
     }
 
     /** Fade the session title and subtitle in when the user switches conversation. */
@@ -1785,19 +1807,40 @@ class ChatScreen(
             else -> ""
         }
         val show = message.isNotEmpty()
-        // The banner sits above the transcript: expand/collapse it with the same motion as the
-        // rest of the chat instead of snapping a strip in and out.
-        if ((statusBanner.visibility == View.VISIBLE) != show) {
-            TransitionManager.beginDelayedTransition(
-                root,
-                AutoTransition().apply {
-                    duration = 180L
-                    interpolator = DecelerateInterpolator()
-                },
-            )
+        // Set the text only when it changed. TextView.setText() creates a new layout even for the
+        // same string, and this runs on every streaming refresh.
+        if (statusBanner.text?.toString() != message) statusBanner.text = message
+        // Animate the strip itself instead of running a transition over the whole chat. A scene
+        // transition here used to fade and resize every transcript row whenever the pending count
+        // crossed zero, which read as the whole conversation flickering.
+        if (show != bannerVisible) {
+            bannerVisible = show
+            statusBanner.animate().cancel()
+            if (show) {
+                statusBanner.visibility = View.VISIBLE
+                statusBanner.alpha = 0f
+                statusBanner.animate()
+                    .alpha(1f)
+                    .setDuration(160L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            } else {
+                statusBanner.animate()
+                    .alpha(0f)
+                    .setDuration(120L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .withEndAction {
+                        // A new request may have re-shown the strip while this fade ran.
+                        if (bannerVisible) {
+                            statusBanner.alpha = 1f
+                        } else {
+                            statusBanner.visibility = View.GONE
+                            statusBanner.alpha = 1f
+                        }
+                    }
+                    .start()
+            }
         }
-        statusBanner.text = message
-        statusBanner.visibility = if (show) View.VISIBLE else View.GONE
         statusBanner.setTextColor(
             if (!connected && everConnected) ChatUi.error(activity)
             else ContextCompat.getColor(activity, R.color.oc_warning),
@@ -1814,7 +1857,6 @@ class ChatScreen(
      * be invisible, and the row lets the user promote it to steering, demote it, or cancel it.
      */
     private fun updateRequestDock() {
-        requestDock.removeAllViews()
         val id = session?.id
         val form = if (id == null) {
             null
@@ -1826,6 +1868,25 @@ class ChatScreen(
         }
         val queued = pendingInputs.filter { !it.isCompaction }.take(3)
         val permission = pendingPermissions.firstOrNull()
+        // This runs on every transcript refresh (several times a second while a run streams).
+        // Tearing the cards down and rebuilding identical views forced the composer dock, and the
+        // transcript above it, through an extra layout pass each tick. Rebuild only on real change.
+        val signature = buildString {
+            append(id.orEmpty())
+            form?.let { append("\u0000form:").append(it.id).append('|').append(it.sessionID).append('|').append(it.title) }
+            permission?.let {
+                append("\u0000perm:").append(it.id).append('|').append(it.action)
+                    .append('|').append(it.resources.joinToString(","))
+                    .append('|').append(it.save.joinToString(","))
+            }
+            queued.forEach { input ->
+                append("\u0000queued:").append(input.id).append('|').append(input.delivery)
+                    .append('|').append(input.text.take(240))
+            }
+        }
+        if (signature == requestDockSignature) return
+        requestDockSignature = signature
+        requestDock.removeAllViews()
         if (form == null && permission == null && queued.isEmpty()) {
             requestDock.visibility = View.GONE
             return
@@ -2241,7 +2302,7 @@ class ChatScreen(
         val target = adapter.itemCount - 1
         stickToBottom = true
         programmaticScroll = true
-        fadeView(jumpButton, false, fromScale = 0.85f)
+        setJumpVisible(false)
         transcript.stopScroll()
         val token = ++bottomScrollToken
         // The adapter diff was just dispatched; the rows have not been re-measured yet. Measure
@@ -2375,6 +2436,15 @@ class ChatScreen(
             distance > dp(JUMP_BUTTON_THRESHOLD_DP) &&
             !programmaticScroll &&
             transcript.scrollState != RecyclerView.SCROLL_STATE_SETTLING
+        // onScrolled fires for every layout the growing reply causes. Restarting the same fade on
+        // each one left the button half-transparent and visibly blinking, so only a real change of
+        // its visibility target starts an animation.
+        setJumpVisible(show)
+    }
+
+    private fun setJumpVisible(show: Boolean) {
+        if (show == jumpVisible) return
+        jumpVisible = show
         fadeView(jumpButton, show, fromScale = 0.85f)
     }
 
@@ -2399,6 +2469,10 @@ class ChatScreen(
      * half-transparent button behind.
      */
     private fun fadeView(view: View, show: Boolean, fromScale: Float = 1f) {
+        // Already heading to (or resting at) this state. Cancelling and restarting here would keep
+        // a streaming render from ever finishing the fade, so the control would pulse forever.
+        if (fadeTargets[view] == show) return
+        fadeTargets[view] = show
         view.animate().cancel()
         if (show) {
             val wasVisible = view.visibility == View.VISIBLE
@@ -4558,42 +4632,62 @@ class ChatScreen(
 
         fun visiblePages(): List<Int> = fieldViews.indices.filter { fieldViews[it].visible }
 
-        renderPage = render@ {
-            val pages = visiblePages()
+        // Typing in a field calls refreshVisibility() for every character. Only paint the parts of
+        // the dialog chrome that actually changed: re-setting the title or a button on each key
+        // makes Material's dialog re-measure (and visibly jump) while the user is typing.
+        var renderedTitle: String? = null
+        var renderedPositive: String? = null
+        var renderedNeutral: Boolean? = null
+
+        fun updateChrome(titleText: String, positiveText: String, neutralVisible: Boolean) {
+            if (renderedTitle != titleText) {
+                renderedTitle = titleText
+                dialog.setTitle(titleText)
+            }
             val positive = runCatching { dialog.getButton(DialogInterface.BUTTON_POSITIVE) }
                 .getOrNull()
+            if (positive != null && renderedPositive != positiveText) {
+                renderedPositive = positiveText
+                positive.text = positiveText
+            }
             val neutral = runCatching { dialog.getButton(DialogInterface.BUTTON_NEUTRAL) }
                 .getOrNull()
+            if (neutral != null && renderedNeutral != neutralVisible) {
+                renderedNeutral = neutralVisible
+                neutral.visibility = if (neutralVisible) View.VISIBLE else View.GONE
+            }
+        }
+
+        fun setFieldVisible(index: Int, visible: Boolean) {
+            val view = fieldViews[index]
+            val want = if (visible) View.VISIBLE else View.GONE
+            for (child in view.start until view.end) {
+                val childView = box.getChildAt(child) ?: continue
+                if (childView.visibility != want) childView.visibility = want
+            }
+        }
+
+        renderPage = render@ {
+            val pages = visiblePages()
             if (pages.isEmpty()) {
                 page = 0
-                for (view in fieldViews) {
-                    for (index in view.start until view.end) {
-                        box.getChildAt(index)?.visibility = View.GONE
-                    }
-                }
-                positive?.text = "Gửi"
-                neutral?.visibility = View.GONE
+                fieldViews.indices.forEach { setFieldVisible(it, false) }
+                updateChrome(request.title, "Gửi", false)
                 return@render
             }
             if (page > pages.lastIndex) page = pages.lastIndex
             if (page < 0) page = 0
             val shown = pages[page]
-            fieldViews.forEachIndexed { index, view ->
-                val visible = index == shown
-                for (child in view.start until view.end) {
-                    box.getChildAt(child)?.visibility =
-                        if (visible) View.VISIBLE else View.GONE
-                }
-            }
-            dialog.setTitle(
+            fieldViews.indices.forEach { index -> setFieldVisible(index, index == shown) }
+            updateChrome(
                 if (pages.size > 1) {
                     "${request.title}  (${page + 1}/${pages.size})"
                 } else {
                     request.title
                 },
+                if (page < pages.lastIndex) "Tiếp" else "Gửi",
+                page > 0,
             )
-            positive?.text = if (page < pages.lastIndex) "Tiếp" else "Gửi"
-            neutral?.visibility = if (page > 0) View.VISIBLE else View.GONE
         }
 
         dialog.setOnShowListener {

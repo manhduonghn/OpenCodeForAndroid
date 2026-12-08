@@ -5,7 +5,9 @@ import android.content.Intent
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.view.Gravity
@@ -78,6 +80,18 @@ class ChatAdapter(
     private var animatingToggle = false
 
     /**
+     * What the reader has typed/ticked into an inline question card, keyed by form and field.
+     *
+     * A streaming refresh can legitimately rebuild that row (the server re-sends the request, a
+     * failed reply puts it back). Without this state the field was recreated empty, which looked
+     * like the card flashing and lost the answer mid-typing.
+     */
+    private val inlineDrafts = HashMap<String, String>()
+    private val inlineChecks = HashMap<String, MutableSet<String>>()
+
+    private fun inlineKey(formID: String, fieldKey: String): String = formID + "\u0000" + fieldKey
+
+    /**
      * Reconcile instead of `notifyDataSetChanged`: a streaming session refreshes the transcript
      * every few hundred milliseconds, and repainting every row on each tick both loses scroll
      * position and makes selectable text impossible to use. The row keys are stable, so the diff
@@ -86,6 +100,9 @@ class ChatAdapter(
     fun submit(newRows: List<ChatRow>) {
         if (rows === newRows) return
         if (rows.isEmpty() && newRows.isEmpty()) return
+        // The same content arrives on most refreshes (the run is blocked, or the change only
+        // touched live state). Skip the diff entirely instead of walking the whole transcript.
+        if (rows == newRows) return
         val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
             override fun getOldListSize(): Int = rows.size
 
@@ -98,11 +115,24 @@ class ChatAdapter(
             }
 
             override fun areContentsTheSame(oldPosition: Int, newPosition: Int): Boolean =
-                rows[oldPosition] == newRows[newPosition]
+                sameContent(rows[oldPosition], newRows[newPosition])
         }, false)
         rows = newRows
         toolGroups = buildToolGroups(newRows)
         diff.dispatchUpdatesTo(this)
+    }
+
+    /**
+     * The server may serialize a form's metadata object in a different key order between reads.
+     * The card itself does not use that JSON, so such a read must not rebuild the question while
+     * the user is typing an answer in it.
+     */
+    private fun sameContent(old: ChatRow, new: ChatRow): Boolean {
+        if (old is ChatRow.Form && new is ChatRow.Form) {
+            return old.key == new.key &&
+                old.request.copy(metadataJson = null) == new.request.copy(metadataJson = null)
+        }
+        return old == new
     }
 
     /** Repaint one row after an expansion toggle without disturbing the rest of the list. */
@@ -1937,14 +1967,21 @@ class ChatAdapter(
         }
         val multi = field.type == "multiselect"
         val checks = ArrayList<Pair<String, CheckBox>>()
+        val fieldKey = inlineKey(request.id, field.key)
         if (multi) {
+            val saved = inlineChecks.getOrPut(fieldKey) { HashSet() }
             field.options.forEach { option ->
-                checks += option.value to CheckBox(context).apply {
+                val check = CheckBox(context).apply {
                     text = option.label
                     tag = option.value
                     setPadding(0, dp(context, 2), 0, dp(context, 2))
+                    isChecked = option.value in saved
                 }
-                content.addView(checks.last().second)
+                check.setOnCheckedChangeListener { _, checked ->
+                    if (checked) saved.add(option.value) else saved.remove(option.value)
+                }
+                checks += option.value to check
+                content.addView(check)
                 if (!option.description.isNullOrBlank()) {
                     content.addView(
                         ChatUi.text(context, option.description.orEmpty(), 11f, ChatUi.onSurfaceVariant(context))
@@ -1984,6 +2021,26 @@ class ChatAdapter(
             EditText(context).apply {
                 hint = "Khác…"
                 setSingleLine()
+                setText(inlineDrafts[fieldKey].orEmpty())
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(
+                        text: CharSequence?,
+                        start: Int,
+                        count: Int,
+                        after: Int,
+                    ) = Unit
+
+                    override fun onTextChanged(
+                        text: CharSequence?,
+                        start: Int,
+                        before: Int,
+                        count: Int,
+                    ) = Unit
+
+                    override fun afterTextChanged(text: Editable?) {
+                        inlineDrafts[fieldKey] = text?.toString().orEmpty()
+                    }
+                })
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,

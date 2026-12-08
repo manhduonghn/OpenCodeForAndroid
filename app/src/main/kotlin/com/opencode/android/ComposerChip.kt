@@ -64,6 +64,7 @@ class ComposerChip(
 
     /** Set the active value and the detail (the provider, or the agent description) it belongs to. */
     fun setValue(value: CharSequence, detail: String? = null) {
+        if (currentValue.toString() == value.toString() && currentDetail == detail) return
         currentValue = value
         currentDetail = detail
         refreshDescription()
@@ -71,6 +72,7 @@ class ComposerChip(
 
     /** A session-less composer still shows the control, but the picker cannot open. */
     fun setAvailable(available: Boolean) {
+        if (isEnabled == available) return
         isEnabled = available
         isClickable = available
         isFocusable = available

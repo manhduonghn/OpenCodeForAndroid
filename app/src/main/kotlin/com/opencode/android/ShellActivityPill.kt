@@ -84,11 +84,14 @@ class ShellActivityPill(
             return
         }
         val command = shells.firstOrNull()?.command.orEmpty()
-        label.text = when {
+        val nextLabel = when {
             shells.size > 1 -> "${shells.size} lệnh đang chạy"
             command.isNotBlank() -> command
             else -> "Lệnh đang chạy"
         }
+        // This bind runs on every transcript refresh; TextView.setText() would rebuild the
+        // capsule's layout each time even when the command has not changed.
+        if (label.text?.toString() != nextLabel) label.text = nextLabel
         contentDescription = when {
             shells.size > 1 -> "${shells.size} lệnh đang chạy. Mở để xem đầu ra hoặc dừng."
             command.isNotBlank() -> "Đang chạy: $command. Mở đầu ra và nút dừng."

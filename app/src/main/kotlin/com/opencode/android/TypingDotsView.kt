@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
 import android.view.animation.LinearInterpolator
@@ -38,7 +39,11 @@ class TypingDotsView(context: Context, attrs: AttributeSet? = null) : View(conte
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
         addUpdateListener {
-            phase = it.animatedValue as Float
+            // Use the wall clock instead of the animator's own value. A streaming refresh rebinds
+            // the assistant row (and builds a new dots view) every few hundred milliseconds; if
+            // each instance started at zero the dots would restart and visibly stutter. Deriving
+            // the phase from uptime makes every recreated view continue the same wave.
+            phase = ((SystemClock.uptimeMillis() % 1200L) / 1200f)
             invalidate()
         }
     }
@@ -61,6 +66,7 @@ class TypingDotsView(context: Context, attrs: AttributeSet? = null) : View(conte
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        phase = ((SystemClock.uptimeMillis() % 1200L) / 1200f)
         if (!animator.isStarted) animator.start()
     }
 
