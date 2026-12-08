@@ -84,4 +84,4 @@ jobs:
         run: |
           gh release create "$TAG" dist/*.apk \
             --title "OpenCode for Android ${TAG#v}" \
-            --notes "Release build ${TAG} ($(git rev-parse --short HEAD)): a shared navigation drawer now holds Files, GitHub, Git changes, Editor and Terminal; the terminal blinks the cursor and SGR-5 text (530 ms, respecting DECSCUSR/DECSET 12); ripgrep runs through the PATH exec wrapper and its cache wrapper is repaired on maintenance, so search and the shell work under targetSdk 36; question cards no longer flicker while an answer is sent; plus refreshed documentation and a docs index."
+            --notes "Release build ${TAG} ($(git rev-parse --short HEAD)): streaming replies now repaint only the Markdown block that grew, so long answers stay smooth and the transcript follows by the height it gained; tool and reasoning rows stay closed until tapped, long shell captures fold to a screenful with a show-all control; a running or finished tool keeps its place above the answer that followed it; plus refreshed documentation."
