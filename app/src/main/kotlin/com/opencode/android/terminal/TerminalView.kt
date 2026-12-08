@@ -185,7 +185,35 @@ class TerminalView @JvmOverloads constructor(
     /** True while this view is registered with [session]. */
     private var listening = false
 
-    private val repaint: () -> Unit = { postInvalidateOnAnimation() }
+    /** Cursor and SGR-5 text are drawn during the visible half of the blink cycle. */
+    private var blinkOn = true
+    private var blinkScheduled = false
+
+    /**
+     * Set by the session's reader thread when output arrives. The next draw runs on the UI thread
+     * and restarts the blink phase there, so the reader never touches view state directly.
+     */
+    @Volatile
+    private var contentChanged = false
+
+    /**
+     * Toggles the blink phase. A delayed runnable is used instead of a frame animator so an idle
+     * terminal only wakes up twice a second and never turns the cursor into a flickering fade.
+     */
+    private val blink = object : Runnable {
+        override fun run() {
+            if (!blinkScheduled) return
+            blinkOn = !blinkOn
+            invalidate()
+            if (blinkScheduled) postDelayed(this, BLINK_INTERVAL_MS)
+        }
+    }
+
+    private val repaint: () -> Unit = {
+        // New output should always start with a visible cursor so typing never makes it vanish.
+        contentChanged = true
+        postInvalidateOnAnimation()
+    }
 
     init {
         isFocusable = true
@@ -231,12 +259,91 @@ class TerminalView @JvmOverloads constructor(
             startListening(current)
             invalidate()
         }
+        resetBlinkPhase()
     }
 
     override fun onDetachedFromWindow() {
         endSelection()
         stopListening()
+        stopBlink()
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        resetBlinkPhase()
+        invalidate()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (isShown) {
+            resetBlinkPhase()
+            invalidate()
+        } else {
+            stopBlink()
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE && isShown) {
+            resetBlinkPhase()
+            invalidate()
+        } else {
+            stopBlink()
+        }
+    }
+
+    // ---------------------------------------------------------------- blink
+
+    /**
+     * Resets the phase so the cursor is solid right after a keypress or an output burst, then
+     * lets the blink timer take over again. Starting the timer here is harmless when the terminal
+     * has no blinking cells: the next draw stops it.
+     */
+    private fun resetBlinkPhase() {
+        blinkOn = true
+        if (!blinkScheduled) return
+        removeCallbacks(blink)
+        postDelayed(blink, BLINK_INTERVAL_MS)
+    }
+
+    private fun startBlink() {
+        if (blinkScheduled) return
+        blinkScheduled = true
+        blinkOn = true
+        postDelayed(blink, BLINK_INTERVAL_MS)
+    }
+
+    private fun stopBlink() {
+        if (!blinkScheduled) return
+        blinkScheduled = false
+        removeCallbacks(blink)
+        // The frame that stopped the cycle may have been the hidden half; repaint once so a
+        // steady cursor or blinking text cannot stay invisible until the next output.
+        val wasHidden = !blinkOn
+        blinkOn = true
+        if (wasHidden) invalidate()
+    }
+
+    /**
+     * Runs the blink timer only while something on screen actually blinks: a focused blinking
+     * cursor, or at least one SGR-5 cell. A steady cursor or a plain transcript costs nothing.
+     */
+    private fun syncBlink(blinkingText: Boolean, emulator: TerminalEmulator) {
+        val cursorBlinks = isShown &&
+            hasFocus() &&
+            hasWindowFocus() &&
+            scrollOffset == 0 &&
+            session?.running == true &&
+            emulator.cursorVisible &&
+            emulator.cursorBlink
+        if (isShown && (cursorBlinks || blinkingText)) {
+            startBlink()
+        } else {
+            stopBlink()
+        }
     }
 
     private fun applyQueryColors(emulator: TerminalEmulator) {
@@ -280,15 +387,24 @@ class TerminalView @JvmOverloads constructor(
             canvas.drawColor(theme.background)
             return
         }
-        synchronized(active.emulator) {
-            drawScreen(canvas, active, theme)
+        if (contentChanged) {
+            contentChanged = false
+            resetBlinkPhase()
+        }
+        val blinkingText = synchronized(active.emulator) {
+            val blinking = drawScreen(canvas, active, theme)
+            // Read the cursor flags under the same lock as the draw that used them.
+            syncBlink(blinking, active.emulator)
+            blinking
         }
     }
 
-    private fun drawScreen(canvas: Canvas, active: TerminalSession, theme: TerminalColors) {
+    /** Draws the screen and reports whether any visible cell uses the SGR-5 blink attribute. */
+    private fun drawScreen(canvas: Canvas, active: TerminalSession, theme: TerminalColors): Boolean {
         val emulator = active.emulator
         val inverse = emulator.reverseVideo
         canvas.drawColor(if (inverse) theme.foreground else theme.background)
+        var blinkingText = false
 
         // Keep the visible text still while output continues below the fold.
         if (scrollOffset > 0) {
@@ -297,14 +413,24 @@ class TerminalView @JvmOverloads constructor(
         seenHistoryPushes = emulator.historyPushes
         scrollOffset = scrollOffset.coerceIn(0, emulator.historySize)
 
-        val showCursor = scrollOffset == 0 && emulator.cursorVisible && active.running
+        val cursorBlinks = emulator.cursorBlink && hasFocus() && hasWindowFocus()
+        val showCursor = scrollOffset == 0 && emulator.cursorVisible && active.running &&
+            (!cursorBlinks || blinkOn)
         val selection = normalizedSelection()
         val history = emulator.historySize
         for (line in 0 until emulator.rows) {
             val row = emulator.lineAt(line - scrollOffset) ?: continue
             val top = padding + line * lineHeight
             val cursor = if (showCursor && line == emulator.cursorRow) emulator.cursorCol else NO_CURSOR
-            drawLine(canvas, row, top, emulator.cols, inverse, cursor, emulator.cursorShape)
+            blinkingText = drawLine(
+                canvas,
+                row,
+                top,
+                emulator.cols,
+                inverse,
+                cursor,
+                emulator.cursorShape,
+            ) || blinkingText
             if (selection != null) {
                 val contentLine = history + line - scrollOffset
                 if (contentLine in selection.first.line..selection.last.line) {
@@ -324,6 +450,7 @@ class TerminalView @JvmOverloads constructor(
         }
         if (selection != null) drawHandles(canvas, emulator, selection)
         if (scrollOffset > 0) drawScrollIndicator(canvas, emulator)
+        return blinkingText
     }
 
     private fun drawSelection(canvas: Canvas, top: Int, from: Int, to: Int) {
@@ -369,13 +496,16 @@ class TerminalView @JvmOverloads constructor(
         inverse: Boolean,
         cursorColumn: Int,
         cursorShape: CursorShape,
-    ) {
+    ): Boolean {
         val width = minOf(columns, row.size)
         val baseline = (top + baselineOffset).toFloat()
+        var anyBlink = false
         var column = 0
         while (column < width) {
             val style = row.styles[column]
             val attributes = CellStyle.attrs(style)
+            val blinking = attributes and CellStyle.BLINK != 0
+            if (blinking) anyBlink = true
             var foreground = resolveColor(CellStyle.fg(style), foreground = true, inverse = inverse)
             var background = resolveColor(CellStyle.bg(style), foreground = false, inverse = inverse)
             if (attributes and CellStyle.INVERSE != 0) {
@@ -426,7 +556,8 @@ class TerminalView @JvmOverloads constructor(
                 }
             }
 
-            if (attributes and CellStyle.INVISIBLE == 0) {
+            val hidden = attributes and CellStyle.INVISIBLE != 0 || (blinking && !blinkOn)
+            if (!hidden) {
                 textPaint.color = foreground
                 textPaint.typeface = typefaceFor(attributes)
                 textPaint.isUnderlineText = attributes and CellStyle.UNDERLINE != 0
@@ -441,6 +572,7 @@ class TerminalView @JvmOverloads constructor(
             }
             column = end
         }
+        return anyBlink
     }
 
     private fun typefaceFor(attributes: Int): Typeface {
@@ -953,6 +1085,7 @@ class TerminalView @JvmOverloads constructor(
         if (active != null && synchronized(active.emulator) { active.emulator.focusReporting }) {
             active.writeText(if (gainFocus) "\u001b[I" else "\u001b[O")
         }
+        resetBlinkPhase()
         invalidate()
     }
 
@@ -1127,5 +1260,6 @@ class TerminalView @JvmOverloads constructor(
         const val MAX_FONT_SP = 30f
         private const val NO_CURSOR = -1
         private const val COPY_ACTION = 1
+        private const val BLINK_INTERVAL_MS = 530L
     }
 }

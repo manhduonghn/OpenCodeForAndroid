@@ -148,10 +148,11 @@ class TerminalEmulatorTest {
     @Test
     fun attributesSetAndReset() {
         val (terminal, _) = emulator()
-        terminal.append("$escape[3;4;7;9mA$escape[23;24;27;29mB")
+        terminal.append("$escape[3;4;5;7;9mA$escape[23;24;25;27;29mB")
         val attributes = CellStyle.attrs(terminal.styleAt(0, 0))
         assertEquals(
-            CellStyle.ITALIC or CellStyle.UNDERLINE or CellStyle.INVERSE or CellStyle.STRIKE,
+            CellStyle.ITALIC or CellStyle.UNDERLINE or CellStyle.BLINK or
+                CellStyle.INVERSE or CellStyle.STRIKE,
             attributes,
         )
         assertEquals(0, CellStyle.attrs(terminal.styleAt(0, 1)))
@@ -385,12 +386,23 @@ class TerminalEmulatorTest {
     @Test
     fun cursorShapeFromDecscusr() {
         val (terminal, _) = emulator()
+        assertTrue(terminal.cursorBlink)
         terminal.append("$escape[6 q")
         assertEquals(CursorShape.BAR, terminal.cursorShape)
+        assertFalse(terminal.cursorBlink)
+        terminal.append("$escape[5 q")
+        assertEquals(CursorShape.BAR, terminal.cursorShape)
+        assertTrue(terminal.cursorBlink)
         terminal.append("$escape[4 q")
         assertEquals(CursorShape.UNDERLINE, terminal.cursorShape)
+        assertFalse(terminal.cursorBlink)
         terminal.append("$escape[2 q")
         assertEquals(CursorShape.BLOCK, terminal.cursorShape)
+        assertFalse(terminal.cursorBlink)
+        terminal.append("$escape[?12h")
+        assertTrue(terminal.cursorBlink)
+        terminal.append("$escape[?12l")
+        assertFalse(terminal.cursorBlink)
     }
 
     // ---------------------------------------------------------------- osc

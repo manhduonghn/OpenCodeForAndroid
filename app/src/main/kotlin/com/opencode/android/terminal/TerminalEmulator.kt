@@ -80,7 +80,7 @@ class TerminalEmulator(
         private set
     var cursorShape = CursorShape.BLOCK
         private set
-    var cursorBlink = false
+    var cursorBlink = true
         private set
     var applicationCursorKeys = false
         private set
@@ -907,7 +907,7 @@ class TerminalEmulator(
         focusReporting = false
         newLineMode = false
         cursorShape = CursorShape.BLOCK
-        cursorBlink = false
+        cursorBlink = true
         tabStops = defaultTabs(cols)
         title = ""
     }

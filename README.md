@@ -452,7 +452,9 @@ process:
   explain that the runtime is missing, the notice offers a retry, and the panel
   replaces that fallback shell with bash as soon as the runtime becomes ready.
 - Output is parsed by the xterm emulator in `app/src/main/kotlin/com/opencode/android/terminal/`
-  and drawn by `TerminalView`; soft-keyboard input goes through a raw
+  and drawn by `TerminalView`; a focused cursor blinks on a 530 ms cycle (honouring DECSCUSR and
+  DECSET 12) and SGR-5 cells blink with it, while a steady cursor set by the program stays solid.
+  Soft-keyboard input goes through a raw
   `InputConnection`, hardware keys through `onKeyDown`. Pinch changes the font size,
   drag scrolls back, long-press selects the word under the finger and dragging
   extends the selection (scrolling at the top and bottom edges). After lifting
