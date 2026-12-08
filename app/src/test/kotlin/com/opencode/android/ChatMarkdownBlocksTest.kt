@@ -61,6 +61,28 @@ class ChatMarkdownBlocksTest {
     }
 
     @Test
+    fun aLooseListIsStillOneBlockSoNumberingDoesNotRestart() {
+        val blocks = ChatMarkdownBlocks.split("1. một\n\n1. hai\n\n1. ba")
+        assertEquals(1, blocks.size)
+        assertTrue(blocks[0].markdown.contains("1. hai"))
+        assertTrue(blocks[0].markdown.contains("1. ba"))
+    }
+
+    @Test
+    fun aLooseListFollowedByProseStillSplits() {
+        val blocks = ChatMarkdownBlocks.split("- một\n\n- hai\n\nĐoạn kết.")
+        assertEquals(2, blocks.size)
+        assertEquals("Đoạn kết.", blocks[1].markdown)
+    }
+
+    @Test
+    fun aListContinuationAfterABlankLineStaysWithItsItem() {
+        val blocks = ChatMarkdownBlocks.split("- một\n\n  tiếp tục\n\nĐoạn mới")
+        assertEquals(2, blocks.size)
+        assertTrue(blocks[0].markdown.contains("tiếp tục"))
+    }
+
+    @Test
     fun anUnclosedFenceIsStillCode() {
         val blocks = ChatMarkdownBlocks.split("Trước\n\n```sh\nnpm test")
         assertEquals(2, blocks.size)

@@ -324,9 +324,12 @@ keeps the destinations and the workspace consistent. The chat itself is native
 permission/form prompts and a composer, all built from ordinary Views.
 `ChatAdapter` reconciles the transcript with `DiffUtil`, so streaming deltas
 update only the row that changed and expanded tool output keeps its scroll
-position. While the reader stays at the bottom the transcript follows every new
-line; only an actual drag or fling away from the bottom stops it, and the jump
-button returns. Assistant replies show model, agent, token usage, cost and duration on
+position. An assistant reply is painted as Markdown blocks (paragraphs and code
+cards); while it streams, completed blocks keep their measured views and only the
+block that grew is rendered again, so a long answer is not re-laid out from the
+top on every token. While the reader stays at the bottom the transcript follows
+every new line by the height it just gained; only an actual drag or fling away
+from the bottom stops it, and the jump button returns. Assistant replies show model, agent, token usage, cost and duration on
 the final text row; tool rows show status, duration and a coloured unified diff
 with `+N −M` stats; long transcripts load earlier pages on demand. A tool or
 reasoning row stays collapsed until the reader taps it, and a long shell capture

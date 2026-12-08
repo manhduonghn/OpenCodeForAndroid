@@ -14,7 +14,8 @@ import androidx.appcompat.widget.AppCompatTextView
  * The old transcript appended a static "▍" character to the text, which looked like a typo and
  * never changed. This view draws a blinking caret at the real end of the last line instead, so it
  * follows wrapped text without touching the Markdown string (a copy action still copies clean
- * Markdown). New text also fades in briefly, which makes the streamed delta feel deliberate.
+ * Markdown). A whole new paragraph fades in at the adapter; the growing paragraph itself is not
+ * faded again on every delta, because that made text the reader already read blink.
  */
 class StreamingTextView(context: Context, attrs: AttributeSet? = null) :
     AppCompatTextView(context, attrs) {
@@ -31,7 +32,7 @@ class StreamingTextView(context: Context, attrs: AttributeSet? = null) :
         caretPaint.style = Paint.Style.FILL
     }
 
-    /** Turns the caret and the arrival fade on or off. Safe to call repeatedly. */
+    /** Turns the streaming caret on or off. Safe to call repeatedly. */
     fun setStreaming(value: Boolean) {
         if (streaming == value) return
         streaming = value
