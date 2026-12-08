@@ -1,10 +1,13 @@
 package com.opencode.android
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.util.AttributeSet
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import androidx.appcompat.widget.AppCompatTextView
 
@@ -15,7 +18,9 @@ import androidx.appcompat.widget.AppCompatTextView
  * never changed. This view draws a blinking caret at the real end of the last line instead, so it
  * follows wrapped text without touching the Markdown string (a copy action still copies clean
  * Markdown). A whole new paragraph fades in at the adapter; the growing paragraph itself is not
- * faded again on every delta, because that made text the reader already read blink.
+ * faded again on every delta, because that made text the reader already read blink. When this view
+ * stops being the tail the caret fades out instead of disappearing between two frames, and with
+ * "Remove animations" on it stays steady rather than blinking.
  */
 class StreamingTextView(context: Context, attrs: AttributeSet? = null) :
     AppCompatTextView(context, attrs) {
@@ -26,7 +31,9 @@ class StreamingTextView(context: Context, attrs: AttributeSet? = null) :
 
     private var streaming = false
     private var caretAlpha = 1f
+    private var caretVisible = false
     private var caret: ValueAnimator? = null
+    private var caretFade: ValueAnimator? = null
 
     init {
         caretPaint.style = Paint.Style.FILL
@@ -40,7 +47,7 @@ class StreamingTextView(context: Context, attrs: AttributeSet? = null) :
             startCaret()
         } else {
             stopCaret()
-            alpha = 1f
+            fadeCaretOut()
         }
         invalidate()
     }
@@ -66,10 +73,22 @@ class StreamingTextView(context: Context, attrs: AttributeSet? = null) :
 
     override fun onDetachedFromWindow() {
         stopCaret()
+        caretFade?.cancel()
+        caretFade = null
         super.onDetachedFromWindow()
     }
 
     private fun startCaret() {
+        caretFade?.cancel()
+        caretFade = null
+        caretVisible = true
+        if (!ChatMotion.enabled()) {
+            // With "Remove animations" on, a steady caret still marks the end of the growing
+            // text without a blinking line the user asked the system to avoid.
+            caretAlpha = 1f
+            invalidate()
+            return
+        }
         if (caret == null) {
             caret = ValueAnimator.ofFloat(1f, 0.15f).apply {
                 duration = 560L
@@ -90,9 +109,39 @@ class StreamingTextView(context: Context, attrs: AttributeSet? = null) :
         caret?.cancel()
     }
 
+    /**
+     * Let the caret fade out when a reply settles instead of disappearing between two frames. This
+     * is the visual cue that the stream is done; the adapter fades the footer in at the same time.
+     */
+    private fun fadeCaretOut() {
+        if (!ChatMotion.enabled() || !caretVisible) {
+            caretVisible = false
+            caretAlpha = 1f
+            invalidate()
+            return
+        }
+        caretFade?.cancel()
+        caretFade = ValueAnimator.ofFloat(caretAlpha, 0f).apply {
+            duration = 150L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                caretAlpha = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    caretVisible = false
+                    caretAlpha = 1f
+                    invalidate()
+                }
+            })
+        }
+        caretFade?.start()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!streaming) return
+        if (!caretVisible) return
         val layout = layout ?: return
         val line = layout.lineCount - 1
         if (line < 0) return

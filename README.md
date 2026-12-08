@@ -374,14 +374,19 @@ Parity with the
 reference Android client is tracked in
 [`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md).
 
-Motion is part of the native surfaces, not a decoration layer: new rows fade in while streaming
-updates stay still, tool and reasoning cards expand with a height/fade transition and a rotating
-chevron, live rows pulse, the boot stepper animates each stage, the boot panel cross-fades into the
-chat, and the composer, jump button and attachment chips ease in and out. A running tool or thought
-does not open itself and then snap shut when it settles, which is what kept resizing the transcript;
-its header shows the state and a tap owns the expansion. Every animation is interruptible and short
-(90–260 ms), and panels that are already visible skip the reveal so a streaming refresh never makes
-the UI flicker.
+Motion is part of the native surfaces, not a decoration layer: a new reply card rises in, its
+badge pops when the first token arrives, each later paragraph joins with the same short rise, and
+the streaming caret fades out when its block stops growing. A breathing dot stays in the header
+(and on a running tool) for the whole run, so a long answer still reads as live after the typing
+dots are gone; when the answer settles the copy/share/retry footer rises in. Tool and reasoning
+cards expand with a height/fade transition and a rotating chevron, the boot stepper animates each
+stage, the boot panel cross-fades into the chat, and the composer, jump button and attachment chips
+ease in and out. A running tool or thought does not open itself and then snap shut when it settles,
+which is what kept resizing the transcript; its header shows the state and a tap owns the expansion.
+Every animation is interruptible and short (90–280 ms), and panels that are already visible skip the
+reveal so a streaming refresh never makes the UI flicker. `ValueAnimator.areAnimatorsEnabled()` gates
+the new transcript motion, so Android's "Remove animations" accessibility setting leaves a steady
+caret and static dots instead of pulsing them.
 
 `ChatClient` talks to the loopback server with HTTP Basic auth and
 `ChatEventStream` subscribes to the server-sent event stream. An event only

@@ -126,7 +126,7 @@ marked `n/a` rather than "missing".
 |---|---|---|
 | Material You / dynamic color | Done | |
 | Day/night | Done | |
-| Motion/reduce-motion | Partial | Adapter animations exist; no single reduce-motion switch |
+| Motion/reduce-motion | Done | Transcript entrance/stream/settle motion and a pulsing run dot; `ValueAnimator.areAnimatorsEnabled()` honours the system "Remove animations" setting |
 | TalkBack labels | Partial | Semantic labels are present but not audited like the reference |
 | Localisation | Partial | Mixed Vietnamese UI strings and English docs/README |
 

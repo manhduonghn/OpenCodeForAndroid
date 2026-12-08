@@ -66,8 +66,14 @@ class TypingDotsView(context: Context, attrs: AttributeSet? = null) : View(conte
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        phase = ((SystemClock.uptimeMillis() % 1200L) / 1200f)
-        if (!animator.isStarted) animator.start()
+        if (ChatMotion.enabled()) {
+            phase = ((SystemClock.uptimeMillis() % 1200L) / 1200f)
+            if (!animator.isStarted) animator.start()
+        } else {
+            // Keep the three dots readable but still when the system asks for reduced motion.
+            phase = 0.25f
+        }
+        invalidate()
     }
 
     override fun onDetachedFromWindow() {

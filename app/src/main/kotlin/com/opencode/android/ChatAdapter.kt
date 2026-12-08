@@ -372,6 +372,11 @@ class ChatAdapter(
             }
         }
 
+        // Keep the old binding so a full rebuild can tell a brand-new reply from a row that only
+        // changed shape (blank card → first token, streaming → finished) and animate the change
+        // once instead of replaying the entrance on every rebind.
+        val previousAssistant = root.getTag() as? AssistantBinding
+        val previousReasoning = root.getTag() as? ReasoningBinding
         root.removeAllViews()
         root.setTag(null)
         // A recycled holder may have been a right-aligned user bubble; every other row starts at
@@ -387,8 +392,8 @@ class ChatAdapter(
         }
         when (row) {
             is ChatRow.User -> bindUser(root, row)
-            is ChatRow.Assistant -> bindAssistant(root, row)
-            is ChatRow.Reasoning -> bindReasoning(root, row)
+            is ChatRow.Assistant -> bindAssistant(root, row, previousAssistant)
+            is ChatRow.Reasoning -> bindReasoning(root, row, previousReasoning)
             is ChatRow.Tool -> bindTool(root, row)
             is ChatRow.Note -> bindNote(root, row)
             is ChatRow.Live -> bindLive(root, row)
@@ -458,8 +463,20 @@ class ChatAdapter(
 
     // ------------------------------------------------------------------ assistant
 
-    private fun bindAssistant(root: LinearLayout, row: ChatRow.Assistant) {
+    private fun bindAssistant(
+        root: LinearLayout,
+        row: ChatRow.Assistant,
+        prior: AssistantBinding?,
+    ) {
         root.setPadding(dp(context, 2), dp(context, 6), dp(context, 8), dp(context, 6))
+
+        // A tag from another row is a recycled holder, not this row's previous state. Only a
+        // matching key can tell us that the blank card just received its first token or that a
+        // streaming reply just settled.
+        val previous = prior?.takeIf { it.key == row.key }
+        val firstPaint = previous == null
+        val firstText = previous != null && previous.shape.blank && row.text.isNotBlank()
+        val justFinished = previous != null && previous.shape.inProgress && !row.inProgress
 
         val card = ChatUi.card(context).apply {
             setCardBackgroundColor(ChatUi.surfaceContainerLow(context))
@@ -514,14 +531,24 @@ class ChatAdapter(
         ).joinToString(" · ").ifEmpty {
             if (row.inProgress) "Đang trả lời" else "Trợ lý"
         }
-        titleCol.addView(
-            ChatUi.label(context, subtitle, ChatUi.onSurfaceVariant(context)).apply {
-                setPadding(0, dp(context, 2), 0, 0)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            },
-        )
+        val subtitleView = ChatUi.label(context, subtitle, ChatUi.onSurfaceVariant(context)).apply {
+            setPadding(0, dp(context, 2), 0, 0)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleCol.addView(subtitleView)
         header.addView(titleCol)
+        if (row.inProgress) {
+            // Once the first token arrives the typing dots leave, so this dot carries the
+            // "still working" signal for the rest of the reply.
+            header.addView(
+                LivePulseView(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(context, 14), dp(context, 14)).apply {
+                        marginStart = dp(context, 4)
+                    }
+                },
+            )
+        }
         content.addView(header)
 
         if (row.inProgress && row.text.isBlank()) {
@@ -577,6 +604,7 @@ class ChatAdapter(
 
         val hasActions = row.text.isNotBlank() && !row.inProgress
         val hasRetry = retryable(row)
+        var footer: View? = null
         if (details.isNotEmpty() || hasActions || hasRetry) {
             content.addView(
                 View(context).apply {
@@ -590,7 +618,7 @@ class ChatAdapter(
                     setBackgroundColor(ChatUi.withAlpha(ChatUi.outline(context), 0x22))
                 },
             )
-            val footer = LinearLayout(context).apply {
+            val footerRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -598,8 +626,9 @@ class ChatAdapter(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 )
             }
+            footer = footerRow
             val meta = if (details.isEmpty()) "" else details.joinToString(" · ")
-            footer.addView(
+            footerRow.addView(
                 ChatUi.label(context, meta, ChatUi.onSurfaceVariant(context)).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -608,8 +637,8 @@ class ChatAdapter(
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
             if (hasActions) {
-                footer.addView(copyAction(row.text, "Sao chép câu trả lời", "Đã sao chép câu trả lời."))
-                footer.addView(
+                footerRow.addView(copyAction(row.text, "Sao chép câu trả lời", "Đã sao chép câu trả lời."))
+                footerRow.addView(
                     iconAction(
                         R.drawable.ic_share,
                         "Chia sẻ câu trả lời",
@@ -628,7 +657,7 @@ class ChatAdapter(
                 )
             }
             if (hasRetry) {
-                footer.addView(
+                footerRow.addView(
                     iconAction(
                         R.drawable.ic_refresh,
                         "Gửi lại tin nhắn trước",
@@ -636,12 +665,35 @@ class ChatAdapter(
                     ) { listener.onRetry() },
                 )
             }
-            content.addView(footer)
+            content.addView(footerRow)
         }
 
         card.addView(content)
         root.addView(card)
         root.setTag(binding)
+
+        // One-shot transitions. Streaming refreshes either reuse the binding in place or rebuild
+        // it for a legitimate shape change; in both cases the previous tag tells us what changed,
+        // so none of these replays on every token.
+        if (firstPaint && row.inProgress) {
+            ChatMotion.enter(card, distanceDp = 8f, durationMs = 220L, fromScale = 0.985f)
+            ChatMotion.pop(badge, fromScale = 0.86f, durationMs = 280L)
+        }
+        if (firstText) {
+            // The blank "thinking" card has just become a reply: let the text and the new
+            // subtitle settle in instead of snapping a full paragraph into the card.
+            ChatMotion.enter(body, distanceDp = 4f, durationMs = 220L, fromScale = 0.995f)
+            ChatMotion.enter(subtitleView, distanceDp = 2f, durationMs = 180L)
+            ChatMotion.pop(badge, fromScale = 0.92f, durationMs = 220L)
+        }
+        if (justFinished) {
+            // The answer stopped streaming. The caret and the live dot are gone with the old
+            // binding; the footer with copy/share/retry arrives on the same short rise. A reply
+            // that completed before its first text was painted hits both branches, so only the
+            // larger first-text pop is kept.
+            footer?.let { ChatMotion.enter(it, distanceDp = 3f, durationMs = 220L) }
+            if (!firstText) ChatMotion.pop(badge, fromScale = 0.92f, durationMs = 240L)
+        }
     }
 
     /**
@@ -649,8 +701,8 @@ class ChatAdapter(
      * tapping send and the first streamed token, or while the model thinks after a tool finished.
      *
      * It mirrors the assistant card's header (same badge, brand and model) so the transcript does
-     * not jump when the first real row replaces it. The only motion is the typing dots under the
-     * header: a meaningful "thinking" signal instead of an indeterminate progress bar.
+     * not jump when the first real row replaces it. The typing dots under the header and the
+     * breathing dot at the end of the header keep the wait readable without an indeterminate bar.
      */
     private fun bindLive(root: LinearLayout, row: ChatRow.Live) {
         root.setPadding(dp(context, 2), dp(context, 6), dp(context, 8), dp(context, 6))
@@ -671,14 +723,13 @@ class ChatAdapter(
             gravity = Gravity.CENTER_VERTICAL
         }
         val tint = ChatUi.primary(context)
-        header.addView(
-            ChatUi.iconBadge(
-                context,
-                R.drawable.ic_chat_bolt,
-                tint,
-                ChatUi.withAlpha(tint, 0x26),
-            ),
+        val badge = ChatUi.iconBadge(
+            context,
+            R.drawable.ic_chat_bolt,
+            tint,
+            ChatUi.withAlpha(tint, 0x26),
         )
+        header.addView(badge)
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -700,6 +751,13 @@ class ChatAdapter(
             },
         )
         header.addView(titleCol)
+        header.addView(
+            LivePulseView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(context, 14), dp(context, 14)).apply {
+                    marginStart = dp(context, 4)
+                }
+            },
+        )
         content.addView(header)
         content.addView(
             typingIndicator(row.status.ifBlank { "Đang suy nghĩ" }).apply {
@@ -709,6 +767,9 @@ class ChatAdapter(
 
         card.addView(content)
         root.addView(card)
+        // The live row is inserted and removed often around tool calls; the small badge pop makes
+        // its return feel like the assistant resumed instead of a card appearing from nowhere.
+        ChatMotion.pop(badge, fromScale = 0.88f, durationMs = 260L)
     }
 
     // ------------------------------------------------------------------ assistant blocks
@@ -965,13 +1026,7 @@ class ChatAdapter(
 
     /** A new paragraph arriving after the reply is already on screen fades in instead of popping. */
     private fun fadeInBlock(view: View) {
-        view.animate().cancel()
-        view.alpha = 0f
-        view.animate()
-            .alpha(1f)
-            .setDuration(140L)
-            .setInterpolator(DecelerateInterpolator())
-            .start()
+        ChatMotion.enter(view, distanceDp = 5f, durationMs = 180L, fromScale = 0.99f)
     }
 
     private fun typingIndicator(label: String): View = TypingDotsView(context).apply {
@@ -1067,11 +1122,18 @@ class ChatAdapter(
 
     // ------------------------------------------------------------------ reasoning
 
-    private fun bindReasoning(root: LinearLayout, row: ChatRow.Reasoning) {
+    private fun bindReasoning(
+        root: LinearLayout,
+        row: ChatRow.Reasoning,
+        prior: ReasoningBinding?,
+    ) {
         root.setPadding(dp(context, 4), dp(context, 4), dp(context, 4), dp(context, 4))
         // A streaming reasoning card stays closed like a finished one: it used to open on every
         // delta and snap shut when the thought ended, which resized the transcript twice per
         // thought. The header still says "Đang suy luận", and a tap opens it (and keeps it open).
+        val previous = prior?.takeIf { it.key == row.key }
+        val firstPaint = previous == null
+        val justFinished = previous != null && previous.inProgress && !row.inProgress
         val open = expanded.contains(row.key)
         val card = ChatUi.card(context)
         card.setCardBackgroundColor(
@@ -1090,14 +1152,13 @@ class ChatAdapter(
             gravity = Gravity.CENTER_VERTICAL
         }
         val tint = if (row.inProgress) ChatUi.primary(context) else ChatUi.onSurfaceVariant(context)
-        header.addView(
-            ChatUi.iconBadge(
-                context,
-                R.drawable.ic_chat_thinking,
-                tint,
-                ChatUi.withAlpha(tint, if (row.inProgress) 0x2A else 0x18),
-            ),
+        val badge = ChatUi.iconBadge(
+            context,
+            R.drawable.ic_chat_thinking,
+            tint,
+            ChatUi.withAlpha(tint, if (row.inProgress) 0x2A else 0x18),
         )
+        header.addView(badge)
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -1117,6 +1178,15 @@ class ChatAdapter(
             ).apply { setPadding(0, dp(context, 2), 0, 0) },
         )
         header.addView(titleCol)
+        if (row.inProgress) {
+            header.addView(
+                LivePulseView(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(context, 14), dp(context, 14)).apply {
+                        marginEnd = dp(context, 4)
+                    }
+                },
+            )
+        }
         header.addView(
             ChatUi.label(context, if (open) "▾" else "▸", ChatUi.outline(context)).apply {
                 if (animatingToggle) {
@@ -1159,6 +1229,14 @@ class ChatAdapter(
         card.addView(content)
         root.addView(card)
         root.setTag(binding)
+        when {
+            firstPaint && row.inProgress -> {
+                ChatMotion.enter(card, distanceDp = 5f, durationMs = 200L, fromScale = 0.99f)
+                ChatMotion.pop(badge, fromScale = 0.88f, durationMs = 240L)
+            }
+
+            justFinished -> ChatMotion.pop(badge, fromScale = 0.92f, durationMs = 220L)
+        }
     }
 
     private fun updateReasoning(binding: ReasoningBinding, row: ChatRow.Reasoning) {
@@ -1369,6 +1447,16 @@ class ChatAdapter(
             )
         }
         header.addView(column)
+
+        if (call.running) {
+            header.addView(
+                LivePulseView(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(context, 14), dp(context, 14)).apply {
+                        marginStart = dp(context, 2)
+                    }
+                },
+            )
+        }
 
         val hasBody = toolHasBody(call)
         if (hasBody) {
@@ -1653,6 +1741,15 @@ class ChatAdapter(
             },
         )
         header.addView(titleCol)
+        if (call.running) {
+            header.addView(
+                LivePulseView(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(context, 14), dp(context, 14)).apply {
+                        marginStart = dp(context, 2)
+                    }
+                },
+            )
+        }
         header.addView(
             ChatUi.label(context, if (open) "▾" else "▸", ChatUi.outline(context)).apply {
                 setPadding(dp(context, 8), 0, 0, 0)
