@@ -37,7 +37,7 @@ class ChatToolOutputTest {
     fun aTailSliceShowsTheEndOfTheCapture() {
         val output = lines(40)
         val folded = ChatToolOutput.fold(output, preferTail = true)
-        val tail = output.lineSequence().takeLast(ChatToolOutput.FOLD_LINES - 1).joinToString("\n")
+        val tail = output.lines().takeLast(ChatToolOutput.FOLD_LINES - 1).joinToString("\n")
         assertEquals("…\n$tail", folded.text)
         assertTrue(folded.folded)
     }
