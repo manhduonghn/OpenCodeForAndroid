@@ -71,8 +71,12 @@ trong prefix vẫn do `ensureGlibcRelocated()` xử lý như cũ.
   `git`, vốn không đi qua `LD_PRELOAD` — đều được route qua patcher: bionic qua
   `linker64`, glibc qua `liboc_ld.so`, script qua interpreter, Go/static qua bản
   đã patch `oc-gosys`.
+- `rg` cũng nằm trong thư mục wrapper PATH (`$PREFIX/libexec/oc-bin/rg`), vì OpenCode
+  tìm `rg` trong `PATH` trước cache; nếu không có entry này, server glibc exec trực tiếp
+  `$PREFIX/bin/rg` (app_data_file) và bị W^X từ chối. Entry wrapper trỏ tới
+  `liboc_ocrun.so`, rồi route `$PREFIX/bin/rg` qua system linker.
 - Cache ripgrep (`$HOME/.opencode/bin/rg`) là symlink tới `liboc_rg.so`, wrapper
-  gọi `$PREFIX/bin/rg` qua system linker.
+  gọi `$PREFIX/bin/rg` qua system linker; đây là đường dự phòng khi `PATH` không có `rg`.
 - `opencode-pty` được đóng gói thành `liboc_pty.so`; khi khởi động nó tự re-exec
   một lần qua linker64 với `LD_PRELOAD=liboc_exec.so`, nên các shell con do
   terminal spawn vẫn có shim.

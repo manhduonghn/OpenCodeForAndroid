@@ -40,9 +40,12 @@ grep/sed/awk/find. Nếu chỉ dựa vào toybox của Android thì `grep -P`, B
 bị từ chối với "bad regex"/"Unknown option" — lỗi trông như file hỏng nhưng thực ra là
 công cụ thiếu tính năng GNU.
 
-Riêng OpenCode tải ripgrep 15.1.0 bản glibc vào `~/.cache/opencode/bin/rg` rồi tái sử dụng;
-file đó có `PT_INTERP=/lib/ld-linux-aarch64.so.1` nên `grep`/`glob` báo
-`ripgrep execution failed`. `ensureRipgrepRuntime` ghi một wrapper tại đúng path cache để
+Riêng OpenCode tìm `rg` trong `PATH` trước rồi mới tới cache; nếu không có wrapper, server
+glibc exec trực tiếp `$PREFIX/bin/rg` (app_data_file) và bị W^X từ chối với targetSdk 36.
+Vì vậy `ensureExecWrappers` tạo `$PREFIX/libexec/oc-bin/rg` trỏ tới `liboc_ocrun.so`, route
+`$PREFIX/bin/rg` qua system linker. Nếu OpenCode dùng cache, nó tải ripgrep 15.1.0 bản glibc
+vào `~/.cache/opencode/bin/rg`; file đó có `PT_INTERP=/lib/ld-linux-aarch64.so.1` nên cũng
+báo `ripgrep execution failed`. `ensureRipgrepRuntime` ghi một wrapper tại đúng path cache để
 exec `$PREFIX/bin/rg`, và chạy lại ở mỗi maintenance (kể cả sau khi cache bị xoá hoặc
 OpenCode tự cập nhật). Wrapper tự set `LD_LIBRARY_PATH` vì ripgrep cần `libpcre2-8.so`
 của prefix.

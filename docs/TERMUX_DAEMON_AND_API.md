@@ -577,11 +577,13 @@ bị từ chối là `attachment is not subscribed to this terminal` và termina
 **Công cụ đọc code (`grep`, `sed`, `awk`, `find`, `ripgrep`):** `CORE_PACKAGES` của app cài sẵn
 bản GNU/bionic (`grep sed gawk findutils diffutils ripgrep`) ngay từ lần cài đầu. `$PREFIX/bin`
 đứng trước `/system/bin`, nên shell dùng GNU grep/sed/awk/find thay vì toybox; nhờ vậy
-`grep -P`, BRE `\|`, `sed \s`/`\b` hoạt động. OpenCode lại tải ripgrep 15.1.0 bản glibc vào
-`~/.cache/opencode/bin/rg` và ưu tiên file cache này, khiến `grep`/`glob` báo
-`ripgrep execution failed`. `OpenCodeBootstrap.ensureRipgrepRuntime` thay entry cache bằng wrapper
-`#!/system/bin/sh` exec `$PREFIX/bin/rg` (có set `LD_LIBRARY_PATH` cho `libpcre2-8.so`), và chạy
-lại ở mỗi maintenance nên cache bị xoá hay OpenCode cập nhật vẫn tự sửa.
+`grep -P`, BRE `\|`, `sed \s`/`\b` hoạt động. OpenCode tìm `rg` trong `PATH` trước, nên app tạo
+wrapper `$PREFIX/libexec/oc-bin/rg` trỏ tới `liboc_ocrun.so` để route `$PREFIX/bin/rg` qua system
+linker (exec trực tiếp file app_data_file bị W^X từ chối). Nếu rơi vào cache, OpenCode tải ripgrep
+15.1.0 bản glibc vào `~/.cache/opencode/bin/rg` và cũng báo `ripgrep execution failed`;
+`OpenCodeBootstrap.ensureRipgrepRuntime` thay entry cache bằng wrapper `liboc_rg.so` exec
+`$PREFIX/bin/rg` (có set `LD_LIBRARY_PATH` cho `libpcre2-8.so`). Cả hai chạy lại ở mỗi maintenance
+nên cache bị xoá hay OpenCode cập nhật vẫn tự sửa.
 
 **Thời gian khởi động đo trên máy (runtime đã cài):** `opencode --version` ≈0.24 s; `serve` mở TCP
 sau ≈0.5 s và `/api/info` trả 200 sau ≈0.7 s; `POST /api/pair` ≈40 ms và `/auth/connect/<code>`

@@ -294,12 +294,13 @@ has to stay short: a unix socket path is limited to 107 bytes and the daemon app
 
 ### Search tools
 
-OpenCode downloads its own ripgrep to `~/.cache/opencode/bin/rg`. That build is a glibc
-executable whose interpreter (`/lib/ld-linux-aarch64.so.1`) does not exist on Android, so the
-built-in `grep` and `glob` tools fail with `ripgrep execution failed`. The app installs the
-bionic `ripgrep` package in the prefix and writes a small wrapper at that cache path which execs
-`$PREFIX/bin/rg`; the wrapper is checked on every maintenance pass, so a deleted cache or an
-OpenCode update is repaired automatically.
+OpenCode resolves `rg` from `PATH` before its own cache, then downloads a glibc build to
+`~/.cache/opencode/bin/rg` whose interpreter (`/lib/ld-linux-aarch64.so.1`) does not exist on
+Android. Executing the prefix `$PREFIX/bin/rg` directly is also denied with targetSdk 36, because
+it is app data. The app therefore puts `rg` in the generated PATH wrapper directory
+(`$PREFIX/libexec/oc-bin/rg`) and also writes a small wrapper at the cache path; both exec
+`$PREFIX/bin/rg` through the system linker. They are checked on every maintenance pass, so a
+deleted cache or an OpenCode update is repaired automatically.
 
 The prefix also ships GNU `grep`, `sed`, `gawk`, `find`, `xargs` and `diff`, which come before
 `/system/bin` in `PATH`. Android's toybox versions do not support common GNU syntax such as

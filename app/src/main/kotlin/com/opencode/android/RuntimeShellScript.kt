@@ -46,6 +46,9 @@ object RuntimeShellScript {
         // to oc-gopatch. This covers programs using raw execve() syscalls (Go binaries such as
         // `gh` running `git`), which an LD_PRELOAD shim cannot see. PATH already starts with the
         // wrapper directory in RuntimeContract; this block only materialises the symlinks.
+        // `rg` must be here as well: OpenCode resolves ripgrep from PATH before its cache
+        // directory, and the prefix binary itself is app data that the glibc server cannot
+        // execve() under targetSdk 36.
         append("if [ -n \"\${OC_EXEC_WRAPPER_BIN:-}\" ] && [ -x \"\$OC_EXEC_WRAPPER_BIN\" ]; then\n")
         append("  [ -d \"\$OC_EXEC_WRAPPER_DIR\" ] || /system/bin/mkdir -p \"\$OC_EXEC_WRAPPER_DIR\" 2>/dev/null\n")
         // `opencode` is not a prefix ELF: it is a managed script that starts the APK's
@@ -58,7 +61,7 @@ object RuntimeShellScript {
         append("      [ -e \"\$_oc_exec\" ] && [ -x \"\$_oc_exec\" ] || continue\n")
         append("      [ -L \"\$_oc_exec\" ] && continue\n")
         append("      _oc_name=\${_oc_exec##*/}\n")
-        append("      case \"\$_oc_name\" in oc-run|opencode|rg|liboc_*) continue ;; esac\n")
+        append("      case \"\$_oc_name\" in oc-run|opencode|liboc_*) continue ;; esac\n")
         append("      /system/bin/ln -sf \"\$OC_EXEC_WRAPPER_BIN\" \"\$OC_EXEC_WRAPPER_DIR/\$_oc_name\" 2>/dev/null || true\n")
         append("    done\n")
         append("    : > \"\$OC_EXEC_WRAPPER_DIR/.stamp\" 2>/dev/null || true\n")

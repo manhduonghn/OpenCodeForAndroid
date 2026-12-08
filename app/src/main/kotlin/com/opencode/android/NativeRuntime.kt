@@ -437,19 +437,17 @@ internal object NativeRuntime {
      * Make sure the built-in `grep` and `glob` tools of OpenCode can run.
      *
      * OpenCode resolves ripgrep in this order: `rg` from `PATH`, then its cached download in
-     * `~/.cache/opencode/bin/rg`, then a fresh download. The cached file is a glibc build whose
+     * `~/.cache/opencode/bin/rg`, then a fresh download. That download is a glibc build whose
      * interpreter does not exist on Android, so the tool fails with "ripgrep execution failed".
-     * The prefix now ships the bionic `ripgrep` package, but OpenCode may still pick the broken
-     * cache entry (and it rewrites the entry after a cache wipe), so the app puts a wrapper at
-     * that path on every maintenance pass.
      *
-     * With targetSdk 36, anything exec'd from app data must be an executable native library
-     * (apk_data_file) or be routed by the system linker; a shell script in app data cannot be
-     * exec'd. Prefer the APK's `liboc_rg.so` wrapper (runs `$PREFIX/bin/rg` via linker64). If the
-     * native wrapper is missing, fall back to symlinking the cache entry directly to the prefix
-     * `rg` binary and rely on `wrapExecutable`/`LD_PRELOAD` shim routing when OpenCode is started
-     * through the app — but note this can still fail if OpenCode spawns `rg` as a glibc child
-     * without our wrapper. In practice the native wrapper is required.
+     * With targetSdk 36, the glibc server cannot execve() `$PREFIX/bin/rg` directly: the prefix
+     * is app_data_file and W^X denies it. The PATH therefore has to contain the APK wrapper at
+     * `$PREFIX/libexec/oc-bin/rg` (materialised by `OpenCodeEnvironment`).
+     * This function adds the second line of defence: it points OpenCode's cache entry at the
+     * ripgrep-specific `liboc_rg.so`, which runs `$PREFIX/bin/rg` through the system linker for
+     * versions that look in the cache before PATH or when the wrapper directory is unavailable.
+     * Both entries are checked on every maintenance pass, so a deleted cache or an OpenCode
+     * update is repaired automatically.
      */
     fun ensureRipgrepRuntime(context: Context? = InstallStateStore.appContext) {
         val binary = File("${RuntimePaths.PREFIX}/bin/rg")
@@ -470,12 +468,10 @@ internal object NativeRuntime {
             }
             Log.w(LOG_TAG, "Ripgrep wrapper at $native is not usable")
         } else {
-            Log.w(LOG_TAG, "liboc_rg.so not found in nativeLibraryDir; removing cache entry so OpenCode can use PATH rg")
+            Log.w(LOG_TAG, "liboc_rg.so not found in nativeLibraryDir; removing the cache entry so PATH resolves `rg`")
         }
-        // Fallback: remove any stale/blocked cache entry so OpenCode looks up `rg` from PATH.
-        // $PREFIX/bin/rg is a bionic binary; when OpenCode (glibc) spawns it, Android W^X may
-        // block execve from app data on targetSdk 36. The best fix is to ship liboc_rg.so in
-        // the APK; otherwise users must run a recent build that includes it.
+        // Fallback: remove any stale/blocked cache entry so OpenCode falls through to PATH,
+        // where `$PREFIX/libexec/oc-bin/rg` routes the prefix binary through the APK wrapper.
         try {
             if (target.exists() || isSymlink(target)) {
                 OpenCodeFiles.deleteQuietly(target)
@@ -483,7 +479,7 @@ internal object NativeRuntime {
         } catch (e: Exception) {
             Log.w(LOG_TAG, "Could not remove ripgrep cache entry $target", e)
         }
-        Log.e(LOG_TAG, "Ripgrep cache entry not set. Install/update to an APK that includes liboc_rg.so; otherwise built-in grep/glob may fail with 'ripgrep execution failed'.")
+        Log.e(LOG_TAG, "Ripgrep cache entry not set. Install/update to an APK that includes liboc_rg.so; the PATH wrapper still covers builds that resolve `rg` before the cache.")
     }
 
 

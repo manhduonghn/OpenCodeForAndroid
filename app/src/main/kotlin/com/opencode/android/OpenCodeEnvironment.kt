@@ -134,7 +134,10 @@ internal object OpenCodeEnvironment {
     /**
      * Materialise the PATH wrappers without waiting for a shell to source the generated script.
      * Go programs spawn from the server process, which never sources a profile, and their raw
-     * execve() calls must already see `$PREFIX/libexec/oc-bin` populated.
+     * execve() calls must already see `$PREFIX/libexec/oc-bin` populated. That includes the
+     * built-in `grep`/`glob` tools: OpenCode resolves `rg` from PATH before it looks at
+     * `~/.cache/opencode/bin/rg`, and `$PREFIX/bin/rg` is app data that the server cannot
+     * execve() under targetSdk 36.
      */
     private fun ensureExecWrappers(contract: RuntimeContract) {
         val wrapper = contract.execWrapperBin?.let { File(it) }?.takeIf { it.isFile && it.canExecute() }
@@ -145,7 +148,10 @@ internal object OpenCodeEnvironment {
         val executables = bin.listFiles()?.filter { it.isFile && it.canExecute() } ?: return
         for (executable in executables) {
             val name = executable.name
-            if (name == "oc-run" || name == "rg" || name.startsWith("liboc_")) continue
+            // `rg` is included on purpose: OpenCode looks it up in PATH first, so the cache
+            // wrapper below is only a fallback. Only the wrapper itself and APK libraries stay
+            // out of the generated directory.
+            if (name == "oc-run" || name.startsWith("liboc_")) continue
             val link = File(dir, name)
             if (Files.isSymbolicLink(link.toPath())) {
                 val target = try {
