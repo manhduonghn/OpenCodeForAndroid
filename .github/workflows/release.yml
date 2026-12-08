@@ -84,4 +84,4 @@ jobs:
         run: |
           gh release create "$TAG" dist/*.apk \
             --title "OpenCode for Android ${TAG#v}" \
-            --notes "Release build ${TAG} ($(git rev-parse --short HEAD)): tool calls are compact inline rows grouped under “Đã dùng N công cụ”, with Code Mode scripts flattened into the calls they made; a floating capsule shows every running shell with live output and a stop button; agent questions paint once with larger, tappable choices; and the transcript follows streaming output until you drag away from the bottom."
+            --notes "Release build ${TAG} ($(git rev-parse --short HEAD)): a shared navigation drawer now holds Files, GitHub, Git changes, Editor and Terminal; the terminal blinks the cursor and SGR-5 text (530 ms, respecting DECSCUSR/DECSET 12); ripgrep runs through the PATH exec wrapper and its cache wrapper is repaired on maintenance, so search and the shell work under targetSdk 36; question cards no longer flicker while an answer is sent; plus refreshed documentation and a docs index."
