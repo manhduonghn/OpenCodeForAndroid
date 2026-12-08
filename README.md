@@ -400,8 +400,12 @@ of the session it reports. Tapping the notification reuses the running activity
 and opens exactly that chat (`OpenCodeWebActivity.EXTRA_SESSION_ID`) instead of
 stacking a second client and a second event stream. Rotating the phone recreates
 the activity but keeps the open chat, the session and the pending destination in
-`OpenCodeUiState`. While the app is in the background Android can drop the
-event stream or stop the server; on return the activity compares the supervisor
+`OpenCodeUiState`. A day/night switch also recreates the activity, so the same
+ViewModel retains the transcript rows, expanded cards, composer text and scroll
+anchor: the new `ChatScreen` paints them immediately and refreshes in the
+background instead of showing an empty, reloading chat. While the app is in the
+background Android can drop the event stream or stop the server; on return the
+activity compares the supervisor
 generation, reloads the password and resumes the stream, and the foreground
 notification keeps the server alive.
 

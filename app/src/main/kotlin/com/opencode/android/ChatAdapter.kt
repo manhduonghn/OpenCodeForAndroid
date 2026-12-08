@@ -280,6 +280,12 @@ class ChatAdapter(
         expanded.addAll(state)
     }
 
+    /** Key of the row at [position], used to restore the scroll anchor after recreation. */
+    fun rowKeyAt(position: Int): String? = rows.getOrNull(position)?.key
+
+    /** Current position of [key], or -1 when the row is no longer in the transcript. */
+    fun positionOfKey(key: String): Int = rows.indexOfFirst { it.key == key }
+
     override fun getItemCount(): Int = rows.size
 
     override fun getItemViewType(position: Int): Int = when (rows[position]) {

@@ -327,6 +327,7 @@ class OpenCodeWebActivity : AppCompatActivity(), OpenCodeBootstrap.InstallListen
         chatScreen = ChatScreen(
             this,
             chatContainer,
+            viewModel.chat,
             object : ChatScreen.Listener {
                 override fun onSessionChanged(id: String, directory: String) {
                     gateway.remember(id)

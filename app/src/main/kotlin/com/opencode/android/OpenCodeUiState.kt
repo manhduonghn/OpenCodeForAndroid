@@ -7,8 +7,16 @@ import androidx.lifecycle.ViewModel
  *
  * Keeps the flags and destination that must survive a rotation: whether the chat was opened,
  * which server generation it belongs to, and the session/intent the activity should open.
+ *
+ * A day/night switch also recreates the activity (the Material palette is resolved from the
+ * configuration), so [chat] additionally retains the transcript itself. The new [ChatScreen]
+ * paints it immediately instead of starting from an empty list and waiting for the server,
+ * which is what made the theme switch look like a reload.
  */
 class OpenCodeUiState : ViewModel() {
+
+    /** Native chat data kept across activity recreation; [ChatScreen] owns the contents. */
+    val chat = ChatRetainedState()
 
     /** True once the native chat was opened successfully. */
     @Volatile

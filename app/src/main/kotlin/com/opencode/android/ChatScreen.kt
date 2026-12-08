@@ -68,6 +68,7 @@ import java.util.concurrent.Executors
 class ChatScreen(
     private val activity: Activity,
     private val container: ViewGroup,
+    private val retained: ChatRetainedState,
     private val listener: Listener,
 ) {
 
@@ -386,6 +387,7 @@ class ChatScreen(
             ),
         )
         root.visibility = View.GONE
+        restoreRetainedState()
         RuntimeStateHolder.addListener(runtimeListener)
     }
 
@@ -433,6 +435,8 @@ class ChatScreen(
 
     fun pause() {
         paused = true
+        saveDraft()
+        saveRetainedState()
         reportChatVisible()
         cancelDictation()
         updateScreenAwake(false)
@@ -585,6 +589,7 @@ class ChatScreen(
     fun release() {
         if (released) return
         saveDraft()
+        saveRetainedState()
         cancelDictation()
         released = true
         RuntimeStateHolder.removeListener(runtimeListener)
@@ -599,6 +604,105 @@ class ChatScreen(
         speechIntentLauncher?.unregister()
         executor.shutdownNow()
         if (root.parent === container) container.removeView(root)
+    }
+
+    // ------------------------------------------------------------------ retained transcript
+
+    /**
+     * Paint the transcript the previous activity instance left behind.
+     *
+     * The ViewModel outlives a configuration change, so a day/night switch can show the same
+     * rows, expanded cards and scroll position immediately. [show] still schedules a refresh in
+     * the background; the restored copy only removes the empty/downloading flash.
+     */
+    private fun restoreRetainedState() {
+        if (!retained.saved) return
+        session = retained.session
+        sessions = retained.sessions
+        latestRows = retained.latestRows
+        olderRows = retained.olderRows
+        olderCursor = retained.olderCursor
+        pendingPermissions = retained.pendingPermissions
+        pendingForms = retained.pendingForms
+        pendingInputs = retained.pendingInputs
+        familyIds = retained.familyIds
+        sessionStack.clear()
+        sessionStack.addAll(retained.sessionStack)
+        connected = retained.connected
+        everConnected = retained.everConnected
+        optimisticRunning = retained.optimisticRunning
+        sentAt = retained.sentAt
+        stickToBottom = retained.stickToBottom
+        // A transcript that was already on screen must not flash the loading banner again. Only
+        // keep the spinner when the old screen had nothing to show yet.
+        loading = retained.loading && latestRows.isEmpty() && olderRows.isEmpty()
+        composerSessionId = retained.composerSessionId
+        composer.setText(retained.composerText)
+        composer.setSelection(retained.composerText.length)
+        adapter.restoreExpansion(retained.expansion)
+        updateSendState()
+
+        // The activity owns a fresh gateway after recreation. Re-register the restored session so
+        // notifications, the workspace directory and the open chat keep pointing at the same id.
+        session?.let { listener.onSessionChanged(it.id, it.directory) }
+
+        if (session == null && latestRows.isEmpty() && olderRows.isEmpty()) return
+        render(scroll = retained.stickToBottom)
+        if (!retained.stickToBottom) restoreScrollAnchor(retained)
+    }
+
+    /**
+     * Copy the live transcript into the ViewModel before the activity instance goes away.
+     *
+     * It runs from [pause] and [release], when the adapter still has its rows and the list still
+     * knows which row is on screen. The next [ChatScreen] can then restore the exact position.
+     */
+    private fun saveRetainedState() {
+        retained.saved = true
+        retained.session = session
+        retained.sessions = sessions
+        retained.latestRows = latestRows
+        retained.olderRows = olderRows
+        retained.olderCursor = olderCursor
+        retained.pendingPermissions = pendingPermissions
+        retained.pendingForms = pendingForms
+        retained.pendingInputs = pendingInputs
+        retained.familyIds = familyIds
+        retained.sessionStack = sessionStack.toList()
+        retained.composerSessionId = composerSessionId
+        retained.composerText = composer.text?.toString().orEmpty()
+        retained.stickToBottom = stickToBottom
+        retained.expansion = adapter.expansionState()
+        retained.connected = connected
+        retained.everConnected = everConnected
+        retained.optimisticRunning = optimisticRunning
+        retained.sentAt = sentAt
+        retained.loading = loading
+
+        val manager = transcript.layoutManager as? LinearLayoutManager
+        val first = manager?.findFirstVisibleItemPosition() ?: -1
+        if (first >= 0 && first < adapter.itemCount) {
+            val row = manager?.findViewByPosition(first)
+            retained.anchorKey = adapter.rowKeyAt(first)
+            // Keep the same pixel offset inside the row, not just the position: a long assistant
+            // bubble would otherwise jump to its top when the transcript is painted again.
+            retained.anchorOffset = if (row != null) row.top - transcript.paddingTop else 0
+        } else {
+            retained.anchorKey = null
+            retained.anchorOffset = 0
+        }
+    }
+
+    /** Position the first visible row of the saved transcript at its old offset. */
+    private fun restoreScrollAnchor(state: ChatRetainedState) {
+        val key = state.anchorKey ?: return
+        val position = adapter.positionOfKey(key)
+        if (position < 0) return
+        runAfterLayout(transcript) {
+            if (released) return@runAfterLayout
+            (transcript.layoutManager as? LinearLayoutManager)
+                ?.scrollToPositionWithOffset(position, state.anchorOffset)
+        }
     }
 
     // ------------------------------------------------------------------ UI construction
