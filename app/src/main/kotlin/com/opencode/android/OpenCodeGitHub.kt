@@ -55,6 +55,9 @@ object OpenCodeGitHub {
         "admin:gpg_key write:gpg_key read:gpg_key " +
         "codespace workflow read:audit_log"
 
+    /** Hosts that `gh auth setup-git` would configure; the app writes the same helper for both. */
+    private val GIT_CREDENTIAL_HOSTS = listOf("github.com", "gist.github.com")
+
     /** scp-like (`git@github.com:owner/repo`) and `ssh://git@github.com/owner/repo` URLs. */
     private val SSH_GITHUB_URL = Regex("^(?:ssh://)?git@github\\.com[:/](.+)$")
 
@@ -371,8 +374,10 @@ object OpenCodeGitHub {
                         "Không lưu được token vào gh" + if (detail.isEmpty()) "." else ": $detail",
                     )
                 }
-                // Plain `git clone` can use the gh credential helper, even for private repos.
-                runGh(arrayOf("auth", "setup-git"))
+                // `gh auth setup-git` is unusable here: gh runs through /system/bin/linker64, so
+                // it records the loader instead of gh as the credential helper and every push
+                // fails with `error: expected absolute path: "auth"`. Write the helper ourselves.
+                setGitCredentialHelper()
                 // Remember the scopes of this token, so the next app update can tell whether the
                 // login already asked for everything.
                 storeScopes()
@@ -780,6 +785,75 @@ object OpenCodeGitHub {
         return run(command, File(OpenCodeBootstrap.HOME), input, timeoutMs, null, null, persistToken = true)
     }
 
+    /**
+     * The credential helper command git must run.
+     *
+     * `gh` itself lives in `$PREFIX/bin` and is app data, so targetSdk 36 cannot exec it directly.
+     * The APK exec wrapper in `libexec/oc-bin` starts it through the system linker and is therefore
+     * a valid helper. The path is single-quoted for git's `!` shell helper.
+     */
+    private fun gitCredentialHelper(): String? {
+        val wrapper = File(OpenCodeBootstrap.PREFIX, "libexec/oc-bin/gh")
+        if (!wrapper.canExecute()) return null
+        return "!'${RuntimeContract.shellQuote(wrapper.absolutePath)}' auth git-credential"
+    }
+
+    /**
+     * Write the gh credential helper after a successful login.
+     *
+     * `gh auth setup-git` cannot do this in this sandbox: `/proc/self/exe` of gh is
+     * `/system/bin/linker64`, so gh writes `!/system/bin/linker64 auth git-credential` and git
+     * aborts every push with `error: expected absolute path: "auth"`. `--replace-all` also folds
+     * the empty reset entry that setup-git leaves behind into the single working value.
+     */
+    private fun setGitCredentialHelper() {
+        val helper = gitCredentialHelper() ?: return
+        if (!gitAvailable()) return
+        for (host in GIT_CREDENTIAL_HOSTS) {
+            run(
+                arrayOf(
+                    gitBinary(),
+                    "config",
+                    "--global",
+                    "--replace-all",
+                    "credential.https://$host.helper",
+                    helper,
+                ),
+                File(OpenCodeBootstrap.HOME),
+                null,
+                30000L,
+            )
+        }
+    }
+
+    /**
+     * Repair the helper that an older build left in the global git config. A host without the
+     * broken value is left untouched, so a helper the user configured there keeps working.
+     */
+    fun repairGitCredentialHelper() {
+        val helper = gitCredentialHelper() ?: return
+        if (!gitAvailable()) return
+        for (host in GIT_CREDENTIAL_HOSTS) {
+            val key = "credential.https://$host.helper"
+            val current = run(
+                arrayOf(gitBinary(), "config", "--global", "--get-all", key),
+                File(OpenCodeBootstrap.HOME),
+                null,
+                30000L,
+            )
+            val broken = current.output.lineSequence()
+                .map { it.trim() }
+                .any { it.startsWith("!") && it.contains("/linker64") }
+            if (!broken) continue
+            run(
+                arrayOf(gitBinary(), "config", "--global", "--replace-all", key, helper),
+                File(OpenCodeBootstrap.HOME),
+                null,
+                30000L,
+            )
+        }
+    }
+
     private fun run(
         command: Array<String>,
         directory: File,
@@ -807,7 +881,8 @@ object OpenCodeGitHub {
             env["HOME"] = OpenCodeBootstrap.HOME
             env["PREFIX"] = OpenCodeBootstrap.PREFIX
             env["PATH"] = "${OpenCodeBootstrap.PREFIX}/bin:/system/bin"
-            env["TMPDIR"] = "${OpenCodeBootstrap.PREFIX}/tmp"
+            // `$PREFIX/tmp` is emptied by `pkg install`; the app temp dir survives updates.
+            env["TMPDIR"] = OpenCodeBootstrap.TMP_DIR
             env["TERM"] = "xterm-256color"
             env["LANG"] = "C.UTF-8"
             OpenCodeBootstrap.execShim()?.let {

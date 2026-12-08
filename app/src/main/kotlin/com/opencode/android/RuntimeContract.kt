@@ -406,7 +406,9 @@ object RuntimeEnv {
             env["ANDROID_HOME"] = it.absolutePath
             env["ANDROID_SDK_ROOT"] = it.absolutePath
         }
-        env["TMPDIR"] = "${inputs.prefix}/tmp"
+        // `pkg install` empties `$PREFIX/tmp`, so anything that must survive a package update
+        // (downloaded archives, build staging, agent scratch files) belongs in OC_HOME/tmp.
+        env["TMPDIR"] = "${inputs.ocHome}/tmp"
         // Native launchers keep a descriptor on this directory so the relocated semaphore library
         // can use the 40-byte /proc/self/fd/9/ alias regardless of the install path length.
         env["OC_SEMAPHORE_DIR"] = TermuxSemaphorePath.directory(File(inputs.prefix)).absolutePath

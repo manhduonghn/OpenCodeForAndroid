@@ -123,9 +123,15 @@ internal object OpenCodeEnvironment {
         // renders the environment script, so it must see the state the shells will run with.
         ensureCaBundle(context)
         writeGitConfig()
+        // The contract points TMPDIR here (see RuntimeContract); a process must never inherit a
+        // directory that does not exist, and `pkg install` cannot empty this one.
+        File(RuntimePaths.TMP_DIR).mkdirs()
         val contract = RuntimeEnv.build(runtimeInputs(context = context))
         OpenCodeFiles.writeTextIfChanged(File(RuntimePaths.ENV_SCRIPT_PATH), RuntimeShellScript.render(contract))
         ensureExecWrappers(contract)
+        // `gh auth setup-git` of an older build stored the linker as the credential helper.
+        // Repair it once the wrappers exist, so a terminal `git push` works without a new login.
+        OpenCodeGitHub.repairGitCredentialHelper()
         ensureGradleProperties()
         ensureLoginProfile()
         hookBashrc()
@@ -426,8 +432,9 @@ internal object OpenCodeEnvironment {
      *
      * The Termux JDK derives `user.home` from the compile time Termux home, so Gradle writes its
      * metrics below `/data/data/com.termux`, which belongs to the other app, and Robolectric
-     * cannot create its download lock. `java.io.tmpdir` is pointed at the prefix because Android
-     * has no `/tmp`. Robolectric's Conscrypt provider is only published for x86_64, so its JNI
+     * cannot create its download lock. Android has no `/tmp`, and `$PREFIX/tmp` is emptied by
+     * `pkg install`, so `java.io.tmpdir` points at the stable app temp directory instead.
+     * Robolectric's Conscrypt provider is only published for x86_64, so its JNI
      * lookup fails on an ARM64 device; disabling that provider is the documented workaround.
      *
      * Options that are already present (for example from the user's shell) are kept unchanged.
@@ -440,7 +447,7 @@ internal object OpenCodeEnvironment {
         }
         val defaults = listOf(
             "-Duser.home=${RuntimePaths.HOME}",
-            "-Djava.io.tmpdir=${RuntimePaths.PREFIX}/tmp",
+            "-Djava.io.tmpdir=${RuntimePaths.TMP_DIR}",
             "-Drobolectric.conscryptMode=OFF",
         )
         val missing = defaults.filterNot { option ->
@@ -510,7 +517,7 @@ internal object OpenCodeEnvironment {
             append("export PREFIX=\"\${PREFIX:-").append(RuntimePaths.PREFIX).append("}\"\n")
             append("export SHELL=\"\${SHELL:-\$PREFIX/bin/bash}\"\n")
             append("export PATH=\"\$PREFIX/bin:/system/bin\"\n")
-            append("export TMPDIR=\"\${TMPDIR:-\$PREFIX/tmp}\"\n")
+            append("export TMPDIR=\"\${TMPDIR:-").append(RuntimePaths.TMP_DIR).append("}\"\n")
             append("export TERM=\"\${TERM:-xterm-256color}\"\n")
             append("export LANG=\"\${LANG:-C.UTF-8}\"\n")
             append("if [ -r \"\$PREFIX/etc/opencode-env.sh\" ]; then . \"\$PREFIX/etc/opencode-env.sh\"; fi\n")

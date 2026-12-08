@@ -184,6 +184,16 @@ class RuntimeContractTest {
     }
 
     @Test
+    fun tempDirIsOutsideThePrefixThatPackageUpdatesEmpty() {
+        val contract = RuntimeEnv.build(inputs())
+
+        // `pkg install` empties `$PREFIX/tmp`; TMPDIR must point at the stable OC_HOME/tmp.
+        assertEquals("${contract.ocHome}/tmp", contract.env["TMPDIR"])
+        assertFalse(contract.env.getValue("TMPDIR").startsWith("${contract.prefix}/"))
+        assertEquals(contract.env["TMPDIR"], contract.shellEnvironment()["TMPDIR"])
+    }
+
+    @Test
     fun prefixLibIsInTheInitialShellEnvironment() {
         val prefix = Files.createTempDirectory("oc-prefix").toFile()
         try {

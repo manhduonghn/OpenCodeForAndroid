@@ -90,7 +90,10 @@ internal object RuntimePaths {
      */
     const val RIPGREP_CACHE_PATH = "$OPENCODE_CACHE_BIN_DIR/rg"
 
-    /** Directory used while downloading and patching. */
+    /**
+     * Stable scratch directory, used while downloading and patching and exported as `TMPDIR`.
+     * `$PREFIX/tmp` cannot be used for either: `pkg install` empties it.
+     */
     const val TMP_DIR = "$OC_HOME/tmp"
 
     /** Directory holding the glibc loader shipped by `glibc-runner`. */
