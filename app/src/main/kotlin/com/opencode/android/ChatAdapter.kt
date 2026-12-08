@@ -83,6 +83,66 @@ class ChatAdapter(
     private var animatingToggle = false
 
     /**
+     * Everything in an assistant card except its Markdown text. While this is unchanged, a streamed
+     * delta can repaint the text blocks in place and leave the header, footer and typing dots as
+     * they are.
+     */
+    private data class AssistantShape(
+        val key: String,
+        val inProgress: Boolean,
+        val blank: Boolean,
+        val agent: String,
+        val model: String,
+        val time: Long,
+        val durationMs: Long,
+        val tokens: TokenUsage?,
+        val cost: Double?,
+        val retryable: Boolean,
+    )
+
+    /** One painted Markdown piece; text blocks can be repainted without touching their neighbours. */
+    private class BoundMarkdown(
+        val kind: ChatMarkdownBlocks.Kind,
+        var markdown: String,
+        var language: String,
+    ) {
+        lateinit var view: View
+        var textView: TextView? = null
+        var label: TextView? = null
+        var codeView: TextView? = null
+
+        fun matches(block: ChatMarkdownBlocks.Block): Boolean =
+            kind == block.kind && markdown == block.markdown && language == block.language
+    }
+
+    private class AssistantBinding(
+        val key: String,
+        val shape: AssistantShape,
+        val body: LinearLayout,
+        val blocks: MutableList<BoundMarkdown>,
+        var text: String,
+    ) {
+        fun matches(row: ChatRow.Assistant, shape: AssistantShape): Boolean =
+            row.key == key && this.shape == shape
+    }
+
+    /**
+     * A reasoning card paints either the open Markdown or a one-line preview. Both can be updated
+     * in place while the thought streams; the card only needs a full rebuild when it opens, closes
+     * or settles.
+     */
+    private class ReasoningBinding(
+        val key: String,
+        val inProgress: Boolean,
+        val open: Boolean,
+        var textView: TextView?,
+        var text: String,
+    ) {
+        fun matches(row: ChatRow.Reasoning): Boolean =
+            row.key == key && row.inProgress == inProgress
+    }
+
+    /**
      * What the reader has typed/ticked into an inline question card, keyed by form and field.
      *
      * A streaming refresh can legitimately rebuild that row (the server re-sends the request, a
@@ -150,6 +210,17 @@ class ChatAdapter(
         if (!expandedOutput.add(key)) expandedOutput.remove(key)
         val index = rows.indexOfFirst { it.key == key }
         if (index >= 0) notifyItemChanged(index, PAYLOAD_OUTPUT) else notifyDataSetChanged()
+    }
+
+    /**
+     * Whether the body of [key] is on screen. A running shell writes several times a second; if its
+     * row is closed (the usual case) that output is not painted, so the transcript does not need a
+     * repaint for every captured chunk.
+     */
+    fun showsToolOutput(key: String): Boolean {
+        if (!expanded.contains(key)) return false
+        val group = toolGroups[key] ?: return true
+        return group.key !in collapsedToolGroups
     }
 
     /**
@@ -234,40 +305,7 @@ class ChatAdapter(
     }
 
     override fun onBindViewHolder(holder: RowHolder, position: Int) {
-        val root = holder.root
-        root.removeAllViews()
-        // A recycled holder may have been a right-aligned user bubble; every other row starts at
-        // the leading edge unless it sets its own gravity (the user bubble).
-        root.gravity = Gravity.START
-        root.visibility = View.VISIBLE
-        root.background = null
-        (root.layoutParams as? RecyclerView.LayoutParams)?.let { params ->
-            params.topMargin = 0
-            params.bottomMargin = 0
-            params.marginStart = 0
-            params.marginEnd = 0
-        }
-        val row = rows[position]
-        val group = toolGroups[row.key]
-        if (group != null &&
-            row.key != group.key &&
-            group.key in collapsedToolGroups
-        ) {
-            // The group header already told the reader what ran; a collapsed member takes no room.
-            root.setPadding(0, 0, 0, 0)
-            root.visibility = View.GONE
-            return
-        }
-        when (row) {
-            is ChatRow.User -> bindUser(root, row)
-            is ChatRow.Assistant -> bindAssistant(root, row)
-            is ChatRow.Reasoning -> bindReasoning(root, row)
-            is ChatRow.Tool -> bindTool(root, row)
-            is ChatRow.Note -> bindNote(root, row)
-            is ChatRow.Live -> bindLive(root, row)
-            is ChatRow.Permission -> bindPermission(root, row)
-            is ChatRow.Form -> bindForm(root, row)
-        }
+        bindRow(holder, position, allowReuse = true)
     }
 
     /**
@@ -286,8 +324,77 @@ class ChatAdapter(
             )
         }
         animatingToggle = toggle
-        onBindViewHolder(holder, position)
+        // A payload rebind is a deliberate structure change (open/close, fold/unfold) and must
+        // rebuild the row down to the animated height. Streaming refreshes arrive without one.
+        bindRow(holder, position, allowReuse = false)
         animatingToggle = false
+    }
+
+    private fun bindRow(holder: RowHolder, position: Int, allowReuse: Boolean) {
+        val root = holder.root
+        val row = rows[position]
+        val group = toolGroups[row.key]
+        if (group != null &&
+            row.key != group.key &&
+            group.key in collapsedToolGroups
+        ) {
+            // The group header already told the reader what ran; a collapsed member takes no room.
+            root.removeAllViews()
+            root.setTag(null)
+            root.setPadding(0, 0, 0, 0)
+            root.visibility = View.GONE
+            return
+        }
+
+        // An assistant reply only ever grows while it streams. Reuse its card and every completed
+        // Markdown block instead of rebuilding the whole row for each delta; otherwise the header,
+        // footer, typing dots and every paragraph were recreated and re-measured several times a
+        // second, which is the hitch that showed up late in long answers.
+        if (allowReuse) {
+            val assistant = root.getTag() as? AssistantBinding
+            if (row is ChatRow.Assistant &&
+                assistant != null &&
+                assistant.matches(row, assistantShape(row))
+            ) {
+                root.visibility = View.VISIBLE
+                updateAssistant(assistant, row)
+                return
+            }
+            val reasoning = root.getTag() as? ReasoningBinding
+            if (row is ChatRow.Reasoning &&
+                reasoning != null &&
+                reasoning.open == expanded.contains(row.key) &&
+                reasoning.matches(row)
+            ) {
+                root.visibility = View.VISIBLE
+                updateReasoning(reasoning, row)
+                return
+            }
+        }
+
+        root.removeAllViews()
+        root.setTag(null)
+        // A recycled holder may have been a right-aligned user bubble; every other row starts at
+        // the leading edge unless it sets its own gravity (the user bubble).
+        root.gravity = Gravity.START
+        root.visibility = View.VISIBLE
+        root.background = null
+        (root.layoutParams as? RecyclerView.LayoutParams)?.let { params ->
+            params.topMargin = 0
+            params.bottomMargin = 0
+            params.marginStart = 0
+            params.marginEnd = 0
+        }
+        when (row) {
+            is ChatRow.User -> bindUser(root, row)
+            is ChatRow.Assistant -> bindAssistant(root, row)
+            is ChatRow.Reasoning -> bindReasoning(root, row)
+            is ChatRow.Tool -> bindTool(root, row)
+            is ChatRow.Note -> bindNote(root, row)
+            is ChatRow.Live -> bindLive(root, row)
+            is ChatRow.Permission -> bindPermission(root, row)
+            is ChatRow.Form -> bindForm(root, row)
+        }
     }
 
     // ------------------------------------------------------------------ user
@@ -425,34 +532,28 @@ class ChatAdapter(
             )
         }
 
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(context, 10), 0, dp(context, 2))
+        }
+        val binding = AssistantBinding(
+            key = row.key,
+            shape = assistantShape(row),
+            body = body,
+            blocks = ArrayList(),
+            text = row.text,
+        )
         if (row.text.isNotBlank()) {
-            val body = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, dp(context, 10), 0, dp(context, 2))
-            }
-            val segments = MarkdownRenderer.segments(row.text)
-            segments.forEachIndexed { index, segment ->
-                when (segment) {
-                    is MarkdownRenderer.Segment.Text -> {
-                        val textView = ChatUi.markdown(
-                            context,
-                            segment.markdown,
-                            streaming = row.inProgress && index == segments.lastIndex,
-                        )
-                        // Long-press copies the whole reply, including Markdown source, without
-                        // breaking link taps (a selectable TextView would swallow them).
-                        textView.setOnLongClickListener {
-                            ChatUi.copy(context, "OpenCode", row.text)
-                            listener.onCopied("Đã sao chép câu trả lời.")
-                            true
-                        }
-                        body.addView(textView)
-                    }
-
-                    is MarkdownRenderer.Segment.Code -> body.addView(
-                        codeBlock(segment, streaming = row.inProgress && index == segments.lastIndex),
-                    )
-                }
+            val blocks = ChatMarkdownBlocks.split(row.text)
+            blocks.forEachIndexed { index, block ->
+                val bound = createMarkdownBlock(
+                    binding = binding,
+                    block = block,
+                    streaming = row.inProgress && index == blocks.lastIndex,
+                    previous = binding.blocks.lastOrNull()?.kind,
+                )
+                binding.blocks += bound
+                body.addView(bound.view)
             }
             content.addView(body)
         }
@@ -540,6 +641,7 @@ class ChatAdapter(
 
         card.addView(content)
         root.addView(card)
+        root.setTag(binding)
     }
 
     /**
@@ -609,73 +711,267 @@ class ChatAdapter(
         root.addView(card)
     }
 
-    /**
-     * Fenced code gets its own card: a language label, a real copy target and a horizontally
-     * scrollable monospace body. Inline Markdown cannot offer those per block.
-     */
-    private fun codeBlock(segment: MarkdownRenderer.Segment.Code, streaming: Boolean = false): View {
-        val card = ChatUi.card(context).apply {
-            setCardBackgroundColor(ChatUi.surfaceContainerHighest(context))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = dp(context, 4)
-                bottomMargin = dp(context, 4)
-            }
-        }
-        val column = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(context, 12), dp(context, 6), dp(context, 6), 0)
-        }
-        header.addView(
-            ChatUi.label(
-                context,
-                buildString {
-                    append(segment.language.ifBlank { "code" })
-                    if (streaming) append(" · đang viết")
-                },
-                if (streaming) ChatUi.primary(context) else ChatUi.onSurfaceVariant(context),
-            ),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        header.addView(copyAction(segment.code, "Sao chép mã", "Đã sao chép mã.", sizeDp = 30))
-        column.addView(header)
+    // ------------------------------------------------------------------ assistant blocks
 
-        val scroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            setPadding(dp(context, 12), 0, dp(context, 12), dp(context, 10))
-        }
-        val code = TextView(context).apply {
-            typeface = Typeface.MONOSPACE
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(ChatUi.onSurface(context))
-            setLineSpacing(dp(context, 2).toFloat(), 1f)
-            text = ChatUi.stripTerminalControl(segment.code).trimEnd()
-            setTextIsSelectable(true)
-            setHorizontallyScrolling(true)
-            setPadding(0, dp(context, 4), dp(context, 4), 0)
-            setOnLongClickListener {
-                ChatUi.copy(context, "OpenCode", segment.code)
-                listener.onCopied("Đã sao chép mã.")
-                true
+    private fun assistantShape(row: ChatRow.Assistant): AssistantShape = AssistantShape(
+        key = row.key,
+        inProgress = row.inProgress,
+        blank = row.text.isBlank(),
+        agent = row.agent,
+        model = row.model,
+        time = row.time,
+        durationMs = row.durationMs,
+        tokens = row.tokens,
+        cost = row.cost,
+        retryable = retryable(row),
+    )
+
+    /**
+     * Paint one Markdown piece. Text blocks are separate TextViews so a streamed paragraph only
+     * re-lays out itself; a fenced code block keeps its card with a live copy target.
+     */
+    private fun createMarkdownBlock(
+        binding: AssistantBinding,
+        block: ChatMarkdownBlocks.Block,
+        streaming: Boolean,
+        previous: ChatMarkdownBlocks.Kind?,
+    ): BoundMarkdown {
+        val bound = BoundMarkdown(block.kind, block.markdown, block.language)
+        when (block.kind) {
+            ChatMarkdownBlocks.Kind.Text -> {
+                val view = ChatUi.markdown(
+                    context = context,
+                    value = block.markdown,
+                    streaming = streaming,
+                    streamCapable = true,
+                )
+                view.layoutParams = textBlockParams(previous)
+                // Long-press copies the whole reply, including Markdown source, without breaking
+                // link taps (a selectable TextView would swallow them).
+                view.setOnLongClickListener {
+                    ChatUi.copy(context, "OpenCode", binding.text)
+                    listener.onCopied("Đã sao chép câu trả lời.")
+                    true
+                }
+                bound.view = view
+                bound.textView = view
+            }
+
+            ChatMarkdownBlocks.Kind.Code -> {
+                val card = ChatUi.card(context).apply {
+                    setCardBackgroundColor(ChatUi.surfaceContainerHighest(context))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        topMargin = dp(context, 4)
+                        bottomMargin = dp(context, 4)
+                    }
+                }
+                val column = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                val header = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(context, 12), dp(context, 6), dp(context, 6), 0)
+                }
+                val label = ChatUi.label(
+                    context,
+                    codeLabel(block.language, streaming),
+                    codeLabelColor(streaming),
+                )
+                header.addView(
+                    label,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                header.addView(
+                    copyAction(
+                        { bound.markdown },
+                        "Sao chép mã",
+                        "Đã sao chép mã.",
+                        sizeDp = 30,
+                    ),
+                )
+                column.addView(header)
+
+                val scroll = HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                    setPadding(dp(context, 12), 0, dp(context, 12), dp(context, 10))
+                }
+                val code = TextView(context).apply {
+                    typeface = Typeface.MONOSPACE
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setTextColor(ChatUi.onSurface(context))
+                    setLineSpacing(dp(context, 2).toFloat(), 1f)
+                    text = ChatUi.stripTerminalControl(block.markdown).trimEnd()
+                    setTextIsSelectable(true)
+                    setHorizontallyScrolling(true)
+                    setPadding(0, dp(context, 4), dp(context, 4), 0)
+                    setOnLongClickListener {
+                        ChatUi.copy(context, "OpenCode", bound.markdown)
+                        listener.onCopied("Đã sao chép mã.")
+                        true
+                    }
+                }
+                scroll.addView(
+                    code,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                column.addView(scroll)
+                card.addView(column)
+                bound.view = card
+                bound.label = label
+                bound.codeView = code
             }
         }
-        scroll.addView(
-            code,
-            ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-        column.addView(scroll)
-        card.addView(column)
-        return card
+        return bound
+    }
+
+    /**
+     * Repaint a reply that is still streaming. Completed blocks stay untouched; the block that grew
+     * is updated in place, and a new paragraph or fence is appended with the same motion a fresh
+     * paragraph gets.
+     */
+    private fun updateAssistant(binding: AssistantBinding, row: ChatRow.Assistant) {
+        if (row.text == binding.text) return
+        binding.text = row.text
+        val blocks = ChatMarkdownBlocks.split(row.text)
+        val old = binding.blocks
+        var shared = 0
+        while (shared < old.size && shared < blocks.size && old[shared].matches(blocks[shared])) {
+            shared++
+        }
+        val tail = old.lastOrNull()
+        // The common delta grows the last block. Keeping that view avoids recreating a paragraph
+        // (and restarting its caret) for every token.
+        val grewTail = tail != null &&
+            blocks.size >= old.size &&
+            shared >= old.lastIndex &&
+            tail.kind == blocks[old.lastIndex].kind &&
+            blocks[old.lastIndex].markdown.startsWith(tail.markdown)
+        var appendFrom = shared
+        if (grewTail) {
+            val stillLast = old.size == blocks.size
+            updateMarkdownBlock(
+                bound = tail,
+                block = blocks[old.lastIndex],
+                streaming = row.inProgress && stillLast,
+            )
+            appendFrom = old.size
+        } else {
+            while (old.size > shared) {
+                binding.body.removeViewAt(old.lastIndex)
+                old.removeAt(old.lastIndex)
+            }
+        }
+        for (index in appendFrom until blocks.size) {
+            val previous = old.lastOrNull()?.kind
+            val bound = createMarkdownBlock(
+                binding = binding,
+                block = blocks[index],
+                streaming = row.inProgress && index == blocks.lastIndex,
+                previous = previous,
+            )
+            old += bound
+            binding.body.addView(bound.view)
+            fadeInBlock(bound.view)
+        }
+        val last = blocks.lastIndex
+        binding.blocks.forEachIndexed { index, bound ->
+            val streaming = row.inProgress && index == last
+            when (bound.kind) {
+                ChatMarkdownBlocks.Kind.Text ->
+                    (bound.textView as? StreamingTextView)?.setStreaming(streaming)
+                ChatMarkdownBlocks.Kind.Code -> updateCodeLabel(bound, streaming)
+            }
+            applyTextBlockGap(binding, index, bound)
+        }
+        binding.body.requestLayout()
+    }
+
+    private fun updateMarkdownBlock(
+        bound: BoundMarkdown,
+        block: ChatMarkdownBlocks.Block,
+        streaming: Boolean,
+    ) {
+        val changed = bound.markdown != block.markdown || bound.language != block.language
+        bound.markdown = block.markdown
+        bound.language = block.language
+        when (bound.kind) {
+            ChatMarkdownBlocks.Kind.Text -> {
+                (bound.textView as? StreamingTextView)?.setStreaming(streaming)
+                if (changed) {
+                    bound.textView?.text = ChatMarkdown.toSpanned(
+                        context,
+                        block.markdown,
+                        ChatUi.onSurface(context),
+                    )
+                }
+            }
+
+            ChatMarkdownBlocks.Kind.Code -> {
+                if (changed) {
+                    val value = ChatUi.stripTerminalControl(block.markdown).trimEnd()
+                    if (bound.codeView?.text?.toString() != value) bound.codeView?.text = value
+                }
+                updateCodeLabel(bound, streaming)
+            }
+        }
+    }
+
+    private fun updateCodeLabel(bound: BoundMarkdown, streaming: Boolean) {
+        val value = codeLabel(bound.language, streaming)
+        if (bound.label?.text?.toString() != value) bound.label?.text = value
+        bound.label?.setTextColor(codeLabelColor(streaming))
+    }
+
+    private fun codeLabel(language: String, streaming: Boolean): String = buildString {
+        append(language.ifBlank { "code" })
+        if (streaming) append(" · đang viết")
+    }
+
+    private fun codeLabelColor(streaming: Boolean): Int =
+        if (streaming) ChatUi.primary(context) else ChatUi.onSurfaceVariant(context)
+
+    private fun textBlockParams(previous: ChatMarkdownBlocks.Kind?): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            if (previous == ChatMarkdownBlocks.Kind.Text) {
+                topMargin = dp(context, ASSISTANT_BLOCK_GAP_DP)
+            }
+        }
+
+    private fun applyTextBlockGap(binding: AssistantBinding, index: Int, bound: BoundMarkdown) {
+        if (bound.kind != ChatMarkdownBlocks.Kind.Text) return
+        val wanted = if (index > 0 &&
+            binding.blocks[index - 1].kind == ChatMarkdownBlocks.Kind.Text
+        ) {
+            dp(context, ASSISTANT_BLOCK_GAP_DP)
+        } else {
+            0
+        }
+        val params = bound.view.layoutParams as? LinearLayout.LayoutParams ?: return
+        if (params.topMargin == wanted) return
+        params.topMargin = wanted
+        bound.view.layoutParams = params
+    }
+
+    /** A new paragraph arriving after the reply is already on screen fades in instead of popping. */
+    private fun fadeInBlock(view: View) {
+        view.animate().cancel()
+        view.alpha = 0f
+        view.animate()
+            .alpha(1f)
+            .setDuration(140L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
     }
 
     private fun typingIndicator(label: String): View = TypingDotsView(context).apply {
@@ -714,9 +1010,20 @@ class ChatAdapter(
         description: String,
         copiedMessage: String,
         sizeDp: Int = 36,
+    ): ImageView = copyAction({ text }, description, copiedMessage, sizeDp)
+
+    /**
+     * Copy target whose text can grow while the reader watches, such as a code block that is still
+     * streaming. The action reads the current text instead of the text at bind time.
+     */
+    private fun copyAction(
+        text: () -> String,
+        description: String,
+        copiedMessage: String,
+        sizeDp: Int = 36,
     ): ImageView =
         iconAction(R.drawable.ic_copy, description, ChatUi.primary(context), sizeDp) { view ->
-            ChatUi.copy(context, "OpenCode", text)
+            ChatUi.copy(context, "OpenCode", text())
             listener.onCopied(copiedMessage)
             view.setImageResource(R.drawable.ic_check_circle)
             view.setColorFilter(ChatUi.success(context))
@@ -821,30 +1128,57 @@ class ChatAdapter(
         )
         header.setOnClickListener { toggleExpanded(row.key) }
         content.addView(header)
+        val binding = ReasoningBinding(
+            key = row.key,
+            inProgress = row.inProgress,
+            open = open,
+            textView = null,
+            text = row.text,
+        )
         if (open) {
-            content.addView(
-                ChatUi.markdown(context, row.text, 13f, ChatUi.onSurfaceVariant(context)).apply {
-                    setPadding(0, dp(context, 8), 0, 0)
-                    setOnLongClickListener {
-                        ChatUi.copy(context, "OpenCode", row.text)
-                        listener.onCopied("Đã sao chép suy luận.")
-                        true
-                    }
-                },
-            )
+            val body = ChatUi.markdown(context, row.text, 13f, ChatUi.onSurfaceVariant(context)).apply {
+                setPadding(0, dp(context, 8), 0, 0)
+                setOnLongClickListener {
+                    ChatUi.copy(context, "OpenCode", binding.text)
+                    listener.onCopied("Đã sao chép suy luận.")
+                    true
+                }
+            }
+            binding.textView = body
+            content.addView(body)
         } else {
-            val preview = row.text.lineSequence().firstOrNull().orEmpty().take(120)
-            content.addView(
-                ChatUi.text(context, preview, 12f, ChatUi.outline(context)).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setPadding(0, dp(context, 6), 0, 0)
-                },
-            )
+            val preview = reasoningPreview(row.text)
+            val line = ChatUi.text(context, preview, 12f, ChatUi.outline(context)).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(context, 6), 0, 0)
+            }
+            binding.textView = line
+            content.addView(line)
         }
         card.addView(content)
         root.addView(card)
+        root.setTag(binding)
     }
+
+    private fun updateReasoning(binding: ReasoningBinding, row: ChatRow.Reasoning) {
+        if (row.text == binding.text) return
+        binding.text = row.text
+        val view = binding.textView ?: return
+        if (binding.open) {
+            view.text = ChatMarkdown.toSpanned(
+                context,
+                row.text,
+                ChatUi.onSurfaceVariant(context),
+            )
+        } else {
+            val preview = reasoningPreview(row.text)
+            if (view.text?.toString() != preview) view.text = preview
+        }
+    }
+
+    private fun reasoningPreview(text: String): String =
+        text.lineSequence().firstOrNull().orEmpty().take(120)
 
     // ------------------------------------------------------------------ tool
 
@@ -2199,5 +2533,8 @@ class ChatAdapter(
         private const val PAYLOAD_OUTPUT = 2
         private const val TOGGLE_DURATION = 220L
         private const val CHEVRON_DURATION = 180L
+
+        /** Roughly the blank line the single-TextView renderer put between paragraphs. */
+        private const val ASSISTANT_BLOCK_GAP_DP = 20
     }
 }

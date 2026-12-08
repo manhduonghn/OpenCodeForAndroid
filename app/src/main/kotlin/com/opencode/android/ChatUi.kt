@@ -239,8 +239,14 @@ object ChatUi {
         sizeSp: Float = 15f,
         color: Int = onSurface(context),
         streaming: Boolean = false,
+        /**
+         * Build the view on a class that can start or stop the streamed caret later. A transcript
+         * block reused while a reply streams may become the tail (or stop being it) without being
+         * recreated, and switching TextView classes after construction is not possible.
+         */
+        streamCapable: Boolean = false,
     ): TextView {
-        val body = if (streaming) StreamingTextView(context) else TextView(context)
+        val body = if (streaming || streamCapable) StreamingTextView(context) else TextView(context)
         body.text = ChatMarkdown.toSpanned(context, value, color)
         body.setTextColor(color)
         body.setLinkTextColor(primary(context))
@@ -249,7 +255,7 @@ object ChatUi {
         body.setLineSpacing(dp(context, 4).toFloat(), 1.05f)
         body.breakStrategy = android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
         body.highlightColor = withAlpha(primary(context), 0x33)
-        if (body is StreamingTextView) body.setStreaming(true)
+        if (body is StreamingTextView) body.setStreaming(streaming)
         return body
     }
 

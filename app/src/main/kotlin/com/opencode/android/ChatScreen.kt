@@ -631,6 +631,11 @@ class ChatScreen(
         transcript.setBackgroundColor(Color.TRANSPARENT)
         transcript.layoutManager = LinearLayoutManager(activity).apply { stackFromEnd = false }
         transcript.adapter = adapter
+        // The transcript frame is always the full viewport, so adapter changes never alter the
+        // RecyclerView's own size. Keeping a few extra holders also avoids rebuilding a paragraph
+        // when the reader scrolls one row out and back while a reply streams.
+        transcript.setHasFixedSize(true)
+        transcript.setItemViewCacheSize(6)
         // New rows fade in. Change animations stay off: a streaming delta rebinds a row every few
         // hundred milliseconds, and a cross-fade there would make the transcript flicker.
         transcript.itemAnimator = DefaultItemAnimator().apply {
@@ -1704,7 +1709,14 @@ class ChatScreen(
         // the server must not yank the list back to the newest row while they are typing.
         val typingInTranscript = transcript.findFocus() is EditText
         if (!typingInTranscript) {
-            if (scroll) scrollToBottom() else if (stickToBottom && rows.isNotEmpty()) scrollToBottom()
+            if (scroll) {
+                // An explicit render (send, open, resume) asks to land on the newest row and keep
+                // following it, just like the old scrollToBottom call did.
+                stickToBottom = true
+                followBottom()
+            } else if (stickToBottom && rows.isNotEmpty()) {
+                followBottom()
+            }
         }
     }
 
@@ -2297,6 +2309,40 @@ class ChatScreen(
             .start()
     }
 
+    /**
+     * Keep the bottom of the newest row against the viewport after a streaming update.
+     *
+     * [scrollToBottom] is for an explicit jump: it stops any scroll and first positions the top of
+     * the row, which is right when the reader taps the button but wrong on every delta. A growing
+     * reply only needs the height it just added, so this measures once after layout and scrolls by
+     * that gap. Nothing moves when the row did not grow, and a drag or fling is left alone.
+     */
+    private fun followBottom() {
+        if (adapter.itemCount == 0) return
+        // Our own smooth jump or the reader's fling is already moving the list; do not fight it.
+        if (programmaticScroll) return
+        if (transcript.scrollState != RecyclerView.SCROLL_STATE_IDLE) return
+        setJumpVisible(false)
+        val token = ++bottomScrollToken
+        runAfterLayout(transcript) {
+            if (released || token != bottomScrollToken) return@runAfterLayout
+            if (programmaticScroll) return@runAfterLayout
+            if (transcript.scrollState != RecyclerView.SCROLL_STATE_IDLE) return@runAfterLayout
+            val manager = transcript.layoutManager as? LinearLayoutManager ?: return@runAfterLayout
+            val target = adapter.itemCount - 1
+            val last = manager.findViewByPosition(target)
+            if (last == null) {
+                // The newest row is not laid out at all (first page, or a jump from far away):
+                // let the explicit path position it once, then following resumes on the next tick.
+                scrollToBottom()
+                return@runAfterLayout
+            }
+            val delta = last.bottom - transcript.height + transcript.paddingBottom
+            if (delta > 0) transcript.scrollBy(0, delta)
+            updateJumpButton()
+        }
+    }
+
     private fun scrollToBottom(smooth: Boolean = false) {
         if (adapter.itemCount == 0) return
         val target = adapter.itemCount - 1
@@ -2804,7 +2850,10 @@ class ChatScreen(
         val output = ChatParser.tailToolOutput(combined)
         if (output == current.output) return
         liveTools[key] = current.copy(output = output)
-        scheduleLiveRender()
+        // The capture only shows inside an opened row. While the row is closed (the usual case)
+        // repainting the whole transcript for every chunk rebuilt an unchanged row ten times a
+        // second; the floating pill reads the command and status, not the output.
+        if (adapter.showsToolOutput(key)) scheduleLiveRender()
     }
 
     private fun finishShell(sessionID: String, key: String, shellID: String) {

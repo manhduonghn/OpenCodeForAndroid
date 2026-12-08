@@ -51,17 +51,11 @@ class StreamingTextView(context: Context, attrs: AttributeSet? = null) :
 
     override fun onTextChanged(text: CharSequence?, start: Int, lengthBefore: Int, lengthAfter: Int) {
         super.onTextChanged(text, start, lengthBefore, lengthAfter)
-        // A streamed delta arrives as an append. A recycled row that binds the same text does not
-        // animate because DiffUtil only rebinds changed rows.
-        if (streaming && lengthAfter > lengthBefore && isAttachedToWindow) {
-            animate().cancel()
-            alpha = 0.78f
-            animate()
-                .alpha(1f)
-                .setDuration(140L)
-                .setInterpolator(LinearInterpolator())
-                .start()
-        }
+        // The transcript now updates the growing block in place instead of recreating it. Fading
+        // the whole view on every delta would make text the reader already read blink several
+        // times a second, so only the caret is redrawn here; a brand new block fades in whole in
+        // the adapter, and the caret marks the part that is still growing.
+        if (streaming) invalidate()
     }
 
     override fun onAttachedToWindow() {
