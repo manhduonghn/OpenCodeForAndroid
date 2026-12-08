@@ -328,7 +328,10 @@ position. While the reader stays at the bottom the transcript follows every new
 line; only an actual drag or fling away from the bottom stops it, and the jump
 button returns. Assistant replies show model, agent, token usage, cost and duration on
 the final text row; tool rows show status, duration and a coloured unified diff
-with `+N −M` stats; long transcripts load earlier pages on demand.
+with `+N −M` stats; long transcripts load earlier pages on demand. A tool or
+reasoning row stays collapsed until the reader taps it, and a long shell capture
+folds to a screenful with a **Hiện tất cả N dòng** control, so a running command
+never unfolds itself and resizes the chat.
 
 A Code Mode turn records one `execute` call whose `metadata.toolCalls` name the
 `read`, `edit`, `glob` or `shell` calls the script actually made. Before the
@@ -371,9 +374,11 @@ reference Android client is tracked in
 Motion is part of the native surfaces, not a decoration layer: new rows fade in while streaming
 updates stay still, tool and reasoning cards expand with a height/fade transition and a rotating
 chevron, live rows pulse, the boot stepper animates each stage, the boot panel cross-fades into the
-chat, and the composer, jump button and attachment chips ease in and out. Every animation is
-interruptible and short (90–260 ms), and panels that are already visible skip the reveal so a
-streaming refresh never makes the UI flicker.
+chat, and the composer, jump button and attachment chips ease in and out. A running tool or thought
+does not open itself and then snap shut when it settles, which is what kept resizing the transcript;
+its header shows the state and a tap owns the expansion. Every animation is interruptible and short
+(90–260 ms), and panels that are already visible skip the reveal so a streaming refresh never makes
+the UI flicker.
 
 `ChatClient` talks to the loopback server with HTTP Basic auth and
 `ChatEventStream` subscribes to the server-sent event stream. An event only

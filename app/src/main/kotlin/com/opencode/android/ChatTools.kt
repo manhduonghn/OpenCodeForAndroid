@@ -164,6 +164,46 @@ object ChatTools {
             name.contains("http") || name.contains("curl") || name.contains("url") || name.contains("link")
 }
 
+/**
+ * How a tool's output is painted in a card.
+ *
+ * A shell capture can be far taller than the transcript should ever grow, so only a screenful is
+ * shown until the reader asks for the rest. A command's capture shows its tail (the result the
+ * reader is waiting for), while other tool output shows its head; either way the row's height stays
+ * bounded, so output arriving every few hundred milliseconds cannot resize the chat.
+ */
+object ChatToolOutput {
+
+    /** One screenful of monospace output, matching the reference client's folded output. */
+    const val FOLD_LINES = 16
+
+    data class Folded(
+        /** What to paint: the whole output, or the visible slice with an ellipsis line. */
+        val text: String,
+        /** Lines in the full output, before folding. */
+        val totalLines: Int,
+        /** Whether [text] is only a slice. */
+        val folded: Boolean,
+    )
+
+    fun fold(output: String, showAll: Boolean = false, preferTail: Boolean = false): Folded {
+        val text = output.trimEnd('\r', '\n')
+        if (text.isEmpty()) return Folded("", 0, false)
+        val lines = text.split('\n')
+        if (showAll || lines.size <= FOLD_LINES) return Folded(text, lines.size, false)
+        // The ellipsis takes one of the screenful's lines, so a folded row is never taller than the
+        // same output shown in full.
+        val sliceLines = FOLD_LINES - 1
+        val slice = if (preferTail) lines.takeLast(sliceLines) else lines.take(sliceLines)
+        val visible = if (preferTail) {
+            "…\n" + slice.joinToString("\n")
+        } else {
+            slice.joinToString("\n") + "\n…"
+        }
+        return Folded(visible, lines.size, true)
+    }
+}
+
 object ChatToolRows {
 
     /** A script calling more tools than this is clearer as one `execute` row. */

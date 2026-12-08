@@ -58,6 +58,9 @@ class ChatAdapter(
     private var rows: List<ChatRow> = emptyList()
     private val expanded = HashSet<String>()
 
+    /** Rows whose long output the reader asked to see in full, by row key. */
+    private val expandedOutput = HashSet<String>()
+
     /** A run of consecutive ordinary tools, painted as one compact card. */
     private data class ToolGroup(
         val key: String,
@@ -140,6 +143,13 @@ class ChatAdapter(
         if (!expanded.add(key)) expanded.remove(key)
         val index = rows.indexOfFirst { it.key == key }
         if (index >= 0) notifyItemChanged(index, PAYLOAD_TOGGLE) else notifyDataSetChanged()
+    }
+
+    /** Repaint one row after its output fold toggles, on the same height/fade transition. */
+    private fun toggleOutput(key: String) {
+        if (!expandedOutput.add(key)) expandedOutput.remove(key)
+        val index = rows.indexOfFirst { it.key == key }
+        if (index >= 0) notifyItemChanged(index, PAYLOAD_OUTPUT) else notifyDataSetChanged()
     }
 
     /**
@@ -266,7 +276,7 @@ class ChatAdapter(
      */
     override fun onBindViewHolder(holder: RowHolder, position: Int, payloads: MutableList<Any>) {
         val toggle = payloads.contains(PAYLOAD_TOGGLE)
-        if (toggle) {
+        if (toggle || payloads.contains(PAYLOAD_OUTPUT)) {
             TransitionManager.beginDelayedTransition(
                 holder.root,
                 AutoTransition().apply {
@@ -752,7 +762,10 @@ class ChatAdapter(
 
     private fun bindReasoning(root: LinearLayout, row: ChatRow.Reasoning) {
         root.setPadding(dp(context, 4), dp(context, 4), dp(context, 4), dp(context, 4))
-        val open = expanded.contains(row.key) || row.inProgress
+        // A streaming reasoning card stays closed like a finished one: it used to open on every
+        // delta and snap shut when the thought ended, which resized the transcript twice per
+        // thought. The header still says "Đang suy luận", and a tap opens it (and keeps it open).
+        val open = expanded.contains(row.key)
         val card = ChatUi.card(context)
         card.setCardBackgroundColor(
             MaterialColors.getColor(
@@ -886,8 +899,11 @@ class ChatAdapter(
         if (grouped == null || !collapsed) {
             if (grouped != null) content.addView(rowDivider())
             content.addView(toolRowHeader(row, call))
-            if (expanded.contains(row.key) || call.running || call.failed) {
-                content.addView(toolRowBody(call))
+            // Only the reader opens a body. Opening while a call ran and closing it the moment the
+            // call settled was what made the transcript jump; the header already carries the
+            // running/failed state. A row the reader opens stays open after the call settles.
+            if (expanded.contains(row.key)) {
+                content.addView(toolRowBody(call, row.key))
             }
         }
         root.addView(content)
@@ -1048,7 +1064,7 @@ class ChatAdapter(
         setBackgroundColor(ChatUi.withAlpha(ChatUi.outline(context), 0x1A))
     }
 
-    private fun toolRowBody(call: ToolCallData): View {
+    private fun toolRowBody(call: ToolCallData, key: String): View {
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(context, 38), 0, dp(context, 12), dp(context, 10))
@@ -1136,11 +1152,7 @@ class ChatAdapter(
         }
 
         if (call.output.isNotBlank()) {
-            body.addView(
-                ChatUi.code(context, call.output).apply {
-                    setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
-                },
-            )
+            body.addView(toolOutputBlock(call, key))
         }
 
         // Raw JSON is a last resort. A read's arguments are already the row's detail; painting
@@ -1163,6 +1175,46 @@ class ChatAdapter(
             })
         }
         return body
+    }
+
+    /**
+     * The command's output, folded to one screenful until the reader asks for all of it.
+     *
+     * A shell capture shows its tail — the result the command was run for — while the head of any
+     * other tool's output is shown. Either slice has the same bounded height, which is what keeps
+     * a streaming capture from resizing the chat while the reader is looking at it.
+     */
+    private fun toolOutputBlock(call: ToolCallData, key: String): View {
+        val showAll = key in expandedOutput
+        val folded = ChatToolOutput.fold(
+            call.output,
+            showAll = showAll,
+            preferTail = toolKind(call) == ToolKind.SHELL,
+        )
+        val block = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        block.addView(
+            ChatUi.code(context, folded.text).apply {
+                setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
+            },
+        )
+        if (folded.totalLines > ChatToolOutput.FOLD_LINES) {
+            block.addView(
+                ChatUi.text(
+                    context,
+                    if (showAll) "Thu gọn" else "Hiện tất cả ${folded.totalLines} dòng",
+                    12f,
+                    ChatUi.primary(context),
+                ).apply {
+                    setTypeface(typeface, Typeface.BOLD)
+                    setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 2))
+                    isClickable = true
+                    isFocusable = true
+                    background = borderlessBackground()
+                    setOnClickListener { toggleOutput(key) }
+                },
+            )
+        }
+        return block
     }
 
     private fun toolStatusLine(call: ToolCallData): String {
@@ -1224,7 +1276,9 @@ class ChatAdapter(
     private fun bindToolCard(root: LinearLayout, row: ChatRow.Tool) {
         root.setPadding(dp(context, 4), dp(context, 4), dp(context, 4), dp(context, 4))
         val call = row.call
-        val open = expanded.contains(row.key) || call.running || call.failed
+        // As with an inline row: the card opens on a tap and stays open. Running a task used to
+        // expand the card and collapse it on completion, moving every row below it.
+        val open = expanded.contains(row.key)
         val card = ChatUi.card(context)
         if (call.failed) {
             card.strokeWidth = dp(context, 1)
@@ -1418,11 +1472,7 @@ class ChatAdapter(
                 )
             }
             if (call.output.isNotBlank() && !call.isQuestion) {
-                content.addView(
-                    ChatUi.code(context, call.output).apply {
-                        setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6))
-                    },
-                )
+                content.addView(toolOutputBlock(call, row.key))
             }
             if (!call.isQuestion && call.output.isBlank() && call.patches.isEmpty() &&
                 call.todos.isEmpty() && call.inputJson.isNotBlank()
@@ -2144,7 +2194,10 @@ class ChatAdapter(
 
         /** Payload of a row that was rebound only because its header was tapped. */
         private const val PAYLOAD_TOGGLE = 1
-        private const val TOGGLE_DURATION = 180L
+
+        /** Payload of a row whose long output was folded or unfolded. */
+        private const val PAYLOAD_OUTPUT = 2
+        private const val TOGGLE_DURATION = 220L
         private const val CHEVRON_DURATION = 180L
     }
 }
