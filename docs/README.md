@@ -8,6 +8,8 @@ always the code under `app/src/main` and `native/`.
 
 | Document | Topic |
 | --- | --- |
+| [OVERVIEW.md](OVERVIEW.md) | How the runtime works, packages, terminal, lifecycle, security and logging |
+| [BUILD.md](BUILD.md) | Local builds, NDK, Android SDK and Robolectric notes |
 | [APP_SHORTCUTS.md](APP_SHORTCUTS.md) | Launcher shortcut and text share target |
 | [COMPOSER_AUTOCOMPLETE.md](COMPOSER_AUTOCOMPLETE.md) | `/` commands and `@` mentions in the composer |
 | [FEATURE_PARITY.md](FEATURE_PARITY.md) | Feature matrix and roadmap against the reference client |

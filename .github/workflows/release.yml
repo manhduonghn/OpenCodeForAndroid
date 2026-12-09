@@ -84,4 +84,5 @@ jobs:
         run: |
           gh release create "$TAG" dist/*.apk \
             --title "OpenCode for Android ${TAG#v}" \
-            --notes "Release build ${TAG} ($(git rev-parse --short HEAD)): streaming replies now repaint only the Markdown block that grew, so long answers stay smooth and the transcript follows by the height it gained; tool and reasoning rows stay closed until tapped, long shell captures fold to a screenful with a show-all control; a running or finished tool keeps its place above the answer that followed it; plus refreshed documentation."
+            --notes "Install the APK below on Android 8.0+ (arm64-v8a). The first start downloads the runtime (≈141 MB); see the [README](https://github.com/${GITHUB_REPOSITORY}#install) for setup." \
+            --generate-notes
